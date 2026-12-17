@@ -26,9 +26,46 @@ static bool s_shape_logged;              /* the refusal is logged in full once, 
 static bool s_remount_warned;            /* one loud re-mount failure, then debug: the caller retries every tick */
 static bool s_remount_broken;            /* the once-only ESP_LOGE for a re-mount that failed twice */
 
+static bool s_internal;                  /* the internal flash disk is mounted instead of a card (stage 8) */
+static SemaphoreHandle_t s_host_mx;      /* the SDMMC host: the card path, card prep and the probe in internal mode */
+#if CONFIG_SILBAP_INTERNAL_DISK
+#include "esp_partition.h"
+#include "wear_levelling.h"
+static wl_handle_t s_wl = WL_INVALID_HANDLE;
+#endif
+
 static void ensure_mutex(void) {
     if (!s_mutex) s_mutex = xSemaphoreCreateRecursiveMutex();
+    if (!s_host_mx) s_host_mx = xSemaphoreCreateMutex();
 }
+static bool mounted(void) { return s_card || s_internal; }
+
+/* Sector moves on the mounted volume, lba relative to it. Card: shifted by first_lba. Internal disk: through wear
+ * levelling with 512-byte sectors (safe mode does the 4 KiB read-modify-write). Caller holds sdcard_lock. */
+static esp_err_t med_read(void *buf, uint32_t lba, uint32_t n) {
+#if CONFIG_SILBAP_INTERNAL_DISK
+    if (s_internal) return wl_read(s_wl, (size_t)lba * SD_SECTOR_SIZE, buf, (size_t)n * SD_SECTOR_SIZE);
+#endif
+    return s_card ? sdmmc_read_sectors(s_card, buf, (size_t)lba + s_vol.first_lba, n) : ESP_ERR_INVALID_STATE;
+}
+static esp_err_t med_write(const void *buf, uint32_t lba, uint32_t n) {
+#if CONFIG_SILBAP_INTERNAL_DISK
+    if (s_internal) {
+        esp_err_t e = wl_erase_range(s_wl, (size_t)lba * SD_SECTOR_SIZE, (size_t)n * SD_SECTOR_SIZE);
+        return e == ESP_OK ? wl_write(s_wl, (size_t)lba * SD_SECTOR_SIZE, buf, (size_t)n * SD_SECTOR_SIZE) : e;
+    }
+#endif
+    return s_card ? sdmmc_write_sectors(s_card, buf, (size_t)lba + s_vol.first_lba, n) : ESP_ERR_INVALID_STATE;
+}
+esp_err_t sdcard_read(void *buf, uint32_t lba, uint32_t n) {
+    if (!mounted() || (uint64_t)lba + n > s_vol.sectors) return ESP_ERR_INVALID_ARG;
+    return med_read(buf, lba, n);
+}
+esp_err_t sdcard_write(const void *buf, uint32_t lba, uint32_t n) {
+    if (!mounted() || (uint64_t)lba + n > s_vol.sectors) return ESP_ERR_INVALID_ARG;
+    return med_write(buf, lba, n);
+}
+bool sdcard_internal(void) { return s_internal; }
 
 /* ---- ff_diskio implementation over a window of the card ----
  * FatFs sees sector 0 as the first sector of the SILBAPSTICK partition (its FAT32 boot sector), so the
@@ -38,6 +75,7 @@ static void ensure_mutex(void) {
 
 static DSTATUS vol_initialize(BYTE pdrv) {
     (void)pdrv;
+    if (s_internal) return 0;
     return (s_card && sdmmc_get_status(s_card) == ESP_OK) ? 0 : STA_NOINIT;
 }
 
@@ -54,7 +92,7 @@ static DSTATUS vol_status(BYTE pdrv) {
      * does every 2 s and could stall a READ10 for a card that is merely busy. The swap window is closed by the
      * refresh task instead: it unmounts on two missed probes, and a re-mount (or the CID mismatch path) rebuilds
      * the FATFS object. */
-    return s_card ? 0 : STA_NOINIT;
+    return mounted() ? 0 : STA_NOINIT;
 }
 
 static bool vol_in_range(uint32_t sector, UINT count) {
@@ -63,18 +101,18 @@ static bool vol_in_range(uint32_t sector, UINT count) {
 
 static DRESULT vol_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count) {
     (void)pdrv;
-    if (!s_card) return RES_NOTRDY;
+    if (!mounted()) return RES_NOTRDY;
     if (!vol_in_range(sector, count)) return RES_PARERR;
-    esp_err_t err = sdmmc_read_sectors(s_card, buff, (size_t)(sector + s_vol.first_lba), count);
+    esp_err_t err = med_read(buff, sector, count);
     if (err != ESP_OK) { ESP_LOGE(TAG, "read lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
 
 static DRESULT vol_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count) {
     (void)pdrv;
-    if (!s_card) return RES_NOTRDY;
+    if (!mounted()) return RES_NOTRDY;
     if (!vol_in_range(sector, count)) return RES_PARERR;
-    esp_err_t err = sdmmc_write_sectors(s_card, buff, (size_t)(sector + s_vol.first_lba), count);
+    esp_err_t err = med_write(buff, sector, count);
     if (err != ESP_OK) { ESP_LOGE(TAG, "write lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
@@ -128,9 +166,103 @@ static void log_bad_card(esp_err_t why) {
     ESP_LOGE(TAG, "nothing was mounted and nothing was formatted; repartition the card with tools/mkcard.py");
 }
 
+#if CONFIG_SILBAP_INTERNAL_DISK
+/* Design D3 "later": with no usable card the stick still is a disk, a small FAT16 volume on the "disk" flash
+ * partition (partitions_internal.csv). Formatted on first use: 512-byte clusters keep it FAT16 (more than 4085
+ * clusters) for the older machines. A prepared card takes priority: sdcard_present() turns false when one appears,
+ * the refresh task unmounts this, and its next sdcard_mount() finds the card. */
+static esp_err_t internal_mount(void) {
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, "disk");
+    if (!p) return ESP_ERR_NOT_FOUND;
+    esp_err_t e = wl_mount(p, &s_wl);
+    if (e != ESP_OK) return e;
+    if (wl_sector_size(s_wl) != SD_SECTOR_SIZE) {     /* needs CONFIG_WL_SECTOR_SIZE_512 (sdkconfig.defaults.internal) */
+        ESP_LOGE(TAG, "internal disk needs 512-byte wear-levelling sectors");
+        wl_unmount(s_wl); s_wl = WL_INVALID_HANDLE;
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    s_vol.first_lba = 0;
+    s_vol.sectors = (uint32_t)(wl_size(s_wl) / SD_SECTOR_SIZE);
+    BYTE pdrv = FF_DRV_NOT_USED;
+    if ((e = ff_diskio_get_drive(&pdrv)) != ESP_OK) goto fail_wl;
+    s_pdrv = pdrv;
+    ff_diskio_register(pdrv, &s_vol_impl);
+    s_internal = true;
+    char drv[3] = { (char)('0' + pdrv), ':', 0 };
+    esp_vfs_fat_conf_t conf = { .base_path = SD_MOUNT, .fat_drive = drv, .max_files = SD_MAX_FILES };
+    if ((e = esp_vfs_fat_register_cfg(&conf, &s_fs)) != ESP_OK) { s_fs = NULL; goto fail_diskio; }
+    FRESULT res = f_mount(s_fs, drv, 1);
+    if (res == FR_NO_FILESYSTEM) {
+        ESP_LOGW(TAG, "internal disk: formatting FAT16 (%lu sectors)", (unsigned long)s_vol.sectors);
+        void *work = malloc(FF_MAX_SS * 8);
+        const MKFS_PARM opt = { .fmt = FM_FAT, .n_fat = 2, .align = 0, .n_root = 512, .au_size = SD_SECTOR_SIZE };
+        res = work ? f_mkfs(drv, &opt, work, FF_MAX_SS * 8) : FR_NOT_ENOUGH_CORE;
+        free(work);
+        if (res == FR_OK) res = f_mount(s_fs, drv, 1);
+        if (res == FR_OK) f_setlabel("HOOPLOOP");
+    }
+    if (res != FR_OK) { ESP_LOGE(TAG, "internal disk: FatFs %d", (int)res); e = ESP_FAIL; goto fail_vfs; }
+    ESP_LOGI(TAG, "no card: internal disk mounted at %s (%lu sectors)", SD_MOUNT, (unsigned long)s_vol.sectors);
+    return ESP_OK;
+fail_vfs:
+    esp_vfs_fat_unregister_path(SD_MOUNT);
+    s_fs = NULL;
+fail_diskio:
+    ff_diskio_unregister(s_pdrv);
+    s_pdrv = FF_DRV_NOT_USED;
+    s_internal = false;
+fail_wl:
+    wl_unmount(s_wl);
+    s_wl = WL_INVALID_HANDLE;
+    return e;
+}
+
+/* In internal mode: is a card with a usable volume in the slot now? Takes only the host mutex, so the machine's
+ * reads of the internal disk are not held up while the card answers (or times out). */
+static bool card_probe(void) {
+    xSemaphoreTake(s_host_mx, portMAX_DELAY);
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.width = 1;                                   /* identification only */
+    slot.clk = BOARD_SD_CLK; slot.cmd = BOARD_SD_CMD; slot.d0 = BOARD_SD_D0;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    sdmmc_card_t *card = calloc(1, sizeof *card);
+    card_vol_t v;
+    esp_err_t e = card ? host.init() : ESP_ERR_NO_MEM;
+    bool host_up = e == ESP_OK;
+    if (e == ESP_OK) e = sdmmc_host_init_slot(host.slot, &slot);
+    if (e == ESP_OK) e = sdmmc_card_init(&host, card);
+    if (e == ESP_OK) e = card_volume_read(card, &v);
+    if (host_up) {
+        if (host.flags & SDMMC_HOST_FLAG_DEINIT_ARG) host.deinit_p(host.slot);
+        else host.deinit();
+    }
+    free(card);
+    xSemaphoreGive(s_host_mx);
+    return e == ESP_OK;
+}
+#endif
+
+static esp_err_t card_mount(void);
+
 esp_err_t sdcard_mount(void) {
     ensure_mutex();
-    if (s_card) return ESP_OK;
+    if (mounted()) return ESP_OK;
+    esp_err_t e = card_mount();
+#if CONFIG_SILBAP_INTERNAL_DISK
+    if (e != ESP_OK) {
+        sdcard_lock();
+        esp_err_t ie = internal_mount();
+        sdcard_unlock();
+        if (ie == ESP_OK) return ESP_OK;
+        ESP_LOGE(TAG, "internal disk not mounted: %s", esp_err_to_name(ie));
+    }
+#endif
+    return e;
+}
+
+static esp_err_t card_mount(void) {
 
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     #if CONFIG_SILBAP_SD_FREQ_HIGHSPEED
@@ -156,6 +288,7 @@ esp_err_t sdcard_mount(void) {
     esp_err_t e;
 
     sdcard_lock();
+    xSemaphoreTake(s_host_mx, portMAX_DELAY);
 
     /* sdmmc_card_init needs the host and the slot up; esp_vfs_fat_sdmmc_mount used to do this for us,
      * but it also mounts the whole card, which is no longer what /sd means. */
@@ -208,6 +341,7 @@ esp_err_t sdcard_mount(void) {
         freeb = (uint64_t)free_clusters * fs->csize * SD_SECTOR_SIZE;
     }
 
+    xSemaphoreGive(s_host_mx);
     sdcard_unlock();
     s_shape_logged = false;
     ESP_LOGI(TAG, "mounted %s rw: SILBAPSTICK at lba %lu, %lu sectors (%.0f MB, %.0f MB free), drive %s",
@@ -231,6 +365,7 @@ fail:
         else host.deinit();
     }
     free(card);
+    xSemaphoreGive(s_host_mx);
     sdcard_unlock();
     return e;
 }
@@ -240,7 +375,8 @@ fail:
 esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) {
     ensure_mutex();
     sdcard_lock();
-    sdcard_unmount();
+    if (s_card) sdcard_unmount();                /* the internal disk does not use the host: it stays */
+    xSemaphoreTake(s_host_mx, portMAX_DELAY);
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
@@ -263,6 +399,7 @@ esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) 
         else host.deinit();
     }
     free(card);
+    xSemaphoreGive(s_host_mx);
     sdcard_unlock();
     return e;
 }
@@ -270,6 +407,19 @@ esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) 
 void sdcard_unmount(void) {
     ensure_mutex();
     sdcard_lock();
+#if CONFIG_SILBAP_INTERNAL_DISK
+    if (s_internal) {
+        char drv[3] = { (char)('0' + s_pdrv), ':', 0 };
+        f_mount(NULL, drv, 0);
+        ff_diskio_unregister(s_pdrv);
+        esp_vfs_fat_unregister_path(SD_MOUNT);
+        wl_unmount(s_wl);
+        s_wl = WL_INVALID_HANDLE;
+        s_internal = false;
+        s_fs = NULL;
+        s_pdrv = FF_DRV_NOT_USED;
+    }
+#endif
     if (s_card) {
         char drv[3] = { (char)('0' + s_pdrv), ':', 0 };
         f_mount(NULL, drv, 0);                 /* flush and detach the FATFS object */
@@ -297,7 +447,7 @@ void sdcard_unmount(void) {
 esp_err_t sdcard_remount(void) {
     ensure_mutex();
     sdcard_lock();
-    if (!s_card || !s_fs || s_pdrv == FF_DRV_NOT_USED) {
+    if (!mounted() || !s_fs || s_pdrv == FF_DRV_NOT_USED) {
         sdcard_unlock();
         return ESP_ERR_INVALID_STATE;
     }
@@ -332,6 +482,9 @@ esp_err_t sdcard_remount(void) {
 }
 
 bool sdcard_present(void) {
+#if CONFIG_SILBAP_INTERNAL_DISK
+    if (s_internal) return !card_probe();        /* "gone" once a prepared card is in: the card takes over */
+#endif
     sdcard_lock();                       /* CMD13 is SD access too: not in the middle of a READ10's transfers */
     sdmmc_card_t *c = s_card;
     bool ok = c && sdmmc_get_status(c) == ESP_OK;
@@ -340,7 +493,7 @@ bool sdcard_present(void) {
 }
 
 sdmmc_card_t *sdcard_card(void) { return s_card; }
-const card_vol_t *sdcard_volume(void) { return s_card ? &s_vol : NULL; }
+const card_vol_t *sdcard_volume(void) { return mounted() ? &s_vol : NULL; }
 
 #if CONFIG_SILBAP_DEV_CDC
 #include "esp_heap_caps.h"
@@ -388,9 +541,9 @@ void sdcard_bench(void) {}
  * Read straight from the partition's first sector, because that is the only identity that can change when the
  * card is swapped: card->cid is filled by sdmmc_card_init() and never refreshed. Called under sdcard_lock. */
 uint32_t sdcard_volume_serial(void) {
-    if (!s_card) return 0;
+    if (!mounted()) return 0;
     uint8_t boot[SD_SECTOR_SIZE] __attribute__((aligned(4)));
-    if (sdmmc_read_sectors(s_card, boot, s_vol.first_lba, 1) != ESP_OK) return 0;
+    if (med_read(boot, 0, 1) != ESP_OK) return 0;
     if (boot[510] != 0x55 || boot[511] != 0xAA) return 0;
     if (boot[0] != 0xEB && boot[0] != 0xE9) return 0;      /* not a jump instruction: not a boot sector */
     /* BS_FileSysType at 82 says which offset holds the serial; both are little-endian DWORDs. */

@@ -128,8 +128,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf,
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); return -1;
     }
     sdcard_lock();
-    sdmmc_card_t *card = sdcard_card();
-    esp_err_t e = card ? sdmmc_read_sectors(card, buf, (size_t)lba + s_vol.first_lba, sectors) : ESP_ERR_INVALID_STATE;
+    esp_err_t e = sdcard_read(buf, lba, sectors);
     sdcard_unlock();
     if (e != ESP_OK) {
         /* Known limitation: TinyUSB (msc_device.c proc_read_io_data, TUD_MSC_RET_ERROR) overwrites the sense with
@@ -155,8 +154,7 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); return -1;
     }
     sdcard_lock();
-    sdmmc_card_t *card = sdcard_card();
-    esp_err_t e = card ? sdmmc_write_sectors(card, buf, (size_t)lba + s_vol.first_lba, sectors) : ESP_ERR_INVALID_STATE;
+    esp_err_t e = sdcard_write(buf, lba, sectors);
     sdcard_unlock();
     if (e != ESP_OK) {
         ESP_LOGW("usb_msc", "write lba %lu+%lu failed: %s", (unsigned long)lba, (unsigned long)sectors, esp_err_to_name(e));

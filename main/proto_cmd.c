@@ -23,6 +23,7 @@ static void xfer_drop(const pc_store_t *s, pc_link_t *l) {
 }
 
 static proto_result_t card_ok(const pc_store_t *s) {
+    if (s->disk_kind == 2) return PR_OK;
     if (s->card_state == 0) return PR_NO_CARD;
     if (s->card_state == 7) return PR_CARD_ERROR;
     return s->card_state == 1 ? PR_OK : PR_CARD_NEEDS_PREP;
@@ -50,7 +51,7 @@ static proto_result_t do_hello(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
 static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *w) {
     uint64_t total = 0, fr = 0;
     if (card_ok(s) == PR_OK) s->space(s->ctx, &total, &fr);
-    pf_put_u8(w, s->card_state ? 1 : 0);
+    pf_put_u8(w, s->disk_kind ? s->disk_kind : (s->card_state ? 1 : 0));
     pf_put_u8(w, s->card_state);
     pf_put_u64(w, total);
     pf_put_u64(w, fr);

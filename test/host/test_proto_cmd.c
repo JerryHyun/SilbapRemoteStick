@@ -62,7 +62,7 @@ static pc_store_t S = {
     .name = "", .colour = 3,
 };
 static void reset(void) {
-    memset(F, 0, sizeof F); depth = claims = releases = aborts = 0; gate = PR_OK; free_b = 1u << 20; S.card_state = 1;
+    memset(F, 0, sizeof F); depth = claims = releases = aborts = 0; gate = PR_OK; free_b = 1u << 20; S.card_state = 1; S.disk_kind = 0;
 }
 
 /* ---- frame helpers ---- */
@@ -146,6 +146,25 @@ static void test_send_refusals(void) {
     start(); pf_put_str(&W, "A.JEF"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
     T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_NO_CARD);
     T_EQ_INT(depth, 0);
+}
+
+/* Internal flash disk (stage 8): the slot is empty, yet INFO says disk kind 2 with its space and files go there. */
+static void test_internal_disk(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0);
+    S.card_state = 0; S.disk_kind = 2;
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    uint8_t kind, cs; uint64_t total;
+    pf_get_u8(&RD, &kind); pf_get_u8(&RD, &cs); pf_get_u64(&RD, &total);
+    T_EQ_INT(kind, 2); T_EQ_INT(cs, 0); T_EQ_INT(total, 4u << 20);
+    static const uint8_t d[4] = { 1, 2, 3, 4 };
+    uint8_t id;
+    send_file(&l, "A.JEF", d, 4, pf_crc32(0, d, 4), &id);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_OK);
+    T_CHECK(find("A.JEF") != NULL); T_EQ_INT(depth, 0);
+    S.disk_kind = 0;
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    pf_get_u8(&RD, &kind); T_EQ_INT(kind, 0);
 }
 
 /* Every way a transfer can die gives the disk back exactly once and leaves no file. */
@@ -235,7 +254,7 @@ static void test_delete_list_stat(void) {
 }
 
 int main(void) {
-    T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_send_endings);
+    T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings);
     T_RUN(test_data_channel); T_RUN(test_delete_list_stat);
     T_DONE();
 }

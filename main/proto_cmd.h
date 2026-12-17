@@ -64,7 +64,8 @@ typedef struct {
     uint8_t (*read_test)(void *ctx, bool start);               /* 0 running, 1 read, 2 not read in 60 s */
     uint8_t (*bond_count)(void *ctx);
     uint8_t (*wifi_state)(void *ctx);
-    uint8_t card_state;               /* 5.6: 0 none, 1 OK, 7 broken */
+    uint8_t card_state;               /* 5.6: the card slot (CARD_* in card_layout.h) */
+    uint8_t disk_kind;                /* 0 from card_state, 2 internal flash disk (file ops go there) */
     const char *fw_version, *stick_id, *name;
     uint8_t colour;
 } pc_store_t;

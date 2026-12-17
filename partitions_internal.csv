@@ -1,0 +1,10 @@
+# Name,   Type, SubType,  Offset,   Size
+# partitions.csv plus the internal disk (CONFIG_SILBAP_INTERNAL_DISK, sdkconfig.defaults.internal). Every offset
+# above "disk" is the same as in partitions.csv, so NVS (bonds, settings) keeps its place.
+nvs,      data, nvs,      0x9000,   0x6000
+phy_init, data, phy,      0x11000,  0x1000
+factory,  app,  factory,  0x20000,  0x800000
+font,     data, 0x40,     0x820000, 0x300000
+coredump, data, coredump, 0xB20000, 0x10000
+# 4.8 MiB to the end of the 16 MiB flash: about 4.7 MiB of FAT16 after wear levelling.
+disk,     data, fat,      0xB30000, 0x4D0000

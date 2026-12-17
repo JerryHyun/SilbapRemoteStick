@@ -300,7 +300,7 @@ static void task(void *arg) {
             }
         }
         for (int k = 0; k < AL_LINKS; k++) if (s_links[k].up) (void)pc_tick(&s_store, &s_links[k].l, now);
-        s_store.card_state = applink_dev_card_state();
+        s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
         screen(now);
     }
 }
@@ -351,7 +351,7 @@ void applink_start(void) {
     s_store.app_key_set = svc_app_key;
     s_store.bond_count = svc_bond_count;
     applink_dev_services(&s_store);              /* Wi-Fi, card preparation: filled by their modules */
-    s_store.card_state = applink_dev_card_state();
+    s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
     if (bt_count(&s_bonds) == 0) applink_window_open();   /* a new stick starts paired-to-nobody and open (D7) */
     ESP_LOGI(TAG, "stick %s, colour %u, %d bonds", s_id, (unsigned)s_colour, bt_count(&s_bonds));
     xTaskCreatePinnedToCore(task, "applink", 6144, NULL, 5, NULL, 1);
