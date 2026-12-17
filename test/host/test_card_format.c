@@ -102,6 +102,8 @@ static void foreign(const char *what, BYTE fmt, uint64_t sectors, int files, int
     FIL f; UINT n;
     if (files == 1) { f_mkdir("0:/EMB"); f_open(&f, "0:/EMB/rose.jef", FA_CREATE_NEW | FA_WRITE); f_write(&f, "design", 6, &n); f_close(&f); }
     if (files == 2) { f_open(&f, "0:/x.jef", FA_CREATE_NEW | FA_WRITE); f_close(&f); f_unlink("0:/x.jef"); }   /* emptied */
+    if (files == 3) { f_mkdir("0:/System Volume Information"); f_chmod("0:/System Volume Information", AM_HID | AM_SYS, AM_HID | AM_SYS); }
+    if (files == 4) { f_mkdir("0:/HIDDEN"); f_chmod("0:/HIDDEN", AM_HID, AM_HID); }   /* hidden alone is still a folder of the owner's */
     f_mount(NULL, "0:", 0);
     int got = root_has_files(img);
     if (got != want) printf("  %s: %d, want %d\n", what, got, want);
@@ -112,12 +114,16 @@ static void test_foreign_card_with_files_refused(void) {
     foreign("FAT16 at LBA 63, 2 GB, a design", FM_FAT, 3906250, 1, 1);
     foreign("FAT16 at LBA 63, 2 GB, label only", FM_FAT, 3906250, 0, 0);
     foreign("FAT16 at LBA 63, 2 GB, emptied", FM_FAT, 3906250, 2, 0);
+    /* review-6 S1: Windows adds a hidden+system System Volume Information to a card it has seen: not the owner's files */
+    foreign("FAT16, only System Volume Information", FM_FAT, 3906250, 3, 0);
+    foreign("FAT32, only System Volume Information", FM_FAT32, 7812500, 3, 0);
+    foreign("FAT32, a hidden-only folder", FM_FAT32, 7812500, 4, 1);
     foreign("FAT32 at LBA 63, 4 GB, a design", FM_FAT32, 7812500, 1, 1);
     foreign("FAT32 at LBA 63, 4 GB, label only", FM_FAT32, 7812500, 0, 0);
     foreign("superfloppy FAT32, a design", FM_FAT32 | FM_SFD, 7812500, 1, 1);
     foreign("superfloppy FAT32, empty", FM_FAT32 | FM_SFD, 7812500, 0, 0);
     /* exFAT (hand-made: this FatFs has no exFAT): boot sector at 8192, heap at +2048, root cluster 5, 32 KiB clusters */
-    for (int withfile = 0; withfile < 2; withfile++) {
+    for (int withfile = 0; withfile < 3; withfile++) {
         rd_img_t *img = rd_new(7812500);
         static uint8_t b[512];
         memset(b, 0, 512); b[446 + 4] = 0x07; b[446 + 9] = 0x20; b[510] = 0x55; b[511] = 0xAA;   /* MBR entry 0 at 8192 */
@@ -126,8 +132,9 @@ static void test_foreign_card_with_files_refused(void) {
         rd_write(img, 8192, b);
         memset(b, 0, 512); b[0] = 0x83; b[32] = 0x81; b[64] = 0x82;
         if (withfile) { b[96] = 0x85; b[128] = 0xC0; b[160] = 0xC1; }
+        if (withfile == 2) b[96 + 4] = 0x06;                          /* hidden + system: System Volume Information */
         rd_write(img, 8192 + 2048 + (3u << 6), b);
-        T_EQ_INT(root_has_files(img), withfile);
+        T_EQ_INT(root_has_files(img), withfile == 1);
         rd_free(img);
     }
     /* a blank card, and the stick's own empty layout */

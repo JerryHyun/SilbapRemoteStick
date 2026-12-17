@@ -101,7 +101,9 @@ int card_root_has_files(card_read_fn rd, void *ctx, uint8_t b[512]) {
         for (int i = 0; i < 512; i += 32) {
             const uint8_t *e = b + i;
             if (e[0] == 0) return 0;                                      /* the end of the folder */
-            if (exfat ? e[0] == 0x85 : !(e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 0x08))) return 1;
+            if (exfat ? e[0] != 0x85 : (e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 0x08))) continue;   /* not a file or folder */
+            if (((exfat ? e[4] : e[11]) & 6) == 6) continue;       /* hidden + system (System Volume Information): not the owner's */
+            return 1;
         }
     }
     return 1;
