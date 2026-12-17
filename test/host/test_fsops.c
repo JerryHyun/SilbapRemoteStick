@@ -13,7 +13,7 @@ static void lk(void){locks++; probes_at_lock = fs_stat_probes;}
 static const char *gap_watch; static int gap_seen; static int exists(const char *rel);
 static void ul(void){unlocks++; if (gap_watch && !exists(gap_watch)) gap_seen++; uint32_t d = fs_stat_probes - probes_at_lock; if (d > max_probes_per_hold) max_probes_per_hold = d;} static void cl(void){closes++;} static void ch(void){changes++;} static void ac(void){acts++;}
 static uint64_t fb(void){return free_b;} static int64_t nw(void){return 1761800000;}
-static const fs_hooks_t H = { lk, ul, cl, ch, ac, fb, nw };
+static const fs_hooks_t H = { lk, ul, cl, ch, ac, fb, nw, NULL, NULL };   /* no gate unless a test adds one */
 
 static char root[256], tmpd[300];
 static void rm_rf(const char *p) {
@@ -271,8 +271,96 @@ static void test_folder_delete_counts(void) {
     T_EQ_INT(changes, 1); T_EQ_INT(locks, unlocks);
 }
 
+
+/* ---- the disk-ownership gate (fs_claim / fs_release, disk_gate.h) ----
+ * The fake models the host link: depth > 0 means the host is detached and this writer owns the disk. Every lock taken
+ * while the gate is active must happen inside a claim; every claim must be released, also when an upload dies. */
+static int g_depth, g_detaches, g_claims, g_releases, g_unclaimed_locks, g_busy_rc;
+static int g_on;
+static void glk(void){ lk(); if (g_on && g_depth == 0) g_unclaimed_locks++; }
+static int gclaim(void){ g_claims++; if (g_busy_rc) return g_busy_rc; if (g_depth++ == 0) g_detaches++; return FS_OK; }
+static void grelease(void){ g_releases++; if (g_depth > 0) g_depth--; }
+static void gate_on(int busy_rc) {
+    fresh();
+    fs_hooks_t h = H; h.lock = glk; h.claim = gclaim; h.release = grelease;
+    fs_init(root, tmpd, &h);
+    g_depth = g_detaches = g_claims = g_releases = g_unclaimed_locks = 0; g_busy_rc = busy_rc; g_on = 1;
+}
+static void gate_check_balanced(void) {
+    T_EQ_INT(g_depth, 0);                         /* the host is attached again */
+    T_EQ_INT(g_claims, g_releases);
+    T_EQ_INT(g_unclaimed_locks, 0);               /* no card access outside a claim */
+    T_EQ_INT((int)fs_inflight(), 0);
+}
+static void test_gate_every_mutation_detaches(void) {
+    gate_on(0);
+    mkf("a.jef", 3);
+    T_EQ_INT(fs_mkdir("d"), FS_OK);
+    T_EQ_INT(fs_rename("a.jef", "b.jef"), FS_OK);
+    T_EQ_INT(fs_move("b.jef", "d"), FS_OK);
+    T_EQ_INT(fs_delete("d", NULL), FS_OK);
+    fs_upload_t *u; T_EQ_INT(fs_upload_begin("", "x.jef", 5, &u), FS_OK);
+    T_EQ_INT(g_depth, 1);                         /* detached for the whole upload, not per chunk */
+    T_EQ_INT(fs_upload_write(u, "hello", 5), FS_OK);
+    char fn[64]; T_EQ_INT(fs_upload_commit(u, 0, fn, sizeof fn), FS_OK);
+    T_EQ_INT(g_detaches, 5);                      /* one detach per operation */
+    gate_check_balanced();
+    T_CHECK(exists("x.jef"));
+    g_on = 0;
+}
+/* Refused while the host writes: nothing on the card changes, nothing is locked, nothing to release. */
+static void test_gate_busy_touches_nothing(void) {
+    gate_on(FS_EBUSY_HOST);
+    mkf("a.jef", 3);
+    int l0 = locks;
+    T_EQ_INT(fs_mkdir("d"), FS_EBUSY_HOST);
+    T_EQ_INT(fs_rename("a.jef", "b.jef"), FS_EBUSY_HOST);
+    T_EQ_INT(fs_move("a.jef", ""), FS_EBUSY_HOST);
+    uint32_t n = 99; T_EQ_INT(fs_delete("a.jef", &n), FS_EBUSY_HOST); T_EQ_INT((int)n, 0);
+    fs_upload_t *u = (fs_upload_t *)1; T_EQ_INT(fs_upload_begin("", "x.jef", 5, &u), FS_EBUSY_HOST); T_CHECK(u == NULL);
+    T_EQ_INT(locks, l0);
+    T_CHECK(exists("a.jef")); T_CHECK(!exists("d")); T_CHECK(!exists("x.jef")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(g_releases, 0);
+    T_EQ_INT((int)fs_inflight(), 0);
+    g_on = 0;
+}
+/* An upload that dies midway (aborted, or its commit fails) re-attaches the host and leaves no partial file:
+ * the bytes only ever lived in the stick's own temp file, which is gone. */
+static void test_gate_aborted_upload_reattaches(void) {
+    gate_on(0);
+    fs_upload_t *u; T_EQ_INT(fs_upload_begin("", "x.jef", 100, &u), FS_OK);
+    fs_upload_write(u, "half", 4);
+    fs_upload_abort(u);
+    gate_check_balanced(); T_CHECK(!exists("x.jef")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(fs_mkdir("d"), FS_OK);
+    T_EQ_INT(fs_upload_begin("d", "y.jef", 100, &u), FS_OK);
+    fs_upload_write(u, "half", 4);
+    char p[1024]; ap(p, sizeof p, "d"); rmdir(p);  /* the target folder vanishes before the commit */
+    char fn[64]; T_CHECK(fs_upload_commit(u, 0, fn, sizeof fn) != FS_OK);
+    gate_check_balanced(); T_CHECK(!exists("d/y.jef")); T_EQ_INT(count_tmp(), 0);
+    g_on = 0;
+}
+/* A caller may hold one detach across several steps (WebDAV MOVE = move + rename); the steps nest. */
+static void test_gate_nested_claim(void) {
+    gate_on(0);
+    mkf("a.jef", 1); T_EQ_INT(fs_mkdir("d"), FS_OK);
+    int d0 = g_detaches;
+    T_EQ_INT(fs_claim(), FS_OK);
+    T_EQ_INT(fs_move("a.jef", "d"), FS_OK);
+    T_EQ_INT(fs_rename("d/a.jef", "b.jef"), FS_OK);
+    T_EQ_INT(g_depth, 1);
+    fs_release();
+    T_EQ_INT(g_detaches - d0, 1);
+    gate_check_balanced(); T_CHECK(exists("d/b.jef"));
+    g_on = 0;
+}
+
 int main(void) {
     T_RUN(test_close_before_mutate);
+    T_RUN(test_gate_every_mutation_detaches);
+    T_RUN(test_gate_busy_touches_nothing);
+    T_RUN(test_gate_aborted_upload_reattaches);
+    T_RUN(test_gate_nested_claim);
     T_RUN(test_activity_hook_optional);
     T_RUN(test_upload_abort_leaves_no_file);
     T_RUN(test_inflight_counter);

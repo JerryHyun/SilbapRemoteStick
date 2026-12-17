@@ -54,6 +54,13 @@ static void changed(void)   { if (s_h.changed) s_h.changed(); }
 static void activity(void)  { if (s_h.activity) s_h.activity(); }
 static int64_t now_s(void)  { return s_h.now ? s_h.now() : (int64_t)time(NULL); }
 
+/* The disk-ownership gate (fsops.h): never under the lock, before the first step of a mutation. */
+int fs_claim(void) {
+    if (!s_ready) return FS_EIO;
+    return s_h.claim ? s_h.claim() : FS_OK;
+}
+void fs_release(void) { if (s_ready && s_h.release) s_h.release(); }
+
 static uint32_t rnd(void) {
 #ifdef ESP_PLATFORM
     return esp_random();
@@ -104,7 +111,7 @@ static const char *split(char *rel) {
 }
 static bool is_dir(const char *abs) { struct stat st; return stat(abs, &st) == 0 && S_ISDIR(st.st_mode); }
 
-int fs_mkdir(const char *rel) {
+static int mkdir_impl(const char *rel) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
     work_t *w = malloc(sizeof *w);
@@ -124,7 +131,15 @@ out:
     return rc;
 }
 
-int fs_rename(const char *rel, const char *new_name) {
+int fs_mkdir(const char *rel) {
+    int rc = fs_claim();
+    if (rc) { return rc; }
+    rc = mkdir_impl(rel);
+    fs_release();
+    return rc;
+}
+
+static int rename_impl(const char *rel, const char *new_name) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
     work_t *w = malloc(sizeof *w);
@@ -152,7 +167,15 @@ out:
     return rc;
 }
 
-int fs_move(const char *rel, const char *dst_dir_rel) {
+int fs_rename(const char *rel, const char *new_name) {
+    int rc = fs_claim();
+    if (rc) { return rc; }
+    rc = rename_impl(rel, new_name);
+    fs_release();
+    return rc;
+}
+
+static int move_impl(const char *rel, const char *dst_dir_rel) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
     work_t *w = malloc(sizeof *w);
@@ -178,6 +201,14 @@ int fs_move(const char *rel, const char *dst_dir_rel) {
 out:
     fs_inflight_leave();
     free(w);
+    return rc;
+}
+
+int fs_move(const char *rel, const char *dst_dir_rel) {
+    int rc = fs_claim();
+    if (rc) { return rc; }
+    rc = move_impl(rel, dst_dir_rel);
+    fs_release();
     return rc;
 }
 
@@ -239,7 +270,7 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
     return rc;
 }
 
-int fs_delete(const char *rel, uint32_t *removed_files) {
+static int delete_impl(const char *rel, uint32_t *removed_files) {
     uint32_t files = 0;
     if (removed_files) *removed_files = 0;
     if (!s_ready) return FS_EIO;
@@ -270,6 +301,14 @@ out:
     return rc;
 }
 
+int fs_delete(const char *rel, uint32_t *removed_files) {
+    int rc = fs_claim();
+    if (rc) { if (removed_files) *removed_files = 0; return rc; }
+    rc = delete_impl(rel, removed_files);
+    fs_release();
+    return rc;
+}
+
 /* ---- uploads ---- */
 struct fs_upload {
     int fd, err;
@@ -284,10 +323,12 @@ int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, f
     if (!out) return FS_EINVAL;
     *out = NULL;
     if (!s_ready) return FS_EIO;
+    int rc = fs_claim();                                  /* held until commit/abort: the host stays detached */
+    if (rc) return rc;
     fs_inflight_enter();                                  /* the temp file stays open until commit/abort */
     fs_upload_t *u = malloc(sizeof *u);
     work_t *w = malloc(sizeof *w);
-    int rc = FS_EIO;
+    rc = FS_EIO;
     if (!u || !w) goto fail;
     rc = FS_EINVAL;
     if (!dir_rel || !wc_norm_path(dir_rel, u->dir, sizeof u->dir)) goto fail;
@@ -318,6 +359,7 @@ fail:
     fs_inflight_leave();
     free(u);
     free(w);
+    fs_release();
     return rc;
 }
 
@@ -371,6 +413,7 @@ void fs_upload_abort(fs_upload_t *u) {
     unlock();
     free(u);
     fs_inflight_leave();                                 /* the matching enter was in fs_upload_begin */
+    fs_release();                                        /* re-attaches the host (outermost claim) */
 }
 
 /* Writes what is buffered and closes the temp file (FatFs writes the size into the directory entry on close). */
@@ -429,6 +472,7 @@ int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_
     free(u);
     free(w);
     fs_inflight_leave();
+    fs_release();
     return FS_OK;
 fail:
     fs_upload_abort(u);                                  /* fd already closed: removes the temp file */
@@ -474,6 +518,7 @@ int fs_upload_commit_replace(fs_upload_t *u, int64_t mtime, bool *replaced) {
     free(u);
     free(w);
     fs_inflight_leave();
+    fs_release();
     return FS_OK;
 fail:
     fs_upload_abort(u);
