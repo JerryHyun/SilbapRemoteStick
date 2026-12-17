@@ -245,10 +245,10 @@ void alc_view(alc_view_t *v) {
     ul();
     v->identify = s_identify;
     for (int k = 0; k < AL_LINKS; k++) {
-        if (s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
+        if (s_links[k].up && s_links[k].l.authed) v->apps++;
+        if (!v->receiving && s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
             v->receiving = true;
             v->percent = xfer_percent(&s_links[k].l.x);
-            break;
         }
     }
 }

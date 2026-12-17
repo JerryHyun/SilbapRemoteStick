@@ -38,7 +38,14 @@ void lcd_blit(int x, int y, int w, int h, const uint16_t *px);
 int lcd_width(void);
 int lcd_height(void);
 
-/* ---- Generated 16x16 font table (main/font_data.c) ---- */
+/* Writes panel rows [row0, row0 + rows) from a full-width band (rows * 160 RGB565 pixels, host byte order: the
+ * driver swaps the bytes for the panel).  Used by lcd_ui to present a rendered scene band by band. */
+void lcd_present_band(int row0, int rows, const uint16_t *px);
+
+/* Backlight level 0..100 (PWM, LEDC).  0 is nearly dark, never used by the UI: it dims to 20 and never off. */
+void lcd_set_backlight(int percent);
+
+/* ---- Generated 8x16 font table (main/font_data.c) ---- */
 /* One run of codepoints inside font_glyphs, in glyph units. */
 typedef struct {
     uint32_t first;   /* first codepoint of the run */
@@ -48,6 +55,6 @@ typedef struct {
 
 extern const uint16_t font_glyphs[];      /* 16 rows per glyph, bit 15 = leftmost */
 extern const uint32_t font_first_cp;      /* first codepoint in the table */
-extern const uint32_t font_last_cp;       /* last codepoint in the table */
+extern const uint32_t font_last_cp;       /* last codepoint, inclusive */
 extern const font_range_t font_ranges[];  /* sorted; font_first_cp..font_last_cp */
 extern const unsigned font_range_count;

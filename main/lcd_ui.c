@@ -1,360 +1,220 @@
 /*
- * lcd_ui.c - the display task: sample the system, diff it, paint the regions.
+ * lcd_ui.c - the display and LED task.  See lcd_ui.h.
  *
- * Nothing else may draw while this task runs: it owns every pixel.  The panel
- * has no frame buffer (no PSRAM), so a region is painted one row at a time
- * from a small stack buffer: a glyph row is at most 16 px.  A glyph is at most
- * 16 blits (blank rows are skipped), a text line is at most 16 per glyph, and
- * there is never a full-screen repaint.
- *
- * The task never takes sdcard_lock and never touches the card.  It copies the
- * net state, refresh_status() and the settings, diffs the result against what
- * is on the glass, and paints only the regions that changed.
+ * One loop, every LCD_UI_TICK_MS: gather the inputs (what other tasks pushed + the card and Wi-Fi it samples
+ * itself), ask lcd_scene.c for the scene, draw it when it looks different, set the LED and the backlight from the
+ * same scene.  The panel has no frame buffer, so a scene is rendered band by band (BAND_ROWS panel rows at a time)
+ * from one static 6.4 KB buffer by the pure renderer, and lcd.c only blits what it gets.
  */
 #include "lcd_ui.h"
 
-#include <stdbool.h>
-#include <stdint.h>
 #include <string.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 
-#include "font_lookup.h"
+#include "applink_dev.h"
 #include "lcd.h"
+#include "lcd_render.h"
+#include "led.h"
 #include "netif.h"
 #include "refresh.h"
 #include "settings.h"
+#include "stick_id.h"
 
-/* Light ink on the panel's own background (lcd_init clears it to black). */
-#define INK LCD_COLOR_WHITE
-#define BG  LCD_COLOR_BLACK
+static const char *TAG = "lcd_ui";
 
-#define TICK_MS      250     /* the sampling period when nothing wakes us */
-#define SETTINGS_MS  1000    /* how often the settings are re-read: a new password shows within a second */
+#define LCD_UI_TICK_MS  50u      /* LED blinks and the hold ring are read at this rate */
+#define BAND_ROWS       20       /* 160 x 20 x 2 bytes = 6.4 KB of render buffer */
+#define BOOT_MAX_MS     3000u    /* the logo stays at most this long if the system never reports in */
+#define BOOT_MIN_MS     800u     /* and at least this long, so it does not flash by */
 
-/* Signal bars: 3 px wide, 2 px apart, right-aligned at the column's edge, the
- * tallest 13 px above the SSID row's baseline. */
-#define BAR_W   3
-#define BAR_GAP 2
-#define BAR_N   4
-#define BARS_W  (BAR_N * BAR_W + (BAR_N - 1) * BAR_GAP)          /* 18 */
-#define BARS_X  (LCD_COL_X + LCD_COL_W - BARS_W)                 /* 138 */
-#define BARS_BASELINE (LCD_ROW_SSID_Y + LCD_ROW_H)               /* 44 */
+/* What other tasks pushed, guarded by the critical section; everything else is the task's own. */
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static struct {
+    lcd_link_t link;
+    uint8_t busy, error;
+    bool read_only, release_prompt;
+    bool btn_down;
+    uint32_t btn_since;                 /* ms clock when the press began (0 = not down) */
+    bool ready;
+} s_ext;
 
-/* The pen leaves this many pixels between glyphs, and always this many: nothing
- * shrinks it any more.  paint_status()'s fit loop can still close it for a pair
- * of words that would not otherwise fit, but at 152 px no status line gets
- * there; the loop is kept as the fit contract, not as a live path. */
-#define GAP_PX   1
-
-#define WORD_GAP 8           /* between the status words */
-#define MIN_WORD_GAP 4       /* what it shrinks to before a word is cut */
-#define LOCK_GAP 4           /* between the last word and the padlock */
-#define LOCK_W   8
-#define LOCK_H   12
-
-/* What a blank glyph advances on the tight pen (lcd_view.c). */
-#define PEN_SPACE_PX 4
-
-/* A padlock that reads at 8x12: a 4-row shackle over an 8-row body with a 2 px
- * keyhole (bit 7 = leftmost pixel).  Drawn, never font data: U+1F512 is outside
- * the BMP and would need a 4-byte UTF-8 path and a 32x32 source. */
-static const uint8_t lock_8x12[LOCK_H] = {
-    0x3C,   /* ..####.. */
-    0x42,   /* .#....#. */
-    0x42,   /* .#....#. */
-    0x42,   /* .#....#. */
-    0xFF,   /* ######## */
-    0x81,   /* #......# */
-    0x81,   /* #......# */
-    0x99,   /* #..##..# */
-    0x99,   /* #..##..# */
-    0x81,   /* #......# */
-    0x81,   /* #......# */
-    0xFF,   /* ######## */
-};
-
-/* The view last painted.  Only the task touches this. */
-static lcd_shown_t s_shown;
-
-/* A one-shot view pushed by another task, guarded by the critical section. */
-static portMUX_TYPE s_pub_mux = portMUX_INITIALIZER_UNLOCKED;
-static lcd_view_t s_pub;
-static bool s_has_pub;
-
+static lcd_state_t s_state;             /* the selector's memory; also written by lcd_ui_short_press / lcd_ui_event */
+static lcd_in_t s_last_in;              /* the inputs of the last pass: a short press needs them */
 static TaskHandle_t s_task;
 static bool s_started;
+static uint16_t s_band[BAND_ROWS * LCD_PANEL_W];
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
-static void copy_str(char *dst, size_t cap, const char *src) {
-    size_t n = src ? strnlen(src, cap - 1) : 0;
-    if (n) memcpy(dst, src, n);
-    dst[n] = '\0';
+void lcd_ui_set_link(const lcd_link_t *l) {
+    if (!l) return;
+    portENTER_CRITICAL(&s_mux);
+    s_ext.link = *l;
+    portEXIT_CRITICAL(&s_mux);
+}
+void lcd_ui_set_busy(uint8_t busy) { portENTER_CRITICAL(&s_mux); s_ext.busy = busy; portEXIT_CRITICAL(&s_mux); }
+void lcd_ui_set_card_read_only(bool ro) { portENTER_CRITICAL(&s_mux); s_ext.read_only = ro; portEXIT_CRITICAL(&s_mux); }
+void lcd_ui_set_error(uint8_t code) { portENTER_CRITICAL(&s_mux); s_ext.error = code; portEXIT_CRITICAL(&s_mux); }
+void lcd_ui_set_release_prompt(bool on) { portENTER_CRITICAL(&s_mux); s_ext.release_prompt = on; portEXIT_CRITICAL(&s_mux); }
+void lcd_ui_ready(void) { portENTER_CRITICAL(&s_mux); s_ext.ready = true; portEXIT_CRITICAL(&s_mux); }
+
+void lcd_ui_event(lcd_event_t ev) {
+    portENTER_CRITICAL(&s_mux);
+    ls_event(&s_state, ev, now_ms());
+    portEXIT_CRITICAL(&s_mux);
 }
 
-/* ---- Drawing: rows only, never a frame buffer ----
- *
- * The glyphs are native 16 px (the layout was built for them; nothing is
- * scaled), placed by the tight pen in lcd_view.c so the address and the status
- * words fit the 152 px column.
- */
-
-static void clear_row(int y) {
-    lcd_fill_rect(LCD_COL_X, y, LCD_COL_W, LCD_ROW_H, BG);
+void lcd_ui_button(bool down, uint32_t held_ms) {
+    portENTER_CRITICAL(&s_mux);
+    s_ext.btn_down = down;
+    s_ext.btn_since = down ? held_ms : 0;       /* the hold duration so far, taken as given by the button task */
+    portEXIT_CRITICAL(&s_mux);
 }
 
-/* Draws s at (x, y) on the tight pen; returns the pen's end. */
-static int pen_draw(int x, int y, const char *s, int gap) {
-    uint16_t line[16];
-    int first, w;
-    const char *p = s;
-    while (*p) {
-        uint32_t cp = font_utf8_next(&p);
-        const uint16_t *rows = font_rows(cp);
-        w = pen_span(cp, &first, NULL);
-        if (!w) {
-            x += PEN_SPACE_PX;
-            continue;
-        }
-        for (int r = 0; r < 16; r++) {
-            uint16_t bits = rows[r];
-            if (bits == 0) continue;                 /* the row was cleared already */
-            for (int c = 0; c < w; c++) {
-                line[c] = (bits & (uint16_t)(0x8000u >> (first + c))) ? INK : BG;
-            }
-            lcd_blit(x, y + r, w, 1, line);
-        }
-        x += w + gap;
+ls_action_t lcd_ui_short_press(void) {
+    ls_action_t a;
+    uint8_t rot;
+    portENTER_CRITICAL(&s_mux);
+    a = ls_short_press(&s_state, &s_last_in, now_ms());
+    rot = s_state.rot;
+    portEXIT_CRITICAL(&s_mux);
+    if (a == LS_ACT_ROTATE) {
+        esp_err_t e = settings_save_rotation(rot);          /* the button task, not the display task: a flash write */
+        if (e != ESP_OK) ESP_LOGW(TAG, "rotation not saved: %s", esp_err_to_name(e));
     }
-    return x - gap;
+    if (a != LS_ACT_NONE && s_task) xTaskNotifyGive(s_task);
+    return a;
 }
 
-/* Fits, then draws one row from x = LCD_COL_X; returns the pen's end. */
-static int draw_row(int y, const char *s, int max_px, int gap) {
-    char out[64];
-    int w = pen_fit(s, max_px, gap, out, sizeof out);
-    if (w == 0) {
-        return LCD_COL_X;
-    }
-    return pen_draw(LCD_COL_X, y, out, gap);
-}
-
-static void draw_lock(int x, int y) {
-    uint16_t line[LOCK_W];
-    for (int r = 0; r < LOCK_H; r++) {
-        uint8_t bits = lock_8x12[r];
-        for (int c = 0; c < LOCK_W; c++) {
-            line[c] = (bits & (uint8_t)(0x80u >> c)) ? INK : BG;
-        }
-        lcd_blit(x, y + r, LOCK_W, 1, line);
-    }
-}
-
-static void draw_bars(int bars) {
-    static const int h[BAR_N] = { 4, 7, 10, 13 };
-    if (bars < 0) return;                       /* setup mode: no bars at all */
-    if (bars > BAR_N) bars = BAR_N;
-    for (int i = 0; i < bars; i++) {
-        int x = BARS_X + i * (BAR_W + BAR_GAP);
-        lcd_fill_rect(x, BARS_BASELINE - h[i], BAR_W, h[i], INK);
-    }
-}
-
-/* ---- Regions ---- */
-
-static void paint_addr(const lcd_view_t *v) {
-    /* The row is cleared first and unconditionally, so a blank address (or one
-     * that does not fit) leaves no stale text behind. */
-    clear_row(LCD_ROW_ADDR_Y);
-
-    char line[40];
-    lcd_view_addr_line(v->ip, line, sizeof line);
-    if (!line[0]) return;
-
-    /* One draw, no retry loop: a real address always fits, so there is no gap
-     * value to search for.  "http://255.255.255.255", the widest dotted quad
-     * the device can be given, is 135 px on the tight pen with the 1 px glyph
-     * gap open, and the column is 152 px.  "http://192.168.1.225" is 118 px.
-     *
-     * The fit check below is not for addresses: it exists because v->ip is any
-     * 15 characters, not necessarily a dotted quad.  The widest 15-char tail is
-     * 162 px, and drawing that as "http://$$$$$$$…" would put a pseudo-URL on
-     * the glass that can never resolve -- worse than a blank row, because it
-     * tells the user to type something that will not work.  So: no fit, no
-     * text.  (draw_row would ellipsise; we never let it get that far.) */
-    if (pen_px(line, GAP_PX) > LCD_COL_W) return;
-    draw_row(LCD_ROW_ADDR_Y, line, LCD_COL_W, GAP_PX);
-}
-
-static void paint_ssid(const lcd_view_t *v) {
-    /* The text stops 4 px before the bars, so a long SSID never runs under
-     * them; in setup mode there are no bars and it may use the whole column. */
-    int room = (v->bars >= 0) ? (BARS_X - 4 - LCD_COL_X) : LCD_COL_W;
-    clear_row(LCD_ROW_SSID_Y);
-    if (v->ssid[0]) draw_row(LCD_ROW_SSID_Y, v->ssid, room, GAP_PX);
-    draw_bars(v->bars);
-}
-
-static void paint_status(const lcd_view_t *v) {
-    const char *w[2];
-    int n = lcd_view_words(v, w, 2);
-    const int y = LCD_ROW_STATUS_Y;
-    const int end = LCD_COL_X + LCD_COL_W;
-
-    clear_row(y);
-
-    /* The error word is "Err" (see lcd_view_words), so two words fit without
-     * cutting anything: on the tight pen with the 1 px glyph gap "Connected Err"
-     * is 89 px and "Connecting Err" 95 px, both far inside the 152 px column, so
-     * the shrink loop below never runs for a status line.  It stays because it
-     * is the fit contract, and "Err" is the word that is never cut: the link
-     * word takes what is left after it. */
-    int gap = GAP_PX, word = WORD_GAP;
-    if (n == 2) {
-        while (pen_px(w[0], gap) + word + pen_px(w[1], gap) > LCD_COL_W) {
-            if (gap > 0) gap--;
-            else if (word > MIN_WORD_GAP) word = MIN_WORD_GAP;
-            else break;
-        }
-    }
-
-    char out[40];
-    int x = LCD_COL_X;
-    for (int i = 0; i < n; i++) {
-        int room = end - x;
-        if (i + 1 < n) {
-            room -= word + pen_px(w[i + 1], gap);
-            int got = pen_fit(w[i], room < 0 ? 0 : room, gap, out, sizeof out);
-            if (got) x = pen_draw(x, y, out, gap);
-            x += word;
-        } else {
-            int got = pen_fit(w[i], room, gap, out, sizeof out);
-            if (got) x = pen_draw(x, y, out, gap);
-        }
-    }
-
-    /* The padlock takes its 4 + 8 px only when the words leave room.  At this
-     * width they always do: "Connected Err" ends at 89 px and "Connecting Err"
-     * at 95, and the lock needs 12 more of the 152.  The check stays because a
-     * cut word is worse than a missing lock. */
-    if (v->locked && x + LOCK_GAP + LOCK_W <= end) {
-        draw_lock(x + LOCK_GAP, y + (LCD_ROW_H - LOCK_H) / 2);
-    }
-}
-
-/* ---- The task ---- */
+/* ---- the task ---- */
 
 typedef struct {
-    settings_t s;
-    uint32_t next_settings_ms;
-    bool missing;              /* refresh_status().sd_ok has been false */
-    uint32_t missing_since_ms;
-} lcd_state_t;
+    bool missing;                 /* refresh_status().sd_ok has been false ... */
+    uint32_t missing_since_ms;    /* ... since this ms */
+    int card_state;               /* the raw card's class, read only while the card is missing */
+    uint32_t class_ms;
+    char id[STICK_ID_LEN + 1];    /* read once: stick_id_get() hashes the MAC on its first call */
+    uint32_t stick_rgb;
+} sample_t;
 
-static void sample(lcd_view_t *want, lcd_state_t *st) {
-    uint32_t now = now_ms();
+static void gather(lcd_in_t *in, sample_t *sm, uint32_t now) {
+    memset(in, 0, sizeof *in);
+    memcpy(in->id, sm->id, sizeof in->id);
+    in->stick_rgb = sm->stick_rgb;
 
-    if ((int32_t)(now - st->next_settings_ms) >= 0) {
-        settings_load(&st->s);           /* picks up a password or a new SSID */
-        st->next_settings_ms = now + SETTINGS_MS;
-    }
+    lcd_link_t link;
+    bool ready, down;
+    uint32_t held;
+    portENTER_CRITICAL(&s_mux);
+    link = s_ext.link;
+    in->busy = s_ext.busy;
+    in->fw_error = s_ext.error;
+    in->release_prompt = s_ext.release_prompt;
+    ready = s_ext.ready;
+    down = s_ext.btn_down;
+    held = s_ext.btn_since;
+    bool ro = s_ext.read_only;
+    portEXIT_CRITICAL(&s_mux);
 
+    in->btn_down = down;
+    in->btn_ms = held;
+    in->pair = link.pair;
+    in->pair_secs = link.pair_secs;
+    in->passkey = link.passkey;
+    in->code_secs = link.code_secs;
+    in->identify = link.identify;
+    in->apps = link.apps;
+    in->receiving = link.receiving;
+    in->percent = link.percent;
+
+    /* The boot logo: until the system has reported in (and for at least BOOT_MIN_MS), at most BOOT_MAX_MS. */
     refresh_status_t rs;
-    refresh_status(&rs);
-    /* Before the watcher publishes its first status the struct is zeroed; read
-     * that as "card present" so boot never shows a false Error. */
+    memset(&rs, 0, sizeof rs);
+    if (ready) refresh_status(&rs);
+    in->booting = now < BOOT_MAX_MS && (now < BOOT_MIN_MS || !ready || !rs.started);
+
+    /* The card.  Before the watcher publishes its first status the struct is zeroed: read that as "present". */
     bool sd_ok = !rs.started || rs.sd_ok;
     if (sd_ok) {
-        st->missing = false;
-        st->missing_since_ms = 0;
-    } else if (!st->missing) {
-        st->missing = true;
-        st->missing_since_ms = now;
+        sm->missing = false;
+        sm->card_state = 0;
+    } else if (!sm->missing) {
+        sm->missing = true;
+        sm->missing_since_ms = now;
     }
-    uint32_t missing_ms = st->missing ? (now - st->missing_since_ms) : 0;
+    uint32_t missing_ms = sm->missing ? now - sm->missing_since_ms : 0;
+    if (!sd_ok && missing_ms >= LS_CARD_HOLD_MS && (sm->class_ms == 0 || now - sm->class_ms > 5000u)) {
+        sm->class_ms = now ? now : 1;
+        sm->card_state = applink_dev_card_state();          /* classifies the raw card; throttled again inside */
+    }
+    in->card = ls_card_class(sd_ok, !rs.started || rs.fs_ok, missing_ms, sm->card_state, ro);
 
-    net_state_t ns = net_state();             /* Wi-Fi is the app's carrier only (off by default): no setup mode */
-    bool connected = ns == NET_ONLINE;
-    bool connecting = ns == NET_CONNECTING;
-
-    memset(want, 0, sizeof *want);
-    net_ip(want->ip, sizeof want->ip);
-    if (ns != NET_OFF) copy_str(want->ssid, sizeof want->ssid, st->s.wifi_ssid);
-    want->bars = lcd_view_bars_from_rssi(net_rssi(), connected);
-    want->connected = connected;
-    want->connecting = connecting;
-    want->error = lcd_view_should_error(sd_ok, missing_ms);
+    if (ready) {
+        net_state_t ns = net_state();
+        in->wifi = ns == NET_CONNECTING ? LS_WIFI_CONNECTING : ns == NET_ONLINE ? LS_WIFI_ONLINE : LS_WIFI_OFF;
+    }
 }
 
-static bool take_published(lcd_view_t *out) {
-    bool have;
-    portENTER_CRITICAL(&s_pub_mux);
-    have = s_has_pub;
-    if (have) {
-        *out = s_pub;
-        s_has_pub = false;
+static void present(const lcd_scene_t *sc, uint32_t now) {
+    for (int row = 0; row < LCD_PANEL_H; row += BAND_ROWS) {
+        lcd_render_band(sc, now, s_band, row, BAND_ROWS);
+        lcd_present_band(row, BAND_ROWS, s_band);
     }
-    portEXIT_CRITICAL(&s_pub_mux);
-    return have;
-}
-
-static void paint(unsigned r, const lcd_view_t *want) {
-    if (r & LCD_R_IP) paint_addr(want);
-    if (r & (LCD_R_SSID | LCD_R_BARS)) paint_ssid(want);
-    if (r & LCD_R_STATUS) paint_status(want);
-    s_shown.v = *want;
 }
 
 static void lcd_ui_task(void *arg) {
     (void)arg;
-    lcd_state_t st;
-    memset(&st, 0, sizeof st);
-    settings_load(&st.s);
-    st.next_settings_ms = now_ms() + SETTINGS_MS;
-    memset(&s_shown, 0, sizeof s_shown);
-
-    /* The panel is black at boot, and an all-false view (no address, NET_OFF)
-     * diffs to zero against the zeroed s_shown, so the first pass would draw
-     * nothing and the status line would stay blank instead of reading
-     * "Connecting".  Paint every region once. */
-    bool first = true;
+    sample_t sm;
+    memset(&sm, 0, sizeof sm);
+    uint8_t col = 0;
+    stick_id_get(sm.id, &col);
+    sm.stick_rgb = stick_colour_rgb[col % STICK_COLOURS];
+    lcd_scene_t shown;
+    memset(&shown, 0, sizeof shown);
+    bool have_shown = false;
+    uint32_t led_rgb = 0xFFFFFFFFu;             /* force the first LED write */
 
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TICK_MS));
+        uint32_t now = now_ms();
+        lcd_in_t in;
+        gather(&in, &sm, now);
 
-        lcd_view_t want;
-        if (!take_published(&want)) {
-            sample(&want, &st);
+        lcd_scene_t sc;
+        portENTER_CRITICAL(&s_mux);
+        s_last_in = in;
+        sc = ls_select(&s_state, &in, now);
+        int bl = ls_backlight(&s_state, now);
+        portEXIT_CRITICAL(&s_mux);
+
+        if (!have_shown || lcd_render_differs(&shown, &sc)) {
+            present(&sc, now);
+            shown = sc;
+            have_shown = true;
+        }
+        lcd_set_backlight(bl);
+
+        uint32_t rgb = ls_led(&sc, now);        /* the LED is a function of the same scene */
+        if (rgb != led_rgb) {
+            led_rgb = rgb;
+            led_set((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb);
         }
 
-        unsigned r = lcd_view_diff(&s_shown, &want);
-        if (first) {
-            r = LCD_R_IP | LCD_R_SSID | LCD_R_BARS | LCD_R_STATUS;
-            first = false;
-        }
-        if (r) paint(r, &want);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(LCD_UI_TICK_MS));
     }
 }
 
 void lcd_ui_start(void) {
     if (s_started) return;
-    if (xTaskCreatePinnedToCore(lcd_ui_task, "lcd_ui", 4096, NULL, 3, &s_task, 0) != pdPASS) {
-        ESP_LOGE("lcd_ui", "task creation failed");
+    uint8_t rot = 0;
+    if (settings_load_rotation(&rot) != ESP_OK) rot = 0;
+    ls_init(&s_state, rot);
+    if (xTaskCreatePinnedToCore(lcd_ui_task, "lcd_ui", 5120, NULL, 3, &s_task, 0) != pdPASS) {
+        ESP_LOGE(TAG, "task creation failed");
         return;
     }
     s_started = true;
-}
-
-void lcd_ui_publish(const lcd_view_t *v) {
-    if (!v) return;
-    portENTER_CRITICAL(&s_pub_mux);
-    s_pub = *v;
-    s_has_pub = true;
-    portEXIT_CRITICAL(&s_pub_mux);
-    if (s_task) xTaskNotifyGive(s_task);
 }

@@ -39,7 +39,7 @@ void alc_tick(void);                                      /* transfer idle timeo
 const pc_link_t *alc_link(int k);                         /* NULL when the link is down */
 
 /* What the LCD shows. */
-typedef struct { pw_t win; bool identify, receiving; uint8_t percent; } alc_view_t;
+typedef struct { pw_t win; bool identify, receiving; uint8_t percent; uint8_t apps; } alc_view_t;   /* apps: authenticated links that are up */
 void alc_view(alc_view_t *v);
 
 /* ---- pairing window and bonds (any task; locked inside) ---- */

@@ -19,7 +19,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lcd_ui.h"
-#include "led.h"
 #include "nvs.h"
 #include "proto_cmd.h"
 #include "refresh.h"
@@ -116,40 +115,43 @@ static void screen(uint32_t now) {
     last = now;
     alc_view_t a;
     alc_view(&a);
-    lcd_view_t v;
-    memset(&v, 0, sizeof v);
-    bool show = true;
-    snprintf(v.ip, sizeof v.ip, "ID %s", s_id);
-    v.bars = -1;
-    if (a.identify) {
-        snprintf(v.ssid, sizeof v.ssid, "%s", s_store.name && s_store.name[0] ? s_store.name : s_id);
-        snprintf(v.notice, sizeof v.notice, "Here");
-    } else if (a.win.st == PW_PASSKEY) {
-        snprintf(v.ssid, sizeof v.ssid, "%06lu", (unsigned long)a.win.passkey);
-        snprintf(v.notice, sizeof v.notice, "Code");
+    lcd_link_t l;
+    memset(&l, 0, sizeof l);
+    l.identify = a.identify;
+    l.apps = a.apps;
+    l.receiving = a.receiving;
+    l.percent = a.percent;
+    if (a.win.st == PW_PASSKEY) {
+        l.pair = LS_PAIR_CODE;
+        l.passkey = a.win.passkey;
+        uint32_t used = (now - a.win.since) / 1000u;
+        l.code_secs = used >= PAIR_PASSKEY_MS / 1000u ? 0 : (uint8_t)(PAIR_PASSKEY_MS / 1000u - used);
     } else if (a.win.st == PW_OPEN) {
-        uint32_t s = pw_seconds_left(&a.win, now);
-        snprintf(v.ssid, sizeof v.ssid, "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
-        snprintf(v.notice, sizeof v.notice, "Pairing");
-    } else if (a.receiving) {
-        snprintf(v.ssid, sizeof v.ssid, "%u%%", (unsigned)a.percent);
-        snprintf(v.notice, sizeof v.notice, "Receiving");   /* the disk is away from the machine (5.8) */
-    } else {
-        show = false;
+        l.pair = LS_PAIR_OPEN;
+        l.pair_secs = pw_seconds_left(&a.win, now);
     }
-    if (show) lcd_ui_publish(&v);
+    lcd_ui_set_link(&l);
+
+    /* Notices, inferred from the window and the transfer going out of their states (STOP-GAP: the core does not
+     * report outcomes yet; lcd_ui_event(LE_DONE / LE_FAILED / LE_WRONG_CODE / LE_CONNECTED) is the hook for that).
+     * A code that ends with the window closed was accepted; one that ends back in OPEN before its 60 s were up was
+     * wrong; a transfer that ends at 90 % or more counts as done. */
+    static pw_state_t was_pw = PW_CLOSED;
+    static bool was_recv;
+    static uint8_t was_pct, was_code_secs;
+    if (was_pw == PW_PASSKEY && a.win.st != PW_PASSKEY) {
+        if (a.win.st == PW_CLOSED) lcd_ui_event(LE_CONNECTED);
+        else if (a.win.st == PW_OPEN && was_code_secs > 1) lcd_ui_event(LE_WRONG_CODE);
+    }
+    if (was_recv && !a.receiving) lcd_ui_event(was_pct >= 90 ? LE_DONE : LE_FAILED);
+    was_pw = a.win.st;
+    was_recv = a.receiving;
+    if (a.receiving) was_pct = a.percent;
+    if (a.win.st == PW_PASSKEY) was_code_secs = l.code_secs;
+
     static bool was_open;
     bool open = pw_is_open(&a.win);
     if (open != was_open) { was_open = open; applink_dev_adv_refresh(); }
-    /* LED: the stick's own colour while IDENTIFY runs (protocol.md; review M6), blue for the other screens */
-    uint32_t rgb = a.identify ? stick_colour_rgb[s_colour % STICK_COLOURS] : 0x0000FFu;
-    static bool was;
-    static uint32_t was_rgb;
-    if (show != was || (show && rgb != was_rgb)) {
-        if (show) led_set((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb); else refresh_led_reset();
-        was = show;
-        was_rgb = rgb;
-    }
 }
 
 static void control(const ctl_t *c) {

@@ -1,7 +1,6 @@
 /* Release-before-restart. The decision is restart_gate's (host-tested); this file only samples the pin, paints the
  * prompt and restarts. See safe_restart.h. */
 #include "safe_restart.h"
-#include <string.h>
 #include "board.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -15,17 +14,6 @@
 #define POLL_MS 10
 
 static const char *TAG = "restart";
-
-/* Row 2 carries the Korean instruction, row 3 the one-word English one; no address, no bars. The view is published
- * on every poll because lcd_ui uses a published view for one pass only, then samples the system again. */
-static void show_release_prompt(void) {
-    lcd_view_t v;
-    memset(&v, 0, sizeof v);
-    strcpy(v.ssid, "손을 떼세요");
-    strcpy(v.notice, "Release");
-    v.bars = -1;
-    lcd_ui_publish(&v);
-}
 
 void safe_restart(const char *why) {
     ESP_LOGW(TAG, "restart requested (%s): waiting until the BOOT button is released", why ? why : "?");
@@ -44,7 +32,7 @@ void safe_restart(const char *why) {
             ESP_LOGI(TAG, "BOOT is held: showing the release prompt");
             prompted = true;
         }
-        if (prompted) show_release_prompt();     /* also while settling: no flash of the normal screen before the reset */
+        lcd_ui_set_release_prompt(prompted);     /* the release picture, also while settling: no flash of the normal screen */
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
     }
     ESP_LOGW(TAG, "restarting (%s)", why ? why : "?");
