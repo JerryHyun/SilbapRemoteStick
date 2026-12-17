@@ -472,6 +472,23 @@ DELETE and MOVE results per item use the same codes (section 4.5).
 - If the machine wrote within the last 3 s and did not eject, the stick refuses with `BUSY_MACHINE` and touches
   nothing.
 
+### 7.1 LCD error codes
+
+The LCD has no words. When the firmware cannot continue normally it shows a red warning triangle and a two-digit
+number (`01`..`99`, source: `LS_ERR_*` in `main/lcd_scene.h`). The LED blinks red at 5 Hz while it is shown. The number
+is **not** sent over any link: the user reads it from the LCD, so the app should offer a way to type it in and then
+explain it. The picture stays until the stick restarts (unplug and replug).
+
+Other numbers on the LCD are not errors: the 4-character stick ID, the 6-digit connection code, the transfer percent
+(`0`..`100`), the seconds left of a long button press (`7`..`1`) and the `m:ss` of the pairing window.
+
+| Code | Meaning | What the user / app should do |
+|---|---|---|
+| `01` | USB start failed: the stick cannot present a disk to the machine. BLE and the button still work, so the app may still reach the stick, but no file can reach the machine. | Tell the user to unplug the stick, plug it in again (a different USB port or cable if it repeats) and to hold the button for a factory reset only if the number comes back every time. If it keeps coming back, offer "contact support" with the number `01` and the firmware version (HELLO answers it). |
+
+No other code exists in this firmware version. A new code is added to `LS_ERR_*` and to this table in the same
+change; the app must show a generic "error NN, restart the stick" for a number it does not know.
+
 ## 8. Timing summary
 
 | What | Value |
