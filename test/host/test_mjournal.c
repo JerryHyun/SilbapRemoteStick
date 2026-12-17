@@ -218,6 +218,35 @@ static void test_replay_cut_again(void) {
         }
 }
 
+/* Review-4 S1: a home write fails (a card error), the group's header stays valid; FatFs then rewrites a sector of that
+ * group, and the next flush must not reuse the image area while the old header still names it. A cut at any write
+ * of that next flush leaves either the old contents, the first group, or both groups, never a mix. */
+static void test_write_error_then_cut(void) {
+    int mixed = 0;
+    for (long k = 0; k < 10; k++) {
+        memset(s_dev, 0, sizeof s_dev);
+        sec(s_dev[BASE + 0], 0x11); sec(s_dev[BASE + 1], 0x11);
+        boot(); s_writes = 0;
+        uint8_t b[512];
+        sec(b, 0x22); mj_write(0, b, 1);
+        sec(b, 0x33); mj_write(1, b, 1);
+        s_fail = 4;                                                  /* images (2), header, A home; B's home fails */
+        T_CHECK(mj_flush() < 0);
+        uint8_t r[512];
+        T_EQ_INT(mj_read(1, r, 1), 0);
+        T_EQ_INT(r[0], 0x33);                                        /* the pending group is what reads see */
+        sec(b, 0x44); mj_write(0, b, 1);                             /* FatFs goes on: A again */
+        s_writes = 0; s_cut = k;
+        (void)mj_flush();
+        boot();
+        T_CHECK(mj_mount() >= 0);
+        int A = s_dev[BASE][0], B = s_dev[BASE + 1][0];
+        bool ok = (A == 0x11 && B == 0x11) || (A == 0x22 && B == 0x33) || (A == 0x44 && B == 0x33);
+        if (!ok) { mixed++; printf("  cut at %ld of the retry: A %02x B %02x\n", k, A, B); }
+    }
+    T_EQ_INT(mixed, 0);
+}
+
 int main(void) {
     T_RUN(test_foreign_volume);
     T_RUN(test_atomic_group);
@@ -225,5 +254,6 @@ int main(void) {
     T_RUN(test_failed_replay_first);
     T_RUN(test_changed_elsewhere);
     T_RUN(test_replay_cut_again);
+    T_RUN(test_write_error_then_cut);
     T_DONE();
 }

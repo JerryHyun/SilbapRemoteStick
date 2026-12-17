@@ -21,7 +21,7 @@ static uint8_t s_img[MJ_CAP][512] __attribute__((aligned(4)));   /* the group, i
 static uint32_t s_lba[MJ_CAP];                                    /* device LBAs */
 static uint32_t s_pre[MJ_CAP];                                    /* CRC-32 of each home before the group */
 static uint32_t s_n, s_seq;
-static uint32_t s_rn;                 /* a replayed group whose home writes failed: finished before anything else */
+static uint32_t s_rn;                 /* a group whose home writes failed (its header valid): finished before anything else */
 static uint8_t s_hdr[512] __attribute__((aligned(4)));
 static uint8_t s_tmp[512] __attribute__((aligned(4)));
 
@@ -82,9 +82,12 @@ int mj_flush(void) {
     put32(s_hdr + HDR_CRC_OFF, c);
     if ((rc = dev_write(s_dev.jlba, s_hdr, 1)) != 0) return rc;
     if ((rc = dev_sync()) != 0) return rc;
-    /* 2, 3. A failure here keeps the group: the next flush, or the replay at the next mount, writes it again. */
-    if ((rc = home_and_clear(s_n)) != 0) return rc;
+    /* 2, 3. A failure here leaves the header valid on the card: the group becomes the pending replay (s_rn), which
+     * reads see and which is finished before any new image is accepted, so the image area is never reused while that
+     * header still names it (review-4 S1). The replay at the next mount would write it too. */
+    uint32_t n = s_n;
     s_n = 0;
+    if ((rc = home_and_clear(n)) != 0) { s_rn = n; return rc; }
     return 0;
 }
 
@@ -92,7 +95,8 @@ int mj_read(uint32_t lba, void *buf, uint32_t n) {
     if (!s_on) return -1;
     int rc = dev_read(lba + s_dev.base, buf, n);
     if (rc) return rc;
-    for (uint32_t i = 0; i < s_n; i++) {
+    uint32_t k = s_n ? s_n : s_rn;                                  /* the open group, or the pending replay */
+    for (uint32_t i = 0; i < k; i++) {
         uint32_t rel = s_lba[i] - s_dev.base;
         if (rel >= lba && rel - lba < n) memcpy((uint8_t *)buf + 512 * (rel - lba), s_img[i], 512);
     }
