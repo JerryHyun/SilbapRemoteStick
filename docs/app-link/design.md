@@ -1,7 +1,8 @@
 # App link: design
 
-Status: design for review, written 2026-12-17 on branch `app-link`. Stage 1 is implemented on that branch; every
-later stage is a plan. Nothing in this document was run on hardware. Statements about today's code cite
+Status: design for review, written 2026-12-17 on branch `app-link`. Stages 1 and 2 are implemented on that branch
+and build with ESP-IDF v5.5.2 (section 11 has the status table); every later stage is a plan. Nothing in this
+document was run on hardware. Statements about today's code cite
 `file:line` as of commit `f2e7888`; claims that need a device are collected in section 12.
 
 ## 1. What this is for
@@ -45,6 +46,8 @@ setup access point.
 | D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
 | D9 | Placement is decided by the app per format: Janome JEF goes to exactly `EMB/Embf/`, everything else to the root. The folder is pre-created. "Sent" only on the stick's receipt. No auto re-upload; a read-only "다시 확인" receipt query. A test transfer at first connection. File list (paged, 16 entries, opaque cursor, disk generation number), delete (one, or a batch of up to 32 paths with one detach/re-attach) and move between folders, for all files whoever put them there. |
 | D10 | One owner of the disk: a wireless write/delete detaches from USB, writes, re-attaches, using the existing refresh/replug code. If the host wrote within the quiet window the stick refuses with BUSY and the app offers a manual retry. The host's eject (START STOP UNIT, PREVENT/ALLOW MEDIUM REMOVAL) counts as "host let go". |
+| D11 | No staging area (2026-12-17). A received file is written straight to the card while the disk is detached from the machine for the whole reception (section 5.8). The partition table stays as it is unless a later stage needs a change for its own reason. |
+| D12 | The firmware never deletes the old setup files (`silbap-setup*.txt`, `silbap-help.txt`) from the card; the user does (2026-12-17). |
 
 ## 3. Today's code (read, not run)
 
@@ -97,9 +100,10 @@ web upload behind it too, so the old path becomes safe before the new one is bui
 
 - Restarts: before stage 1 the only firmware restart was the factory reset, which restarted 200 ms after the 15 s
   threshold while the user still held GPIO0 (`main/button.c`, before `f2e7888`). Stage 1 fixed it (section 10).
-- Partitions (`partitions.csv`): nvs 24 KiB, factory app 8 MiB (app ~1.6 MiB), reserved `font` 3 MiB (unread),
-  coredump 64 KiB, about 4.8 MiB free after 0xB30000. There is room for a staging area and a larger NVS; changing
-  the table needs one cable reflash.
+- Partitions (`partitions.csv`): nvs 24 KiB, factory app 8 MiB (app 1,597,216 bytes at stage 2, 19 % of the
+  slot), reserved `font` 3 MiB (unread), coredump 64 KiB, about 4.8 MiB free after 0xB30000. Changing the table
+  needs one cable reflash that wipes the settings; by D11 no stage plans one (stage 4 checks whether the bonds fit
+  the 24 KiB NVS, section 6.2).
 - USB: MSC only (`CONFIG_TINYUSB_CDC_ENABLED=n` in `sdkconfig.defaults`); a dev build may add a CDC console.
 - PSRAM: none is configured in `sdkconfig.defaults`; whether the board has it is not checked here. The design does
   not rely on PSRAM.
@@ -110,23 +114,24 @@ web upload behind it too, so the old path becomes safe before the new one is bui
 
 `refresh_policy.c/.h` (timing rules), `usb_msc.c`'s READ10/WRITE10 sector path and VBUS forcing,
 `sdcard.c` mount/remount/serial and the lock rule, `partition_card.c` (until stage 5 widens the accepted types).
-In `refresh.c` the replug and remount logic stay as they are. One addition (stage 2): an "exclusive" request the
-refresh task executes on its own thread, built only from calls it already makes:
-`usb_msc_set_state(MSC_BUSY)` + `usb_msc_vbus(false)` -> `sdcard_remount()` -> caller's work -> `sdcard_remount()`
--> hold at least `rp_replug_hold_ms(RP_REPLUG_HOLD_MS)` -> `usb_msc_vbus(true)` + `MSC_READY`, then mark the
-change stamps as seen, exactly as `replug()` and `sd_inserted()` do today. The quiet-window, floor and in-flight
-rules are not changed.
+In `refresh.c` the replug and remount logic stay as they are. One addition (stage 2, done): an exclusive section,
+`refresh_exclusive_begin()` / `refresh_exclusive_end()`, whose detach and re-attach the refresh task executes on its
+own thread, built only from calls it already makes: `usb_msc_set_state(MSC_BUSY)` + `usb_msc_vbus(false)` ->
+`sdcard_remount()` -> caller's work (on the caller's task) -> `sdcard_remount()` -> hold at least
+`rp_replug_hold_ms(RP_REPLUG_HOLD_MS)` -> `usb_msc_vbus(true)` + `MSC_READY`, then mark the change stamps as seen,
+exactly as `replug()` and `sd_inserted()` do today. While a section is open the refresh loop does nothing else. The
+quiet-window, floor and in-flight rules are not changed.
 
 ### Changes
 
 | File | Change | Stage |
 |---|---|---|
 | `main/usb_msc.c` | Record host eject (START STOP UNIT LoEj=1/Start=0) and PREVENT/ALLOW state; expose `usb_msc_host_released()`; a composite descriptor (MSC + CDC) for the setup window | 2, 6 |
-| `main/refresh.c` | `refresh_exclusive()` (above); disk generation counter bumped on remount-after-host-write, on every exclusive change and on card change | 2 |
-| `main/fsops.c` callers | Web mutations go through the ownership gate (refuse with 409 `busy_machine` while the host is active) | 2 |
+| `main/refresh.c` | `refresh_exclusive_begin/end()` (above); disk generation counter bumped on every exclusive section and on card change (done); also on remount-after-host-write (stage 3, with `listing`) | 2, 3 |
+| `main/fsops.c` and callers | Every mutation goes through `fs_claim()`/`fs_release()` = the gate (done): refused with 409 `err.busy_machine` / `err.busy_disk` (web), 503 + Retry-After (WebDAV) | 2 |
 | `main/button_policy.*`, `main/button.c` | 2 s = "연결 받기" (window); 5 s web-password clear removed when the web goes | 4, 7 |
 | `main/lcd_view.*`, `main/lcd_ui.c` | New screens (section 9) | 4 |
-| `partitions.csv` | nvs 32 KiB, staging 2 MiB, room for the internal disk; one reflash, done once | 3 |
+| `partitions.csv` | Unchanged (D11). Only if stage 4 measures that 8 bonds do not fit the 24 KiB NVS, or stage 8 needs the internal disk | (4, 8) |
 
 ### Goes
 
@@ -142,12 +147,11 @@ rules are not changed.
 | Module | Pure / host-tested | Role |
 |---|---|---|
 | `main/restart_gate.*`, `main/safe_restart.*` | gate pure | Release-before-restart (stage 1, done) |
-| `main/disk_gate.*` | pure | May a wireless change start now? Host quiet window, eject, writer lock, card state (section 7.1) |
+| `main/disk_gate.*` | pure | May a wireless change start now? Host quiet window, eject, writer token, card state (section 7.1; stage 2, done) |
 | `main/proto_frame.*` | pure | Frame encode/decode, version and capability check, error codes (section 5) |
 | `main/proto_cmd.*` | pure core with a storage interface | Command handlers; same code for every transport |
-| `main/xfer.*` | pure state machine | Send: begin, chunk bookkeeping, resume offset, commit, abort (section 7.3) |
+| `main/xfer.*` | pure state machine | Send: begin (takes the disk), chunk bookkeeping, inactivity abort, CRC, commit, abort (section 7.3). One implementation for the web upload and every app transport |
 | `main/listing.*` | pure core | Paged directory listing with opaque cursor and generation |
-| `main/staging.*` | thin | Receives a file into the flash staging partition (no card write while receiving) |
 | `main/stick_id.*` | pure | ID and colour from the eFuse MAC (section 6.1) |
 | `main/pairing.*` | pure window/lockout logic | Pairing window, passkey attempts, bond LRU table (section 7.2) |
 | `main/ble_link.c` | NimBLE glue | GATT service carrying frames |
@@ -155,8 +159,8 @@ rules are not changed.
 | `main/wifi_link.c` | glue | TCP carrying frames, authenticated by a paired device's key (stage 6) |
 | `main/card_layout.*`, `main/card_prep.*` | layout pure | Card states, profiles, MBR, format (stage 5) |
 
-Dependencies point one way: transports -> `proto_cmd` -> {`disk_gate`, `xfer`, `listing`, `staging`, `pairing`}
--> `refresh_exclusive` / `sdcard` / `usb_msc`. `lcd_ui` reads status only and never takes the SD lock.
+Dependencies point one way: transports (web, BLE, CDC, TCP) -> `proto_cmd` -> {`xfer`, `listing`, `pairing`} ->
+`fsops` (`fs_claim` = `disk_gate` + `refresh_exclusive_*`) / `sdcard` / `usb_msc`. `lcd_ui` reads status only and never takes the SD lock.
 
 ## 5. The app protocol
 
@@ -240,15 +244,15 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 | 20 | NO_CARD | No card and no internal disk |
 | 21 | CARD_NEEDS_PREP | A card is present but not prepared (state in 5.6) |
 | 22 | CARD_ERROR | Card I/O failed |
-| 23 | NO_SPACE | Not enough free space (checked at SEND_BEGIN with headroom, again at commit) |
-| 24 | TOO_LARGE | Bigger than the staging area |
+| 23 | NO_SPACE | Not enough free space: checked at SEND_BEGIN (size + 1 MiB headroom, `FS_HEADROOM`, before anything is written); a write that still runs out aborts the transfer |
+| 24 | – | Reserved (was TOO_LARGE for a staging area; D11 removed it. The only size limit is the card's free space) |
 | 30 | BAD_PATH | Path syntax, length, hidden name, or folder outside the rules |
 | 31 | NOT_FOUND | |
 | 32 | EXISTS | Target exists and on-conflict = fail |
 | 33 | BAD_CURSOR | Cursor from another generation; app restarts the list at the top |
-| 40 | XFER_UNKNOWN | No such transfer (expired or aborted) |
+| 40 | XFER_UNKNOWN | No such transfer (aborted, timed out after 10 s without data, or the link dropped) |
 | 41 | XFER_INCOMPLETE | Commit before all bytes arrived; body carries contiguous bytes |
-| 42 | CRC_MISMATCH | Whole-file CRC differs; staged data is discarded |
+| 42 | CRC_MISMATCH | Size or whole-file CRC differs; the temp file is deleted, nothing appears under the name |
 | 50 | INTERNAL | Bug; logged on the console |
 
 ### 5.5 File data, MTU and chunking
@@ -260,18 +264,19 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 - Flow control: the app keeps at most `window bytes` (default 8 KiB) unacknowledged. The stick sends `SEND_ACK`
   every 4 KiB of contiguous data and whenever a gap appears (the offset tells it). Out-of-order or duplicate
   chunks are dropped; the app resends from the acknowledged offset.
-- Resume: a transfer lives until commit, abort, a new SEND_BEGIN from the same device for another path, or 120 s
-  without data. After a reconnect the app calls SEND_BEGIN with the same path, size and CRC and gets the resume
-  offset back (same xfer). Anything else starts over.
-- Integrity: BLE already has a link-layer CRC and, when encrypted, a MIC. The whole-file CRC-32 catches staging
-  and logic errors; it is checked at commit before anything touches the card.
-- Staging: chunks are written to a flash partition (`staging`, 2 MiB), never to the card, so receiving for 10-40 s
-  does not touch the machine's disk at all. Only SEND_COMMIT detaches the disk, copies the staged bytes to the
-  card (temp name, then rename), and re-attaches: the detach lasts about the copy time plus the 500 ms hold. A
-  file larger than the staging area is refused with `TOO_LARGE` (embroidery files are tens to hundreds of KB).
+- Lifetime: a transfer lives from SEND_BEGIN to SEND_COMMIT, SEND_ABORT, 10 s without a chunk, or the end of the
+  link, whichever comes first. Gaps inside a live link are repaired from the acknowledged offset. There is no
+  resume across a reconnect: the disk must go back to the machine when the link ends (D11), so a dropped link
+  aborts and the app starts that file again with a new SEND_BEGIN (the resume offset in the answer is always 0;
+  the field stays for a later version).
+- Integrity: BLE already has a link-layer CRC and, when encrypted, a MIC. The whole-file CRC-32 catches logic and
+  card write errors; size and CRC are checked on the temp file before the rename, so a wrong file never appears
+  under its name.
+- Card writes: chunks go straight to a temp file on the card while the disk is detached (section 5.8). Writes are
+  gathered into 16 KiB blocks (as `fsops` does today) so a slow card is not hit per BLE packet.
 - USB setup channel and Wi-Fi: the same frames with a length prefix on a byte stream (CDC-ACM; TCP). File data
   uses SEND_CHUNK as a frame op (0x25, body = xfer id + offset + bytes, up to 4 KiB) because those transports have
-  no separate characteristic. Same acks and resume.
+  no separate characteristic. Same acks.
 
 ### 5.6 Card states (stage 5; until then only 0, 1, 7)
 
@@ -289,6 +294,49 @@ than the profile), 7 FS_BROKEN. Everything except OK maps to `CARD_NEEDS_PREP` o
 The Wi-Fi transport exists so a desktop without Bluetooth can send fast after a one-time USB setup; on phones BLE
 is enough.
 
+### 5.8 Direct to the card, no staging (D11)
+
+Decision (owner, 2026-12-17): a received file is written straight to the card, with the disk detached from the
+machine for the whole reception. Considered and dropped: a 2 MiB flash staging partition (receive into flash, copy
+to the card in one short detach at commit), and receiving into RAM. Why this one:
+
+- Simplest to verify: one path (detach, write, check, rename, re-attach) instead of two copies of the data and a
+  partition to manage; the web upload already works this way minus the detach.
+- No flash wear: a staging area would be erased and rewritten for every file sent.
+- No size limit other than the card's free space (no `TOO_LARGE`).
+- No partition change, so no settings-wiping cable reflash for this reason.
+
+The cost is that the machine loses the disk for the whole reception (seconds over BLE, a few tenths over Wi-Fi)
+instead of only the copy. The machine sees the same unplug/plug-in it already sees for a replug.
+
+Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web upload and every app transport):
+
+1. Ownership is taken at SEND_BEGIN (web: when the upload request arrives): `fs_claim()` runs the gate and, if it
+   says GO, detaches the host. If the host wrote within the 3 s quiet window the answer is `BUSY_MACHINE` (web:
+   409 `err.busy_machine`) and nothing on the card changes.
+2. The disk is re-attached exactly once at the end, after commit, abort, CRC failure, card error, the 10 s
+   inactivity timeout or the end of the link (`fs_release()` on every path; host tests check the balance). The web
+   upload relies on the HTTP server's 5 s receive timeout (WebDAV PUT retries it 5 times) for the same purpose.
+3. Free space is checked at SEND_BEGIN (size + 1 MiB headroom, `FS_HEADROOM`) and answered with `NO_SPACE` before anything is
+   written.
+4. The file is written under a temporary name and renamed to its real name only after size and whole-file CRC
+   match. Today (stage 2) the temp file is `.silbap/tmp/up-XXXXXXXX` (8 hex digits; a replaced file is parked as
+   `up-XXXXXXXX-old`) and the rename moves it into the target folder; `refresh_prepare_sd()` / `fs_cleanup_tmp()`
+   remove every `up-*` entry in `.silbap/tmp` at the next mount, so a power cut leaves nothing behind. The owner's
+   brief asks for the temp file in the target folder; `.silbap/tmp` is on the same FAT volume (the rename moves
+   only the directory entry, no data is copied), the machine never sees it (the host is detached during the
+   reception, and `.silbap` is hidden from listings), and the cleanup is one folder with one exact pattern, never a
+   scan that could match a user's file. Stage 3 keeps it unless the owner prefers the target folder (then:
+   `~stk-XXXXXXXX.tmp` in the folder, its path journalled in NVS at SEND_BEGIN and removed at the next mount only
+   if it still matches that pattern).
+5. FatFs writes are flushed before the re-attach: every step ends in close/rename/unlink, which run FatFs's
+   `sync_fs`, and the re-attach re-mounts (dropping a now clean cache) before VBUS comes back.
+6. The LCD shows receiving progress while detached (arrow-up + percent, section 9), so a person at the machine
+   sees why the disk is gone. Stage 2 keeps today's purple LED for the web upload; the LCD screen comes with stage 3.
+7. A batch holds one detach: several files sent in a row by one app session, or a DELETE/MOVE of up to 32 paths,
+   are inside one exclusive section (claims nest per task; WebDAV MOVE/COPY already does this in stage 2). The app
+   opens a batch with the first SEND_BEGIN and ends it with the last commit; 10 s without a command also ends it.
+
 ## 6. Pairing, bonds and identity
 
 ### 6.1 Stick ID and colour
@@ -304,10 +352,12 @@ is enough.
 
 ### 6.2 Bonds and connections
 
-- NimBLE bond store in NVS (NVS grows to 32 KiB in stage 3). Max 8 bonds. Our own table in NVS records, per bond,
+- NimBLE bond store in NVS (24 KiB today; stage 4 measures 8 bonds in it and asks for a partition change only if
+  they do not fit, D11). Max 8 bonds. Our own table in NVS records, per bond,
   the last-used counter, the platform word and the optional app key. When a ninth device pairs, the least recently
   used bond is deleted first (NimBLE's own "full" behaviour is to fail; we evict before it does).
-- 2 simultaneous connections; 1 writer lock (SEND_BEGIN..commit/abort, DELETE, MOVE, CARD_PREPARE). The second
+- 2 simultaneous connections; 1 writer token (SEND_BEGIN..commit/abort, DELETE, MOVE, CARD_PREPARE; the web
+  upload holds the same token). The second
   device can LIST/STAT/INFO but gets `BUSY_OTHER_DEVICE` for writes.
 - Idle connection timeout 60 s; the app never holds a connection in the background.
 
@@ -335,14 +385,15 @@ Inputs: `last_host_write` (WRITE10 stamp, exists), `last_host_read` (READ10 stam
 (eject seen since the last enumeration, new), writer lock, card state. Constants: `Q_WRITE = 3000 ms` (same value
 as `QUIET_MS`).
 
-Decision `disk_gate(now, ...)` (pure, host-tested), run at the moment of the change (SEND_COMMIT, DELETE, MOVE,
-TEST_FILE, CARD_PREPARE, and from stage 2 every web mutation):
+Decision `dg_decide(in, now)` (`main/disk_gate.c`, pure, host-tested in `test/host/test_disk_gate.c`), run by the
+refresh task at the moment of the detach (SEND_BEGIN, DELETE, MOVE, TEST_FILE, CARD_PREPARE, and from stage 2 every
+web mutation and upload):
 
 | Condition (first match wins) | Result |
 |---|---|
 | card state not OK | `NO_CARD` / `CARD_NEEDS_PREP` |
-| refresh is mid-remount/replug or card prep running | `BUSY_STICK` |
-| writer lock held by another device | `BUSY_OTHER_DEVICE` |
+| refresh is mid-remount/replug, card prep running, or a web read streams a file (`fs_inflight()`) | `BUSY_STICK` |
+| writer token held by another task/device | `BUSY_OTHER_DEVICE` (refused, not queued: the second writer retries) |
 | host released (eject) | GO |
 | host wrote within `Q_WRITE` | `BUSY_MACHINE` |
 | otherwise | GO (reads alone never block; the detach closes the machine's list, the app warns once) |
@@ -357,9 +408,13 @@ States of the disk:
 | REATTACHING | nothing, then plug-in | work done | hold ≥ 500 ms elapsed, VBUS on -> ATTACHED (generation + 1) |
 | NO_MEDIUM | medium not present | card removed / no card | card inserted and mounted -> ATTACHED |
 
-Rules: one exclusive section at a time; the refresh task executes it (no other task drives VBUS); a failed write
-still re-attaches (straight-line, like `replug()`); the generation number goes up after every exclusive section and
-after every remount that followed a host write, and `DISK_CHANGED` is notified.
+Host state (`dg_host_t` in `usb_msc.c`): eject (START STOP UNIT LoEj=1 Start=0) or ALLOW after PREVENT sets
+"released"; a WRITE10, a start/load, or our own VBUS-on clears it.
+
+Rules: one exclusive section at a time; the refresh task executes the detach and re-attach (no other task drives
+VBUS); the writer's work runs on its own task; a failed write still re-attaches (straight-line, like `replug()`);
+the generation number goes up after every exclusive section and every card change (stage 2) and, from stage 3,
+after every remount that followed a host write; `DISK_CHANGED` is notified.
 
 ### 7.2 Pairing window
 
@@ -382,15 +437,18 @@ The USB setup channel follows OPEN/PASSKEY/LOCKED = enumerated, CLOSED = not enu
 
 | State | Event | Next | Notes |
 |---|---|---|---|
-| IDLE | SEND_BEGIN ok | RECEIVING | writer lock taken; staging erased lazily per 4 KiB sector |
-| RECEIVING | chunk at the contiguous offset | RECEIVING | ack every 4 KiB |
-| RECEIVING | all bytes | STAGED | |
-| RECEIVING / STAGED | 120 s idle, SEND_ABORT, new BEGIN | IDLE | staged data dropped, lock released |
-| STAGED | SEND_COMMIT, CRC bad | IDLE | `CRC_MISMATCH` |
-| STAGED | SEND_COMMIT, gate not GO | STAGED | `BUSY_*`; the app's "다시" repeats only SEND_COMMIT, no re-upload |
-| STAGED | SEND_COMMIT, gate GO | COMMITTING | exclusive section: copy to `.silbap/tmp`, rename to the path, fsync |
-| COMMITTING | done | IDLE | receipt (stored path, bytes, CRC, generation); LCD check + name 3 s |
-| COMMITTING | card error | IDLE | `CARD_ERROR`, temp removed at next mount |
+| IDLE | SEND_BEGIN, gate not GO | IDLE | `BUSY_*`; nothing written; the app's "다시" repeats SEND_BEGIN |
+| IDLE | SEND_BEGIN, no space | IDLE | `NO_SPACE` (size + 1 MiB headroom, `FS_HEADROOM`) |
+| IDLE | SEND_BEGIN, gate GO | RECEIVING | writer token taken, host detached, temp file created; LCD arrow-up 0 % |
+| RECEIVING | chunk at the contiguous offset | RECEIVING | written through a 16 KiB buffer; ack every 4 KiB; LCD percent |
+| RECEIVING | all bytes | COMPLETE | temp file closed (FatFs synced) |
+| RECEIVING / COMPLETE | 10 s without data, SEND_ABORT, link lost, new BEGIN | IDLE | temp deleted, host re-attached once |
+| RECEIVING | card error | IDLE | `CARD_ERROR`, temp deleted (or removed at next mount), host re-attached |
+| COMPLETE | SEND_COMMIT, size or CRC bad | IDLE | `CRC_MISMATCH`, temp deleted, host re-attached |
+| COMPLETE | SEND_COMMIT, size and CRC match | IDLE | rename to the path (on-conflict rule), host re-attached (outermost claim), receipt (stored path, bytes, CRC, generation); LCD check + name 3 s |
+
+A power cut in any state leaves only a temp file, removed at the next mount (5.8 item 4); the machine's view is the
+one it had before SEND_BEGIN.
 
 The app marks a design "보냄" only from the receipt. After an unclear end (disconnect during commit) the app calls
 STAT on the path ("다시 확인") and compares size; it never resends by itself.
@@ -417,8 +475,8 @@ LCD (160x80; at most one word per screen, digits and glyphs carry the rest):
 | Idle, no card / needs prep | X or ? glyph with the ID; never bare "Err" for no card |
 | Window open | chain glyph, ID, countdown ring |
 | Passkey | lock glyph, 6 digits large |
-| Receiving | arrow-up, percent |
-| Committing / deleting | wrench (the disk is away from the machine) |
+| Receiving | arrow-up, percent (the disk is away from the machine for the whole reception, D11) |
+| Deleting / moving | wrench (the disk is away from the machine) |
 | Done | check + machine-visible name, 3 s |
 | Busy by other device | arrow-up + device glyph |
 | Identify | full-screen colour + ID, 3 s |
@@ -440,6 +498,13 @@ answer irrelevant.
 
 Sizes are firmware days for one engineer, host tests included; the app side is separate.
 
+| Stage | Status (2026-12-17) | Head |
+|---|---|---|
+| 1 settings in NVS only | Done, pushed; builds (0 warnings); host tests pass; not yet on hardware | `faa6a19` |
+| 2 ownership gate | Done, pushed; builds (0 warnings, app 1,597,216 B of 8 MiB); host tests pass; not yet on hardware | `2f8f04a` |
+| 3 protocol core | Not started | |
+| 4-8 | Planned | |
+
 ### Stage 1: settings in NVS only (done on `app-link`)
 
 Removed the card setup file, the card help file, the logs on the card and `/api/diag`; added release-before-restart.
@@ -454,24 +519,24 @@ screen), Wi-Fi forgotten, files kept; (8) the web help no longer mentions a setu
 
 ### Stage 2: ownership gate (makes today's web path safe, prepares the app path)
 
-Content: `disk_gate` (pure + tests), eject/prevent-allow recording in `usb_msc.c`, `refresh_exclusive()`,
-generation counter, web mutations through the gate (409 `busy_machine` with a "다시" in the SPA), web uploads
-staged then committed in one exclusive section. Size: 2 days. Risks: the machine's reaction to an unplug while it
+Content (done): `disk_gate` (pure + tests), eject/prevent-allow recording in `usb_msc.c`,
+`refresh_exclusive_begin/end()`, generation counter, every web and WebDAV mutation through `fs_claim()`/`fs_release()`
+(web: 409 `err.busy_machine` / `err.busy_disk` with a "다시 하기" button in the SPA, in all four languages; WebDAV:
+503 + Retry-After), the web upload holding one detach from its first byte to its rename (D11), WebDAV MOVE/COPY as
+one detach. Before stage 2 the web upload also wrote straight to the card (temp file, then rename) but with the
+host attached the whole time (section 3.2). Size: 2 days. Risks: the machine's reaction to an unplug while it
 is idle on its USB screen (already happens with today's replug); the 3 s window may be short for a machine that
 writes in bursts (measure).
-Owner checklist: (1) save a design on the machine and, within 2 s, upload from the web: the web says busy;
-retry after 5 s works, and both files open on the machine and in the web list. (2) Upload while the machine sits on
-its USB screen: the machine re-reads (as today). (3) Eject on a PC, then upload: no busy. (4) 20 uploads in a row
-with the machine idle: every file opens on the machine.
+Owner checklist: in the stage-2 report (`stage2-report.md`), together with stage 1.
 
-### Stage 3: protocol core, staging, partition table
+### Stage 3: protocol core (no partition change)
 
-Content: `proto_frame`, `proto_cmd`, `xfer`, `listing`, `staging`, `stick_id` (all host-tested against the storage
-interface with a temp-dir backend like `test_fsops.c`), new `partitions.csv` (nvs 32 KiB, staging 2 MiB, internal
-disk reserved), carried for testing over a temporary `POST /api/app` web route that takes and returns frames.
-Size: 4 days. Risk: the reflash moves the NVS: settings are lost once (pre-release, acceptable). Owner checklist:
-reflash by cable; settings must be entered once again; send, list, delete, move and STAT via the test page; the
-receipt matches the file on the machine.
+Content: `proto_frame`, `proto_cmd`, `xfer` (shared with the web upload), `listing`, `stick_id` (all host-tested
+against the storage interface with a temp-dir backend like `test_fsops.c`), the LCD receiving screen, carried for
+testing over a temporary `POST /api/app` web route that takes and returns frames. The partition table and the
+settings stay (D11). Size: 3.5 days. Owner checklist: normal flash (settings kept); send, list, delete, move and
+STAT via the test page; the receipt matches the file on the machine; pull the phone's Wi-Fi mid-send: the machine
+gets the disk back within about 10 s and shows no partial file.
 
 ### Stage 4: BLE
 
@@ -524,8 +589,10 @@ As in the earlier design note (FAT16 on a wear-levelled partition, prepared card
    STOP UNIT or PREVENT/ALLOW at all.
 7. Machine behaviour when the disk is detached while it shows its USB list.
 8. NimBLE bond count and RAM with 8 bonds and 2 connections on the IDF version used; NVS size for the bonds.
-9. Flash staging write speed during BLE reception (erase stalls), and wear (2 MiB partition, rewritten per send).
+9. Card write latency while receiving over BLE (16 KiB blocks), and how the machine reacts to losing the disk for
+   the length of a BLE reception (seconds) instead of a 500 ms replug.
 10. The 30-symbol ID alphabet's legibility at the LCD size; the 8 colours on the ST7735 panel.
 11. Everything in the card preparation stage that depends on the card (counterfeit capacity, SDXC handling).
-12. The firmware build itself: ESP-IDF is not installed on the machine this was written on, so stage 1 was
-    compiled and tested only as host tests.
+12. The firmware runs: stages 1 and 2 build with ESP-IDF v5.5.2 without warnings, but nothing was flashed.
+13. Whether TinyUSB/the host tolerates our VBUS-off while a WRITE10 is queued: the gate's 3 s quiet window makes it
+    unlikely but does not exclude it.
