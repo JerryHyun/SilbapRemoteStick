@@ -40,11 +40,11 @@ void safe_restart(const char *why) {
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
         rg_decision_t d = rg_step(&st, pressed, now);
         if (d == RG_RESTART) break;
-        if (d == RG_WAIT_RELEASE) {
-            if (!prompted) ESP_LOGI(TAG, "BOOT is held: showing the release prompt");
+        if (d == RG_WAIT_RELEASE && !prompted) {
+            ESP_LOGI(TAG, "BOOT is held: showing the release prompt");
             prompted = true;
-            show_release_prompt();
         }
+        if (prompted) show_release_prompt();     /* also while settling: no flash of the normal screen before the reset */
         vTaskDelay(pdMS_TO_TICKS(POLL_MS));
     }
     ESP_LOGW(TAG, "restarting (%s)", why ? why : "?");
