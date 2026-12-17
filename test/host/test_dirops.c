@@ -519,6 +519,33 @@ static void test_in_use_alias(void) {
     rd_free(b);
 }
 
+/* Self-attack: a folder moved into itself or into one of its own subfolders (also by an alias) would cut it off from
+ * the tree as a loop that no FAT driver can reach or free. It must be refused and change nothing. */
+static void test_move_into_itself(void) {
+    s_f32 = true; s_nb = 14;
+    rd_img_t *b = fresh();
+    rd_use(b); rd_revive(); mount(); fc_init(".hooploop");
+    T_CHECK(f_mkdir("0:/A/SUB/Deeper folder") == FR_OK);
+    T_CHECK(f_mkdir("0:/Embroidery designs") == FR_OK && f_mkdir("0:/Embroidery designs/Roses") == FR_OK);
+    /* fsops refuses "X into X/..." by name; an alias of the source got past that test */
+    T_EQ_INT(fc_relink("", "EMBROI~1", "Embroidery designs/Roses", "EMBROI~1"), FS_EINTO_SELF);
+    T_CHECK(isdir("Embroidery designs/Roses"));
+    T_CHECK(fc_relink("", "A", "A/SUB", "A") != FS_OK);
+    T_CHECK(fc_relink("", "A", "A/SUB/Deeper folder", "A") != FS_OK);
+    T_CHECK(fc_relink("", "a", "A/SUB/DEEPER~1", "x") != FS_OK);
+    T_CHECK(fc_relink("A", "SUB", "A/SUB", "SUB") != FS_OK);
+    T_CHECK(fc_relink("", "A", "A", "A2") != FS_OK);
+    unmount();
+    fatcheck_t fc;
+    fatcheck(rdcb, b, 0, &fc);
+    T_EQ_INT(fc.errors, 0);
+    mount();
+    T_CHECK(isdir("A/SUB/Deeper folder") && is("A/SUB/INSIDE.JEF", s_y, sizeof s_y) == 1);
+    T_EQ_INT(count(".hooploop", "MOVE"), 0);
+    unmount();
+    rd_free(b);
+}
+
 /* review-3 I4: a record whose folder the machine removed meanwhile. Recovery must finish (nothing to act on) and
  * drop it, not fail at every mount and refuse every send. */
 static void test_record_folder_gone(void) {
@@ -574,6 +601,7 @@ int main(void) {
     T_RUN(test_record_folder_gone);
     T_RUN(test_card_elsewhere);
     T_RUN(test_in_use_alias);
+    T_RUN(test_move_into_itself);
     if (!getenv("RD_NOJOURNAL") || getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);   /* measured only, without the journal */
     T_DONE();
 }

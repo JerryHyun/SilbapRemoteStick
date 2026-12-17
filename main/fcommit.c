@@ -543,6 +543,19 @@ static int relink_journaled(const char *sdir, const char *sname, const char *ddi
     return rc;
 }
 
+/* dir, or a folder above it, is the folder object whose first cluster is clu. */
+static bool in_folder(const char *dir, uint32_t clu) {
+    static char a[DIR_CAP];
+    static fsio_stat_t sa;
+    snprintf(a, sizeof a, "%s", dir);
+    for (;;) {
+        if (a[0] && fsio_stat(a, &sa) == FS_OK && sa.is_dir && sa.cluster == clu) return true;
+        char *sl = strrchr(a, '/');
+        if (!sl) return false;
+        *sl = 0;
+    }
+}
+
 int fc_relink(const char *sdir, const char *sname, const char *ddir, const char *dname) {
     static char s[PATH_CAP], d[PATH_CAP];
     if (!sdir || !sname || !ddir || !dname || fc_reserved_name(sname) || fc_reserved_name(dname)) return FS_EINVAL;
@@ -551,6 +564,9 @@ int fc_relink(const char *sdir, const char *sname, const char *ddir, const char 
     fsio_stat_t ss, sd;
     int rc = fsio_stat(s, &ss);
     if (rc) return rc;
+    /* A folder moved into itself or below itself would leave the tree as a loop nothing can reach or free
+     * (self-attack: FatFs's f_rename does not check it). Compared as folder objects, so no spelling gets past. */
+    if (ss.is_dir && ss.cluster && in_folder(ddir, ss.cluster)) return FS_EINTO_SELF;
     if (fsio_stat(d, &sd) == FS_OK) {
         if (strcasecmp(s, d)) return FS_EEXIST;
         if (!strcmp(s, d)) return FS_OK;                          /* nothing to do */
