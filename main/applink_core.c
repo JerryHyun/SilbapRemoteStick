@@ -69,8 +69,12 @@ bool alc_make_room(const uint8_t newcomer[7], uint8_t victim[7]) {
 
 bool alc_bonded(const uint8_t peer[7]) {
     lk();
+    int i = bt_find(&s_bonds, peer);
+    /* The LRU order survives a restart (review M7), but the blob is rewritten only when the order changes: the same
+     * phone reconnecting again and again is already the most recent (review-2 Minor: flash wear). */
+    bool newest = i >= 0 && s_bonds.b[i].last_used == s_bonds.counter;
     bool b = bt_touch(&s_bonds, peer) >= 0;
-    if (b) save();                                        /* the LRU order survives a restart (review M7) */
+    if (b && !newest) save();
     ul();
     return b;
 }

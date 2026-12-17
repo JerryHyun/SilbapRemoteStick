@@ -798,3 +798,5 @@ report; the wire changes are in `protocol.md` section 9.
 | Wi-Fi | The stack starts only when Wi-Fi is first switched on; no DHCP address in 30 s reconnects; the handshake and tags are a pure module (`wifi_session.c`, `test_wifi_session`) |
 | LCD | The scene model from the LCD branch; done / failed / connected / wrong code / Wi-Fi failed / read-only come from real outcomes |
 | Card format | Checked in-repo by `test_card_format` (fatcheck + FatFs), dosfstools no longer needed |
+| Flash wear | The bond table is written to NVS when the LRU order changes, not on every reconnect |
+| Secrets at rest | Wi-Fi password and app keys are in NVS without flash encryption: someone holding the stick can read them out with a cable. Accepted for a hobby device whose worst case is sending files to the card; turning on NVS encryption needs flash encryption and a key partition (a later decision) |

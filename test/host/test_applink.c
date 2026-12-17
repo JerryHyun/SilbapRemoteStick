@@ -380,6 +380,17 @@ static void s_send_outcomes(void) {
     T_EQ_INT(sends_failed, 3); T_EQ_INT(sends_ok, 1);
 }
 
+/* review-2 Minor: the bond blob (NVS) is rewritten when the LRU order changes, not on every reconnect of the phone
+ * that is already the most recent. */
+static void s_bond_save_on_change(void) {
+    boot(2);
+    uint8_t a[7], b[7]; addr(a, 0); addr(b, 1);
+    T_CHECK(alc_bonded(a)); int s0 = saves;                       /* a becomes the most recent: saved */
+    T_EQ_INT(s0, 1);
+    T_CHECK(alc_bonded(a)); T_CHECK(alc_bonded(a)); T_EQ_INT(saves, 1);   /* again and again: no write */
+    T_CHECK(alc_bonded(b)); T_EQ_INT(saves, 2);                   /* the order changed */
+}
+
 /* Send over BLE: the data characteristic, acks every 4 KiB, a receipt; the disk was away once and is back. */
 static void s_send(void) {
     boot(1);
@@ -504,7 +515,7 @@ static void s_forget_me_after_response(void) {
 
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
-    T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
+    T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_bond_save_on_change); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
     T_DONE();
 }
