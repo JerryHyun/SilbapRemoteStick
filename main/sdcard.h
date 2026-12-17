@@ -42,6 +42,9 @@ void      sdcard_bench(void);   /* dev build: starts a task that benchmarks raw 
  * would never fire. Re-reading the boot sector costs one 512-byte read and is taken under sdcard_lock by the
  * caller. 0 when nothing is mounted or the sector cannot be read. */
 uint32_t  sdcard_volume_serial(void);
+/* The free space FatFs already knows (FSINFO or its last count), without a FAT scan: false when it does not know
+ * it (a re-mount found FSINFO invalid). Takes sdcard_lock. Review-3 I8. */
+bool      sdcard_free_known(uint64_t *bytes);
 const char *sdcard_ff_drive(void); /* FatFs drive SD_MOUNT is mounted from ("0:"), for anything that needs the volume */
 void      sdcard_lock(void);    /* recursive mutex around every SD access */
 void      sdcard_unlock(void);

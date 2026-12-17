@@ -16,12 +16,16 @@ void applink_dev_close_link(int link, uint32_t gen) { ble_link_close(link, gen);
 void applink_dev_unpair_all(void) { ble_link_unpair_all(); }
 void applink_dev_adv_refresh(void) { ble_link_adv_refresh(); }
 
+/* For INFO and the DELETE/MOVE replies: never a FAT scan here (review-3 I8). With the host attached, a scan of a
+ * 16 GiB volume whose FSINFO the machine left invalid holds the SD lock for about 2 s and every READ10 waits. So the
+ * answer is FatFs's own count when it has one (the mount scans once before USB is up; FatFs keeps it current through
+ * its own writes), else the last one known. The upload's space check (fsops_esp.c) still counts exactly: it runs
+ * inside the exclusive section, with the host detached. */
 uint64_t applink_dev_free_bytes(void) {
-    uint64_t total = 0, fr = 0;
-    sdcard_lock();                               /* a coherency re-mount deletes the FATFS object (review I10) */
-    esp_err_t e = esp_vfs_fat_info("/sd", &total, &fr);
-    sdcard_unlock();
-    return e == ESP_OK ? fr : 0;
+    static uint64_t s_last;
+    uint64_t fr;
+    if (sdcard_free_known(&fr)) s_last = fr;
+    return s_last;
 }
 
 uint8_t applink_dev_card_state(void) { return card_prep_state(); }

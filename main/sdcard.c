@@ -612,3 +612,14 @@ esp_err_t sdcard_data_area(uint32_t *data_lba, uint32_t *spc) {
     sdcard_unlock();
     return e;
 }
+
+bool sdcard_free_known(uint64_t *bytes) {
+    bool ok = false;
+    sdcard_lock();
+    if (s_fs && s_fs->fs_type && s_fs->free_clst <= s_fs->n_fatent - 2) {
+        *bytes = (uint64_t)s_fs->free_clst * s_fs->csize * SD_SECTOR_SIZE;
+        ok = true;
+    }
+    sdcard_unlock();
+    return ok;
+}
