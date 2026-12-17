@@ -107,6 +107,13 @@ if(EXISTS ${FATFS_SRC}/ff.c)
   target_link_libraries(test_fcommit hostff)
   add_test(NAME test_fcommit COMMAND test_fcommit)   # ~45 s; FC_SHARD=i/n runs a part of the sweep by hand
   set_tests_properties(test_fcommit PROPERTIES TIMEOUT 1200)
+  # Review-3's five proofs (0-byte replace leftover, move cross-link, move into a full folder, reserved-name case,
+  # stale grow record), on the same FatFs and power-cut disk.
+  add_executable(test_review3 test_review3.c fatcheck.c ../../main/fcommit.c ../../main/fsio_ff.c)
+  target_include_directories(test_review3 PRIVATE ../../main)
+  target_link_libraries(test_review3 hostff)
+  add_test(NAME test_review3 COMMAND test_review3)
+  set_tests_properties(test_review3 PROPERTIES TIMEOUT 600)
   add_executable(test_card_format test_card_format.c fatcheck.c ../../main/card_layout.c)
   target_include_directories(test_card_format PRIVATE ../../main)
   target_link_libraries(test_card_format hostff)
