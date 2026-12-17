@@ -348,12 +348,14 @@ the n-th sector write, for every n, then a second cut inside the recovery (`test
 **Three mechanisms, nothing else.**
 1. *The host is detached for every stick write* (7.1): one writer at a time on the FAT, the volume re-mounted after.
 2. *A metadata redo journal* under FatFs (`mjournal.h`): every single-sector write (FAT, directory, FSINFO) of one
-   FatFs call is held in RAM and committed as a group: images and a header with their CRC go to a 26-sector area in
-   the gap before the partition, then the homes, then the header is cleared, each step synced. Each FatFs call is
-   therefore all-or-nothing, in order, and a torn metadata sector is never seen. Before replaying, the mount checks
-   that the homes look like a cut of that group (a prefix of new images, at most one torn sector, the rest equal to
-   the pre-images recorded in the header); a card changed elsewhere since the cut keeps its changes and the journal
-   is discarded (logged: check the card on a PC). Cost: about 6 % more sector writes per send, 12.5 KiB RAM.
+   FatFs call is held in RAM and committed as a group: images, the homes' pre-images and a header with their CRC go
+   to a 50-sector area in the gap before the partition, then the homes, then the header is cleared, each step synced.
+   Each FatFs call is therefore all-or-nothing, in order, and a torn metadata sector is never seen. Before replaying,
+   the mount checks that the homes look like a cut of that group (a prefix of new images; at most one sector that is
+   new bytes up to some byte and old after it, all 0x00/0xFF or unreadable; the rest equal to their pre-images); a
+   card changed elsewhere since the cut keeps its changes and the journal is discarded (logged: check the card on a
+   PC). This holds for one-sector groups too (review-5 MUST-1). Cost: about 6 % more sector writes per send plus one
+   multi-sector pre-image write per group, 24.5 KiB RAM.
 3. *No folder grows inside a FatFs call* (`make_room`): FatFs links a new folder cluster before zeroing it, so before
    any entry is added the folder is given room for every entry the step and its recovery may add, by
    `fsio_dir_extend`, which zeroes a free cluster before linking it. The mount's own folders go through it too.
@@ -382,9 +384,9 @@ outcome read from the card (the new file under the name is a saved design, revie
 **Not protected.**
 - *A cut during a commit, then the card put in a PC before the stick.* The PC sees the leftover work file (a hidden
   temp or `~HL<id>~NAME`) and, if the cut fell inside a journal group, the stick's last FAT/directory change not yet
-  applied. If the PC changes the card, the journal check discards the stale group, and a whole-sector cut of one
-  rename may be left as it was (a name on freed clusters or two names on one chain); a PC change confined to the one
-  sector the cut was writing is not detected. User guidance: **after the stick lost power during a send, plug the
+  applied. If the PC changes the card, the journal check discards the stale group, and that group stays as the cut
+  left it: a move cut between its two folder sectors leaves two names on one chain. A PC that writes over a torn
+  (all 0xFF) FAT or folder sector before the stick repairs it cannot be undone. User guidance: **after the stick lost power during a send, plug the
   card back into the stick (and let it start) before putting it into a computer.**
 - Multi-sector writes torn (file data, a new folder's zeroing): written before anything points at them.
 - Cards that reorder writes across a completed busy wait, or damage neighbouring sectors of the erase block on power

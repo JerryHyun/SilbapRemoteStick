@@ -12,7 +12,7 @@
 #define JL 10u
 static uint8_t s_dev[DEV][512];
 static long s_writes, s_cut = -1, s_fail = -1;
-static int s_tear;          /* 0 none, 1 half, 2 0xFF, 3 0x00 */
+static int s_tear;          /* 0 none, 1 half, 2 0xFF, 3 0x00, 4 split at byte 100 (no model lists it: review-5) */
 static bool s_dead;
 static long s_order[4096];
 static int s_no;
@@ -29,7 +29,7 @@ static int d_write(void *c, uint32_t lba, const void *b, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) {
         if (s_fail >= 0 && s_writes == s_fail) { s_fail = -1; s_writes++; return -1; }
         if (s_cut >= 0 && s_writes >= s_cut) {
-            if (s_tear == 1) memcpy(s_dev[lba + i], (const uint8_t *)b + 512 * i, 256);
+            if (s_tear == 1 || s_tear == 4) memcpy(s_dev[lba + i], (const uint8_t *)b + 512 * i, s_tear == 1 ? 256 : 100);
             else if (s_tear) memset(s_dev[lba + i], s_tear == 2 ? 0xFF : 0, 512);
             s_dead = true;
             return -1;
@@ -76,7 +76,7 @@ static void test_atomic_group(void) {
     boot(); s_writes = 0; group(); total = s_writes;
     T_EQ_INT(state(), 1);
     T_CHECK(total >= 2 * 5 + 2);                                     /* images + header + homes + clear */
-    for (int tear = 0; tear <= 3; tear++) {
+    for (int tear = 0; tear <= 4; tear++) {
         for (long k = 0; k <= total; k++) {
             memcpy(s_dev, base, sizeof s_dev);
             boot(); s_writes = 0; s_tear = tear; s_cut = k;
@@ -132,7 +132,7 @@ static void test_failed_replay_first(void) {
     memset(s_dev, 0, sizeof s_dev);
     for (int i = 0; i < 5; i++) sec(s_dev[BASE + LB[i]], 0x11);
     /* a group whose home writes were cut: the header is valid */
-    boot(); s_writes = 0; s_cut = 5 + 1 + 2;                         /* images, header, two homes */
+    boot(); s_writes = 0; s_cut = 5 + 5 + 1 + 2;                     /* images, pre-images, header, two homes */
     group();
     /* the replay fails at its second home write */
     boot(); s_writes = 0; s_fail = 1;
@@ -152,7 +152,7 @@ static void test_foreign_volume(void) {
     memset(s_dev, 0, sizeof s_dev);
     sec(s_dev[BASE], 0x55);                                          /* the volume's boot sector */
     for (int i = 0; i < 5; i++) sec(s_dev[BASE + LB[i] + 10], 0x11);
-    boot(); s_writes = 0; s_cut = 5 + 1 + 1;                         /* images, header, one home write: valid journal */
+    boot(); s_writes = 0; s_cut = 5 + 5 + 1 + 1;                     /* images, pre-images, header, one home: valid */
     uint8_t b[512];
     for (int i = 0; i < 5; i++) { sec(b, 0x22 + i); mj_write(LB[i] + 10, b, 1); }
     mj_flush();
@@ -166,7 +166,7 @@ static void test_foreign_volume(void) {
     /* the same cut on the same volume is replayed */
     memset(s_dev, 0, sizeof s_dev);
     sec(s_dev[BASE], 0x55);
-    boot(); s_writes = 0; s_cut = 5 + 1 + 1;
+    boot(); s_writes = 0; s_cut = 5 + 5 + 1 + 1;
     for (int i = 0; i < 5; i++) { sec(b, 0x22 + i); mj_write(LB[i] + 10, b, 1); }
     mj_flush();
     boot();
@@ -179,7 +179,7 @@ static void test_foreign_volume(void) {
 static void cut_with_header(void) {
     memset(s_dev, 0, sizeof s_dev);
     for (int i = 0; i < 5; i++) sec(s_dev[BASE + LB[i]], 0x11);
-    boot(); s_writes = 0; s_cut = 5 + 1 + 2;                         /* images, header, two homes: header valid */
+    boot(); s_writes = 0; s_cut = 5 + 5 + 1 + 2;                     /* images, pre-images, header, two homes: valid */
     group();
 }
 static void test_changed_elsewhere(void) {
@@ -203,10 +203,29 @@ static void test_changed_elsewhere(void) {
     T_EQ_INT(mj_mount(), 1);
     T_EQ_INT(state(), 1);
 }
+/* Review-5 MUST-1: a group of ONE sector (the folder sector of a rename, a hide, an unlink) left with its header, then
+ * a PC rewrites that very sector. Its home is the boundary sector, so a check of the sectors after it sees nothing; the
+ * kept pre-image does: the sector is neither new up to a byte and old after it, nor erased. Discarded, left as is. */
+static void test_one_sector_changed_elsewhere(void) {
+    for (int pc = 0; pc < 2; pc++) {
+        memset(s_dev, 0, sizeof s_dev);
+        sec(s_dev[BASE + 7], 0x11);
+        boot(); s_writes = 0; s_cut = 1 + 1 + 1 + pc;                /* image, pre-image, header (+ its home): valid */
+        uint8_t b[512];
+        sec(b, 0x22); mj_write(7, b, 1);
+        mj_flush();
+        memset(s_dev[BASE + 7] + 40, 0x5C, 32);                      /* the PC's entry in that folder sector */
+        boot();
+        T_EQ_INT(mj_mount(), 3);
+        T_EQ_INT(s_dev[BASE + 7][40], 0x5C);
+        boot();
+        T_EQ_INT(mj_mount(), 0);
+    }
+}
 /* A replay that is itself cut has rewritten a prefix of the homes again: the next mount finishes it (the marker says
  * the card already passed the check), at every cut and tear of the replay. */
 static void test_replay_cut_again(void) {
-    for (int tear = 0; tear <= 3; tear++)
+    for (int tear = 0; tear <= 4; tear++)
         for (long k = 0; k < 9; k++) {
             cut_with_header();
             boot(); s_writes = 0; s_cut = k; s_tear = tear;
@@ -230,7 +249,7 @@ static void test_write_error_then_cut(void) {
         uint8_t b[512];
         sec(b, 0x22); mj_write(0, b, 1);
         sec(b, 0x33); mj_write(1, b, 1);
-        s_fail = 4;                                                  /* images (2), header, A home; B's home fails */
+        s_fail = 6;                                  /* images (2), pre-images (2), header, A home; B's home fails */
         T_CHECK(mj_flush() < 0);
         uint8_t r[512];
         T_EQ_INT(mj_read(1, r, 1), 0);
@@ -253,6 +272,7 @@ int main(void) {
     T_RUN(test_order);
     T_RUN(test_failed_replay_first);
     T_RUN(test_changed_elsewhere);
+    T_RUN(test_one_sector_changed_elsewhere);
     T_RUN(test_replay_cut_again);
     T_RUN(test_write_error_then_cut);
     T_DONE();

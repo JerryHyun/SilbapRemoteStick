@@ -6,20 +6,22 @@
  * CRC-32 u32 x MJ_CAP | volume tag u32 | volume base u32 | crc32 u32 over everything before it and the count images.
  * The rest of the sector is zero. The volume tag is the CRC-32 of the volume's boot sector when the group was written:
  * a journal left on a card that was then re-formatted (or re-partitioned) elsewhere belongs to a volume that no
- * longer exists and is discarded, never written over the new one. The pre-image CRCs (each home sector as the card
- * held it before the group) tell a card changed elsewhere since the cut (review-4 M1, mj_mount). The sequence makes
+ * longer exists and is discarded, never written over the new one. The pre-images (each home sector as the card held
+ * it before the group, kept after the images and covered by the CRC) tell a card changed elsewhere since the cut
+ * (review-4 M1, review-5 MUST-1, mj_mount). The sequence makes
  * every header, and so its CRC, unique: the replay marker names the header it belongs to by that CRC. */
 #define HDR_PRE_OFF (12 + 4 * MJ_CAP)
 #define HDR_TAG_OFF (HDR_PRE_OFF + 4 * MJ_CAP)
 #define HDR_BASE_OFF (HDR_TAG_OFF + 4)
 #define HDR_CRC_OFF (HDR_BASE_OFF + 4)
-#define MARK_LBA (s_dev.jlba + 1 + MJ_CAP)       /* the replay marker: "HLMR" | header CRC u32 | crc32 u32 */
+#define MARK_LBA (s_dev.jlba + 1 + 2 * MJ_CAP)   /* the replay marker: "HLMR" | header CRC u32 | crc32 u32 */
 
 static mj_dev_t s_dev;
 static bool s_on;
 static uint8_t s_img[MJ_CAP][512] __attribute__((aligned(4)));   /* the group, in the order first written */
 static uint32_t s_lba[MJ_CAP];                                    /* device LBAs */
 static uint32_t s_pre[MJ_CAP];                                    /* CRC-32 of each home before the group */
+static uint8_t s_old[MJ_CAP][512] __attribute__((aligned(4)));   /* each home before the group (review-5 MUST-1) */
 static uint32_t s_n, s_seq;
 static uint32_t s_rn;                 /* a group whose home writes failed (its header valid): finished before anything else */
 static uint8_t s_hdr[512] __attribute__((aligned(4)));
@@ -69,6 +71,7 @@ int mj_flush(void) {
     uint32_t tag = crc32(0, s_hdr, 512);
     /* 1. the images, then the header that makes them count */
     if ((rc = dev_write(s_dev.jlba + 1, s_img, s_n)) != 0) return rc;
+    if ((rc = dev_write(s_dev.jlba + 1 + MJ_CAP, s_old, s_n)) != 0) return rc;
     memset(s_hdr, 0, sizeof s_hdr);
     memcpy(s_hdr, "HLMJ", 4);
     s_hdr[4] = 2;
@@ -79,6 +82,7 @@ int mj_flush(void) {
     put32(s_hdr + HDR_BASE_OFF, s_dev.base);
     uint32_t c = crc32(0, s_hdr, HDR_CRC_OFF);
     c = crc32(c, &s_img[0][0], (size_t)s_n * 512);
+    c = crc32(c, &s_old[0][0], (size_t)s_n * 512);
     put32(s_hdr + HDR_CRC_OFF, c);
     if ((rc = dev_write(s_dev.jlba, s_hdr, 1)) != 0) return rc;
     if ((rc = dev_sync()) != 0) return rc;
@@ -119,21 +123,30 @@ int mj_write(uint32_t lba, const void *buf, uint32_t n) {
     if (s_n == MJ_CAP && (rc = mj_flush()) != 0) return rc;
     if ((rc = dev_read(a, s_tmp, 1)) != 0) return rc;               /* the pre-image, once per group (M1) */
     s_pre[s_n] = crc32(0, s_tmp, 512);
+    memcpy(s_old[s_n], s_tmp, 512);
     s_lba[s_n] = a;
     memcpy(s_img[s_n], buf, 512);
     s_n++;
     return 0;
 }
 
-/* The homes as a cut of this group can leave them: written in order, so a prefix holds its images, one sector may be
- * anything (the one the cut tore), and the rest hold their pre-images. Anything else was written by someone else
- * since the cut (a PC, an older firmware). An unreadable home counts as the torn one. */
+/* The homes as a cut of this group can leave them: written in order, so a prefix holds its images, one sector is new
+ * bytes up to some byte and old after it, or all 0x00 or 0xFF (the one the cut tore), and the rest hold their
+ * pre-images. Anything else was written by someone else since the cut (a PC, an older firmware). An unreadable home
+ * counts as the torn one. */
 static bool homes_as_cut_left_them(uint32_t n) {
     bool past = false;
     for (uint32_t i = 0; i < n; i++) {
         bool ok = dev_read(s_lba[i], s_tmp, 1) == 0;
-        if (!past) { if (!ok || memcmp(s_tmp, s_img[i], 512)) past = true; }
-        else if (!ok || crc32(0, s_tmp, 512) != s_pre[i]) return false;
+        if (past) { if (!ok || memcmp(s_tmp, s_old[i], 512)) return false; continue; }
+        if (ok && !memcmp(s_tmp, s_img[i], 512)) continue;
+        past = true;                                 /* the sector the cut fell on: new bytes up to a point, old after */
+        if (!ok) continue;
+        int k = 0; while (k < 512 && s_tmp[k] == s_img[i][k]) k++;
+        if (!memcmp(s_tmp + k, s_old[i] + k, 512 - k)) continue;
+        bool u0 = true, uf = true;
+        for (int j = 0; j < 512; j++) { u0 = u0 && s_tmp[j] == 0; uf = uf && s_tmp[j] == 0xFF; }
+        if (!u0 && !uf) return false;
     }
     return true;
 }
@@ -159,8 +172,10 @@ int mj_mount(void) {
     }
     uint32_t want = get32(s_hdr + HDR_CRC_OFF);
     if ((rc = dev_read(s_dev.jlba + 1, s_img, n)) != 0) return rc;
+    if ((rc = dev_read(s_dev.jlba + 1 + MJ_CAP, s_old, n)) != 0) return rc;
     uint32_t c = crc32(0, s_hdr, HDR_CRC_OFF);
     c = crc32(c, &s_img[0][0], (size_t)n * 512);
+    c = crc32(c, &s_old[0][0], (size_t)n * 512);
     if (c != want) return 0;                                         /* torn or never finished: the group never happened */
     s_seq = get32(s_hdr + 8);
     /* Is it this volume? Its boot sector as the group found it. (A group that rewrites the boot sector itself, which

@@ -106,7 +106,7 @@ static void m2_refresh_has_no_plain_mkdir(void) {
 
 /* ---- M1: a cut leaves a valid journal header; the card goes into a PC (no journal), which saves, renames or deletes;
  * back in the stick the mount must not write the stale group over the PC's changes ---- */
-enum { PC_SAVE, PC_RENAME, PC_DELETE };
+enum { PC_SAVE, PC_RENAME, PC_DELETE, PC_SAVE_SAME };
 static uint8_t s_a[20000], s_pc[30000];
 static int putb(const char *a, const uint8_t *p, size_t n) {
     FIL f; UINT w;
@@ -122,7 +122,17 @@ static int same(const char *a, const uint8_t *p, size_t n) {
     return fr == FR_OK && r == n && !memcmp(b, p, n);
 }
 static bool gone(const char *a) { FILINFO fi; return f_stat(a, &fi) != FR_OK; }
-static int m1_pc_after_cut(int op, int *headers) {
+/* The stick's send: a plain FatFs write (several multi-sector groups), or the firmware's own commit through fcommit,
+ * whose hide, rename and unlink are each a group of one or two folder sectors (review-5 MUST-1). */
+static void stick_send(bool fc) {
+    if (!fc) { (void)putb("0:/EMB/Embf/stick design.jef", s_a, sizeof s_a); return; }
+    fc_up_t *u; bool rep;
+    fc_init(".hooploop");
+    if (fc_begin("EMB/Embf", "stick design.jef", &u)) return;
+    if (fc_write(u, s_a, sizeof s_a) || fc_close(u)) { fc_abort(u); return; }
+    (void)fc_commit(u, "stick design.jef", false, 1765000000, &rep);
+}
+static int m1_pc_after_cut(int op, bool fc, int *headers) {
     for (size_t k = 0; k < sizeof s_a; k++) s_a[k] = (uint8_t)(k * 7 + 1);
     for (size_t k = 0; k < sizeof s_pc; k++) s_pc[k] = (uint8_t)(k * 11 + 3);
     rd_img_t *b0 = rd_new(131072);
@@ -130,12 +140,12 @@ static int m1_pc_after_cut(int op, int *headers) {
     MKFS_PARM opt = { .fmt = (BYTE)(FM_FAT32 | FM_SFD), .n_fat = 2, .au_size = 512 };
     static uint8_t work[4096];
     T_CHECK(f_mkfs("0:", &opt, work, sizeof work) == FR_OK);
-    T_CHECK(mount()); f_mkdir("0:/EMB"); f_mkdir("0:/EMB/Embf");
+    T_CHECK(mount()); f_mkdir("0:/EMB"); f_mkdir("0:/EMB/Embf"); f_mkdir("0:/.hooploop");
     T_CHECK(putb("0:/EMB/Embf/keep.jef", s_a, 5000));
     unmount();
     uint64_t jl = rd_sectors(b0) - MJ_SECTORS;
     rd_img_t *c = rd_clone(b0); rd_use(c); rd_revive(); T_CHECK(mount()); rd_reset_count();
-    T_CHECK(putb("0:/EMB/Embf/stick design.jef", s_a, sizeof s_a));    /* the stick's operation: several groups */
+    stick_send(fc);
     unmount();
     long total = rd_writes(); rd_free(c);
     int damaged = 0;
@@ -143,7 +153,7 @@ static int m1_pc_after_cut(int op, int *headers) {
     for (long k = 0; k <= total; k++) {
         rd_img_t *m = rd_clone(b0); rd_use(m); rd_revive(); (void)mount(); rd_reset_count();
         rd_cut_after(k);
-        (void)putb("0:/EMB/Embf/stick design.jef", s_a, sizeof s_a);
+        stick_send(fc);
         unmount(); rd_revive();
         uint8_t h[512]; rd_read(m, jl, h);
         if (memcmp(h, "HLMJ", 4)) { rd_free(m); continue; }       /* no header: nothing stale to replay */
@@ -152,13 +162,15 @@ static int m1_pc_after_cut(int op, int *headers) {
         T_CHECK(mount());
         if (op == PC_RENAME) T_CHECK(f_rename("0:/EMB/Embf/keep.jef", "0:/EMB/Embf/pc renamed.jef") == FR_OK);
         else if (op == PC_DELETE) T_CHECK(f_unlink("0:/EMB/Embf/keep.jef") == FR_OK);
-        else T_CHECK(putb("0:/pc saved.jef", s_pc, sizeof s_pc));
+        else T_CHECK(putb(op == PC_SAVE ? "0:/pc saved.jef" : "0:/EMB/Embf/pc saved.jef", s_pc, sizeof s_pc));
         unmount();
         rd_use(m); rd_revive();                                   /* back in the stick */
         int mo = mount(), ok;
+        if (mo && fc) { fc_init(".hooploop"); (void)fc_recover(); }
         if (op == PC_RENAME) ok = mo && same("0:/EMB/Embf/pc renamed.jef", s_a, 5000) && gone("0:/EMB/Embf/keep.jef");
         else if (op == PC_DELETE) ok = mo && gone("0:/EMB/Embf/keep.jef");
-        else ok = mo && same("0:/pc saved.jef", s_pc, sizeof s_pc) && same("0:/EMB/Embf/keep.jef", s_a, 5000);
+        else ok = mo && same(op == PC_SAVE ? "0:/pc saved.jef" : "0:/EMB/Embf/pc saved.jef", s_pc, sizeof s_pc) &&
+                  same("0:/EMB/Embf/keep.jef", s_a, 5000);
         unmount();
         fatcheck_t r; fatcheck(rdcb, m, 0, &r);
         if (r.errors || !ok) { damaged++; if (damaged <= 2) printf("  cut %ld: pc change kept %d, %s\n", k, ok, r.errors ? r.first_error : "volume clean"); }
@@ -168,19 +180,16 @@ static int m1_pc_after_cut(int op, int *headers) {
     return damaged;
 }
 static void m1_replay_after_pc(void) {
-    int h, d;
-    d = m1_pc_after_cut(PC_SAVE, &h);
-    printf("  PC saves a new file: %d cut points left a header, %d damaged\n", h, d);
-    T_CHECK(h > 0); T_EQ_INT(d, 0);
-    /* The residue (design.md, mjournal.h): a PC change confined to the one sector the cut was writing looks torn and
-     * is replayed over. A rename or a delete in the send's own folder rewrites exactly the folder sector the send
-     * was writing, so a few cut points remain; they are counted here so that a change shows. */
-    d = m1_pc_after_cut(PC_RENAME, &h);
-    printf("  PC renames a file in the same folder: %d headers, %d damaged (boundary sector)\n", h, d);
-    T_CHECK(d <= 4);
-    d = m1_pc_after_cut(PC_DELETE, &h);
-    printf("  PC deletes a file in the same folder: %d headers, %d damaged (boundary sector)\n", h, d);
-    T_CHECK(d <= 2);
+    static const char *const PN[] = { "saves a new file in the root", "renames a file in the same folder",
+                                      "deletes a file in the same folder", "saves a new file in the same folder" };
+    for (int fc = 0; fc < 2; fc++)
+        for (int op = 0; op < 4; op++) {
+            if (!fc && op == PC_SAVE_SAME) continue;
+            int h, d = m1_pc_after_cut(op, fc, &h);
+            printf("  %s send, PC %s: %d cut points left a header, %d damaged\n", fc ? "fcommit" : "plain", PN[op], h, d);
+            T_CHECK(h > 0);
+            T_EQ_INT(d, 0);    /* review-5 MUST-1: a one-sector group's home changed elsewhere is no longer replayed */
+        }
 }
 
 int main(void) {

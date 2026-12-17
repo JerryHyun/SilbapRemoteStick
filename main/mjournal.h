@@ -32,12 +32,14 @@
  * A card that leaves the stick with a valid header (a cut during steps 2-3) and is changed elsewhere (a PC, an older
  * firmware) before its next mount on the stick must not get the stale group written over those changes: once a
  * header is left, ANY later edit elsewhere is exposed, not only one made in the milliseconds of the commit (review-4
- * M1). So the header carries the CRC-32 of each home sector as it was before the group (its pre-image), and the replay
- * first checks that the homes look like a cut of this group: a prefix holding their images, at most one sector that
- * is neither (the torn one), the rest holding their pre-images. Otherwise the journal is discarded (mj_mount 3) and
- * the card stays as the other computer left it. A replay marker (the header's CRC, written before the first home
- * write of a replay) lets a replay that is itself cut skip the check the next time. Not detected: a change elsewhere
- * confined to the one sector the cut was writing (it looks torn); a card re-formatted elsewhere is recognised by the
+ * M1). So the journal keeps each home sector as it was before the group (its pre-image) next to its image, and the
+ * replay first checks that the homes look like a cut of this group: a prefix holding their images, at most one sector
+ * that is new bytes up to some byte and old bytes after it, or all 0x00 or 0xFF, or unreadable (the torn one), the
+ * rest holding their pre-images exactly. Otherwise the journal is discarded (mj_mount 3) and the card stays as the
+ * other computer left it (review-5 MUST-1: this holds for one-sector groups too). A replay marker (the header's CRC,
+ * written before the first home write of a replay) lets a replay that is itself cut skip the check the next time. Not
+ * protected: a discarded group stays as its cut left it (a move cut between its two folder sectors leaves two names
+ * on one chain), and a PC that writes over a torn sector first. A card re-formatted elsewhere is recognised by the
  * CRC of the volume's boot sector, which the header also carries.
  *
  * Pure C with device callbacks: the firmware binds it to the SD card (sdcard.c), the host tests to the RAM disk. All
@@ -46,8 +48,8 @@
 #include <stdint.h>
 
 #define MJ_LBA  1024u   /* device sector of the header (card); the images follow it */
-#define MJ_CAP  24u     /* sectors per group: 12 KiB of RAM */
-#define MJ_SECTORS (MJ_CAP + 2u)   /* the area: header, MJ_CAP images, the replay marker */
+#define MJ_CAP  24u     /* sectors per group: 24 KiB of RAM (images and pre-images) */
+#define MJ_SECTORS (2u * MJ_CAP + 2u)   /* the area: header, MJ_CAP images, MJ_CAP pre-images, the replay marker */
 
 typedef struct {
     int (*read)(void *ctx, uint32_t lba, void *buf, uint32_t n);          /* device LBAs; 0 = ok */
