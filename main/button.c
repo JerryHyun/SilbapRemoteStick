@@ -12,11 +12,11 @@
 #include "button_policy.h"
 #include "led.h"
 #include "refresh.h"
+#include "safe_restart.h"
 #include "settings.h"
 #include "driver/gpio.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -65,14 +65,15 @@ static void clear_password(void) {
     vTaskDelay(pdMS_TO_TICKS(SOLID_MS));
 }
 
-/* 15 s: wipe the namespace, drop the clock floor too, log, flash red and restart. */
+/* 15 s: wipe the namespace, drop the clock floor too, log, turn red and restart. The user is still holding the
+ * button at this point (GPIO0, a strapping pin), so safe_restart() asks for the release on the LCD and restarts
+ * only once the button is up; restarting while it is held could leave the chip in ROM download mode. */
 static void factory_reset(void) {
     settings_factory_reset();
     settings_save_last_time(0);       /* settings_factory_reset keeps last_time; 0 reads back as "no floor" */
     ESP_LOGW(TAG, "BOOT 15 s: factory reset");
     led_set(255, 0, 0);
-    vTaskDelay(pdMS_TO_TICKS(200));
-    esp_restart();
+    safe_restart("factory reset");
 }
 
 static void button_task(void *arg) {

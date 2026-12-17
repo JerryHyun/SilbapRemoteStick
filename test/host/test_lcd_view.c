@@ -451,8 +451,32 @@ static void test_pen(void) {
     T_EQ_STR(out, "\xEA\xB0\x80");
 }
 
+/* A notice (the release prompt before a firmware restart) owns the status row: no link word, no Err, no PW. */
+static void test_notice(void) {
+    const char *w[4];
+    lcd_view_t v = view("", "", -1, true, false, true, true);
+    strcpy(v.ap_pw, "12345678");
+    strcpy(v.notice, "Release");
+    T_EQ_INT(lcd_view_words(&v, w, 2), 1);
+    T_EQ_STR(w[0], "Release");
+    T_EQ_INT(pen_px("Release", 1) <= LCD_COL_W, 1);      /* fits the column uncut */
+    /* setting or clearing a notice repaints the status row and nothing else */
+    lcd_shown_t shown; memset(&shown, 0, sizeof shown);
+    shown.v = view("", "", -1, false, false, false, false);
+    lcd_view_t want = shown.v;
+    strcpy(want.notice, "Release");
+    T_EQ_INT(lcd_view_diff(&shown, &want), LCD_R_STATUS);
+    shown.v = want; want.notice[0] = 0;
+    T_EQ_INT(lcd_view_diff(&shown, &want), LCD_R_STATUS);
+    /* without a notice the old rules hold */
+    v.notice[0] = 0;
+    T_EQ_INT(lcd_view_words(&v, w, 2), 2);
+    T_EQ_STR(w[0], "PW:");
+}
+
 int main(void) {
     T_RUN(test_words);
+    T_RUN(test_notice);
     T_RUN(test_words_locked_only);
     T_RUN(test_words_setup_pw);
     T_RUN(test_no_qr_and_addr_diff);

@@ -76,3 +76,8 @@ add_test(NAME test_font_lookup COMMAND test_font_lookup)
 add_executable(test_lcd_view test_lcd_view.c ../../main/lcd_view.c ../../main/font_lookup.c ../../main/font_data.c)
 target_include_directories(test_lcd_view PRIVATE ../../main)
 add_test(NAME test_lcd_view COMMAND test_lcd_view)
+add_executable(test_restart_gate test_restart_gate.c ../../main/restart_gate.c)
+target_include_directories(test_restart_gate PRIVATE ../../main)
+add_test(NAME test_restart_gate COMMAND test_restart_gate)
+# Every firmware-initiated restart must go through safe_restart() (release-before-restart, GPIO0 strapping).
+add_test(NAME restart_guard COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/test_restart_guard.py ${CMAKE_SOURCE_DIR}/../..)

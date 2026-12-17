@@ -44,6 +44,8 @@ typedef struct {
     char ap_pw[9];      /* setup AP password (8 digits): only while NET_SETUP, "" otherwise */
     int  bars;          /* 0..4; -1 = draw no bars (setup mode) */
     bool connected, connecting, error, locked;
+    char notice[24];    /* a one-word instruction that owns the status row (e.g. "Release" before a restart);
+                         * "" = none. Only set by a caller that publishes its own view (lcd_ui_publish). */
 } lcd_view_t;
 
 typedef struct { lcd_view_t v; } lcd_shown_t;
@@ -62,7 +64,9 @@ unsigned lcd_view_diff(const lcd_shown_t *shown, const lcd_view_t *want);
  * out is always NUL-terminated when out_sz > 0. */
 void lcd_view_addr_line(const char *ip, char *out, size_t out_sz);
 
-/* The status words in draw order.  Normally: the link word always, then "Err" when the
+/* The status words in draw order.  A notice wins over everything (including setup mode): the
+ * words are {notice} alone, because it is an instruction the user must follow now (release the
+ * button before a restart).  Normally: the link word always, then "Err" when the
  * error flag is set; locked is a flag for the caller, never a word.
  *
  * Setup mode is the exception: when ap_pw is set (NET_SETUP only), the words are
