@@ -1,0 +1,176 @@
+#include "store_fs.h"
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include "fs_names.h"
+#include "fsops.h"
+
+/* One listing at a time: the protocol task is the only caller (pc_handle runs on one task). */
+static struct {
+    const store_fs_cfg_t *cfg;
+    DIR *d;
+    char dir[PF_PATH_MAX + 64], abs[600];
+    struct dirent *e;
+} S;
+
+struct pc_upload { fs_upload_t *u; uint8_t onc; char dir[PF_PATH_MAX + 1], name[PF_PATH_MAX + 1]; };
+static struct pc_upload s_up;                 /* one transfer at a time (one writer, 6.2) */
+
+proto_result_t store_fs_result(int rc) {
+    switch (rc) {
+    case FS_OK:          return PR_OK;
+    case FS_EEXIST:      return PR_EXISTS;
+    case FS_ENOENT:      return PR_NOT_FOUND;
+    case FS_ENOSPC:      return PR_NO_SPACE;
+    case FS_EINVAL:      return PR_BAD_PATH;
+    case FS_EINTO_SELF:  return PR_BAD_PATH;
+    case FS_EBUSY_HOST:  return PR_BUSY_MACHINE;
+    case FS_EBUSY:       return PR_BUSY_STICK;
+    case FS_EBUSY_WRITER:return PR_BUSY_OTHER_DEVICE;
+    default:             return PR_CARD_ERROR;
+    }
+}
+
+static void lk(void) { if (S.cfg->lock) S.cfg->lock(); }
+static void ul(void) { if (S.cfg->unlock) S.cfg->unlock(); }
+static void absp(char *out, size_t sz, const char *rel) {
+    snprintf(out, sz, "%s%s%s", S.cfg->root, rel[0] ? "/" : "", rel);
+}
+
+/* FAT date/time of a Unix time, local time as FatFs keeps it (0 when unknown). */
+static uint32_t fat_time(time_t t) {
+    struct tm tm;
+    if (t <= 0 || !localtime_r(&t, &tm) || tm.tm_year < 80) return 0;
+    uint32_t d = (uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
+    uint32_t h = (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
+    return d << 16 | h;
+}
+
+static proto_result_t dir_open(void *ctx, const char *path) {
+    (void)ctx;
+    if (S.d) { lk(); closedir(S.d); ul(); S.d = NULL; }
+    snprintf(S.dir, sizeof S.dir, "%s", path);
+    absp(S.abs, sizeof S.abs, path);
+    lk();
+    S.d = opendir(S.abs);
+    ul();
+    return S.d ? PR_OK : PR_NOT_FOUND;
+}
+
+static bool dir_next(void *ctx, ls_entry_t *e) {
+    (void)ctx;
+    for (;;) {
+        lk();
+        S.e = S.d ? readdir(S.d) : NULL;
+        ul();
+        if (!S.e) return false;
+        const char *n = S.e->d_name;
+        if (n[0] == '.' || fs_hidden_name(n)) continue;           /* the stick's own and OS clutter (5.1) */
+        int k = snprintf(S.abs, sizeof S.abs, "%s/%s%s%s", S.cfg->root, S.dir, S.dir[0] ? "/" : "", n);
+        if (k < 0 || (size_t)k >= sizeof S.abs) continue;
+        struct stat st;
+        lk();
+        int r = stat(S.abs, &st);
+        ul();
+        if (r != 0) continue;
+        e->name = n;
+        e->kind = S_ISDIR(st.st_mode) ? 1 : 0;
+        e->size = e->kind ? 0 : (st.st_size > 0xFFFFFFFF ? 0xFFFFFFFFu : (uint32_t)st.st_size);
+        e->fat_time = fat_time(st.st_mtime);
+        return true;
+    }
+}
+
+static void dir_close(void *ctx) {
+    (void)ctx;
+    if (S.d) { lk(); closedir(S.d); ul(); }
+    S.d = NULL;
+}
+
+static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, uint32_t *t, bool *is_dir) {
+    (void)ctx;
+    absp(S.abs, sizeof S.abs, path);
+    struct stat st;
+    lk();
+    int r = stat(S.abs, &st);
+    ul();
+    if (r != 0) return PR_NOT_FOUND;
+    *is_dir = S_ISDIR(st.st_mode);
+    *size = *is_dir ? 0 : (uint32_t)st.st_size;
+    *t = fat_time(st.st_mtime);
+    return PR_OK;
+}
+
+static proto_result_t claim(void *ctx) { (void)ctx; return store_fs_result(fs_claim()); }
+static void release(void *ctx) { (void)ctx; fs_release(); }
+static proto_result_t do_remove(void *ctx, const char *path) { (void)ctx; return store_fs_result(fs_delete(path, NULL)); }
+static proto_result_t do_move(void *ctx, const char *from, const char *to) { (void)ctx; return store_fs_result(fs_move(from, to)); }
+
+static void split(const char *path, char *dir, size_t dsz, char *name, size_t nsz) {
+    const char *sl = strrchr(path, '/');
+    if (!sl) { dir[0] = 0; snprintf(name, nsz, "%s", path); return; }
+    snprintf(dir, dsz, "%.*s", (int)(sl - path), path);
+    snprintf(name, nsz, "%s", sl + 1);
+}
+
+static proto_result_t up_begin(void *ctx, const char *path, uint32_t size, uint8_t onc, pc_upload_t **out) {
+    (void)ctx;
+    if (s_up.u) return PR_BUSY_OTHER_DEVICE;
+    split(path, s_up.dir, sizeof s_up.dir, s_up.name, sizeof s_up.name);
+    if (onc == 0) {                                   /* fail if it exists: checked before the disk is taken */
+        uint32_t sz, t; bool d;
+        if (do_stat(NULL, path, &sz, &t, &d) == PR_OK) return PR_EXISTS;
+    }
+    int rc = fs_upload_begin(s_up.dir, s_up.name, size, &s_up.u);
+    if (rc != FS_OK) { s_up.u = NULL; return store_fs_result(rc); }
+    s_up.onc = onc;
+    *out = &s_up;
+    return PR_OK;
+}
+
+static proto_result_t up_write(void *ctx, pc_upload_t *u, const uint8_t *data, uint32_t n) {
+    (void)ctx;
+    return store_fs_result(fs_upload_write(u->u, data, n));
+}
+
+static proto_result_t up_commit(void *ctx, pc_upload_t *u, char *stored, size_t ssz) {
+    (void)ctx;
+    int rc;
+    char name[PF_PATH_MAX + 16];
+    fs_upload_t *fu = u->u;
+    u->u = NULL;
+    if (u->onc == 2) rc = fs_upload_commit(fu, 0, name, sizeof name);      /* "name (2).jef" on a conflict */
+    else {
+        rc = fs_upload_commit_replace(fu, 0, NULL);   /* onc 0 was checked at begin; 1 replaces */
+        snprintf(name, sizeof name, "%s", u->name);
+    }
+    if (rc != FS_OK) return store_fs_result(rc);
+    snprintf(stored, ssz, "%s%s%s", u->dir, u->dir[0] ? "/" : "", name);
+    return PR_OK;
+}
+
+static void up_abort(void *ctx, pc_upload_t *u) {
+    (void)ctx;
+    fs_upload_abort(u->u);
+    u->u = NULL;
+}
+
+static uint32_t generation(void *ctx) { (void)ctx; return S.cfg->generation ? S.cfg->generation() : 0; }
+static void space(void *ctx, uint64_t *t, uint64_t *f) {
+    (void)ctx;
+    *t = S.cfg->total_bytes ? S.cfg->total_bytes() : 0;
+    *f = S.cfg->free_bytes ? S.cfg->free_bytes() : 0;
+}
+
+void store_fs_bind(pc_store_t *s, const store_fs_cfg_t *cfg) {
+    S.cfg = cfg;
+    S.d = NULL;
+    memset(&s_up, 0, sizeof s_up);               /* a boot: no upload survives */
+    s->ctx = NULL;
+    s->dir_open = dir_open; s->dir_next = dir_next; s->dir_close = dir_close;
+    s->stat = do_stat; s->claim = claim; s->release = release; s->remove = do_remove; s->move = do_move;
+    s->up_begin = up_begin; s->up_write = up_write; s->up_commit = up_commit; s->up_abort = up_abort;
+    s->generation = generation; s->space = space;
+}

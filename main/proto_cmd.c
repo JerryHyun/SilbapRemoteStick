@@ -1,5 +1,11 @@
 #include "proto_cmd.h"
+#include <stdio.h>
 #include <string.h>
+
+static const pc_link_t *s_writer;
+const pc_link_t *pc_writer(void) { return s_writer; }
+void pc_reset(void) { s_writer = NULL; }
+static bool other_writer(const pc_link_t *l) { return s_writer && s_writer != l; }
 
 void pc_link_init(pc_link_t *l, bool authed, uint16_t mtu_payload) {
     memset(l, 0, sizeof *l);
@@ -13,6 +19,7 @@ static void xfer_drop(const pc_store_t *s, pc_link_t *l) {
     if (l->u) s->up_abort(s->ctx, l->u);
     l->u = NULL;
     xfer_init(&l->x);
+    if (s_writer == l) s_writer = NULL;
 }
 
 static proto_result_t card_ok(const pc_store_t *s) {
@@ -36,7 +43,7 @@ static proto_result_t do_hello(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
     pf_put_str(w, s->stick_id ? s->stick_id : "");
     pf_put_u8(w, s->colour);
     pf_put_str(w, s->name ? s->name : "");
-    pf_put_u8(w, 0);                                         /* pairing window: stage 4 */
+    pf_put_u8(w, s->window_open && s->window_open(s->ctx) ? 1 : 0);
     return PR_OK;
 }
 
@@ -48,10 +55,10 @@ static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *
     pf_put_u64(w, total);
     pf_put_u64(w, fr);
     pf_put_u32(w, s->generation(s->ctx));
-    pf_put_u8(w, 0);                                         /* bonds: stage 4 */
-    pf_put_u8(w, l->u ? 1 : 0);
+    pf_put_u8(w, s->bond_count ? s->bond_count(s->ctx) : 0);
+    pf_put_u8(w, other_writer(l) ? 1 : 0);
     pf_put_str(w, "");
-    pf_put_u8(w, 0);                                         /* Wi-Fi state: stage 6 */
+    pf_put_u8(w, s->wifi_state ? s->wifi_state(s->ctx) : 0);
     return PR_OK;
 }
 
@@ -82,13 +89,14 @@ static proto_result_t do_stat(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
     return PR_OK;
 }
 
-static proto_result_t do_delete(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
+static proto_result_t do_delete(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t count;
     char paths[PC_DELETE_MAX][PF_PATH_MAX + 1];
     if (!pf_get_u8(r, &count) || count == 0 || count > PC_DELETE_MAX) return PR_BAD_FRAME;
     for (int i = 0; i < count; i++) if (!pf_get_str(r, paths[i], sizeof paths[i])) return PR_BAD_FRAME;
     if (!pf_rd_done(r)) return PR_BAD_FRAME;
     for (int i = 0; i < count; i++) if (!pf_path_ok(paths[i], false)) return PR_BAD_PATH;   /* all or nothing */
+    if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
     proto_result_t rc = s->claim(s->ctx);                    /* one detach for the whole batch */
     if (rc != PR_OK) return rc;
     uint8_t res[PC_DELETE_MAX];
@@ -109,10 +117,12 @@ static proto_result_t do_send_begin(const pc_store_t *s, pc_link_t *l, pf_rd_t *
         return PR_BAD_FRAME;
     if (!pf_path_ok(path, false)) return PR_BAD_PATH;
     xfer_drop(s, l);                                         /* a new BEGIN ends the old transfer (7.3) */
+    if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
     pc_upload_t *u = NULL;
     proto_result_t rc = s->up_begin(s->ctx, path, size, onc, &u);
     if (rc != PR_OK) return rc;
     l->u = u;
+    s_writer = l;
     l->next_id = (uint8_t)(l->next_id == 255 ? 1 : l->next_id + 1);   /* never 0 */
     xfer_begin(&l->x, l->next_id, size, crc, now);
     strcpy(l->path, path);
@@ -175,6 +185,7 @@ static proto_result_t do_send_commit(const pc_store_t *s, pc_link_t *l, pf_rd_t 
     char stored[PF_PATH_MAX + 16];
     rc = s->up_commit(s->ctx, l->u, stored, sizeof stored);  /* ends the upload either way */
     l->u = NULL;
+    if (s_writer == l) s_writer = NULL;
     uint32_t size = l->x.size, crc = l->x.crc_have;
     xfer_init(&l->x);
     if (rc != PR_OK) return rc;
@@ -193,6 +204,129 @@ static proto_result_t do_send_abort(const pc_store_t *s, pc_link_t *l, pf_rd_t *
     return PR_OK;
 }
 
+static proto_result_t do_move(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
+    uint8_t count;
+    static char from[PC_DELETE_MAX][PF_PATH_MAX + 1], to[PC_DELETE_MAX][PF_PATH_MAX + 1];
+    if (!s->move) return PR_UNSUPPORTED;
+    if (!pf_get_u8(r, &count) || count == 0 || count > PC_DELETE_MAX) return PR_BAD_FRAME;
+    for (int i = 0; i < count; i++)
+        if (!pf_get_str(r, from[i], sizeof from[i]) || !pf_get_str(r, to[i], sizeof to[i])) return PR_BAD_FRAME;
+    if (!pf_rd_done(r)) return PR_BAD_FRAME;
+    for (int i = 0; i < count; i++) if (!pf_path_ok(from[i], false) || !pf_path_ok(to[i], true)) return PR_BAD_PATH;
+    if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
+    proto_result_t rc = s->claim(s->ctx);                    /* one detach for the batch */
+    if (rc != PR_OK) return rc;
+    uint8_t res[PC_DELETE_MAX];
+    for (int i = 0; i < count; i++) res[i] = (uint8_t)s->move(s->ctx, from[i], to[i]);
+    s->release(s->ctx);
+    pf_put_u32(w, s->generation(s->ctx));
+    for (int i = 0; i < count; i++) pf_put_u8(w, res[i]);
+    return PR_OK;
+}
+
+/* TEST_FILE: the stick writes TEST.TXT itself (replacing an older one) through the same upload path. */
+static proto_result_t do_test_file(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
+    char dir[PF_PATH_MAX + 1], path[PF_PATH_MAX + 16];
+    if (!pf_get_str(r, dir, sizeof dir) || !pf_rd_done(r)) return PR_BAD_FRAME;
+    if (!pf_path_ok(dir, true)) return PR_BAD_PATH;
+    if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
+    snprintf(path, sizeof path, "%s%s%s", dir, dir[0] ? "/" : "", PC_TEST_NAME);
+    if (!pf_path_ok(path, false)) return PR_BAD_PATH;
+    static const char text[] = PC_TEST_TEXT;
+    uint32_t n = sizeof text - 1, crc = pf_crc32(0, text, n);
+    pc_upload_t *u = NULL;
+    proto_result_t rc = s->up_begin(s->ctx, path, n, 1, &u);
+    if (rc != PR_OK) return rc;
+    rc = s->up_write(s->ctx, u, (const uint8_t *)text, n);
+    if (rc != PR_OK) { s->up_abort(s->ctx, u); return rc; }
+    char stored[PF_PATH_MAX + 16];
+    rc = s->up_commit(s->ctx, u, stored, sizeof stored);
+    if (rc != PR_OK) return rc;
+    pf_put_str(w, stored);
+    pf_put_u32(w, n);
+    pf_put_u32(w, crc);
+    pf_put_u32(w, s->generation(s->ctx));
+    return PR_OK;
+}
+
+static proto_result_t do_device(const pc_store_t *s, pc_link_t *l, uint8_t op, pf_rd_t *r, pf_wr_t *w) {
+    switch (op) {
+    case PC_IDENTIFY:
+        if (!s->identify || !pf_rd_done(r)) return s->identify ? PR_BAD_FRAME : PR_UNSUPPORTED;
+        s->identify(s->ctx);
+        return PR_OK;
+    case PC_RENAME: {
+        char name[PC_NAME_MAX + 1];
+        if (!s->set_name) return PR_UNSUPPORTED;
+        if (!pf_get_str(r, name, sizeof name) || !pf_rd_done(r)) return PR_BAD_FRAME;
+        return s->set_name(s->ctx, name);
+    }
+    case PC_OPEN_PAIRING:
+        if (!s->open_pairing) return PR_UNSUPPORTED;
+        if (!pf_rd_done(r)) return PR_BAD_FRAME;
+        pf_put_u16(w, s->open_pairing(s->ctx));
+        return PR_OK;
+    case PC_FORGET_ME:
+        if (!s->forget_me) return PR_UNSUPPORTED;
+        return pf_rd_done(r) ? s->forget_me(s->ctx, l->peer) : PR_BAD_FRAME;
+    case PC_FORGET_ALL:
+        if (!s->forget_all) return PR_UNSUPPORTED;
+        return pf_rd_done(r) ? s->forget_all(s->ctx) : PR_BAD_FRAME;
+    case PC_WIFI_SET: {
+        char ssid[33], pw[65];
+        if (!s->wifi_set) return PR_UNSUPPORTED;
+        if (!pf_get_str(r, ssid, sizeof ssid) || !pf_get_str(r, pw, sizeof pw) || !pf_rd_done(r)) return PR_BAD_FRAME;
+        size_t pl = strlen(pw);
+        if (!ssid[0] || (pl && (pl < 8 || pl > 64))) return PR_BAD_FRAME;
+        return s->wifi_set(s->ctx, ssid, pw);
+    }
+    case PC_WIFI_ENABLE: {
+        uint8_t on;
+        if (!s->wifi_enable) return PR_UNSUPPORTED;
+        if (!pf_get_u8(r, &on) || !pf_rd_done(r)) return PR_BAD_FRAME;
+        pf_put_u8(w, s->wifi_enable(s->ctx, on != 0));
+        return PR_OK;
+    }
+    case PC_APP_KEY_SET: {
+        uint8_t key[32];
+        if (!s->app_key_set) return PR_UNSUPPORTED;
+        for (int i = 0; i < 32; i++) if (!pf_get_u8(r, &key[i])) return PR_BAD_FRAME;
+        if (!pf_rd_done(r)) return PR_BAD_FRAME;
+        proto_result_t rc = s->app_key_set(s->ctx, l->peer, key);
+        memset(key, 0, sizeof key);
+        return rc;
+    }
+    case PC_CARD_STATE: {
+        uint64_t cb = 0, eb = 0; uint8_t prof = 0;
+        if (!pf_rd_done(r)) return PR_BAD_FRAME;
+        if (s->card_info) (void)s->card_info(s->ctx, &cb, &eb, &prof);
+        pf_put_u8(w, s->card_state);
+        pf_put_u64(w, cb);
+        pf_put_u64(w, eb);
+        pf_put_u8(w, prof);
+        return PR_OK;
+    }
+    case PC_CARD_PREPARE: {
+        uint8_t prof; uint32_t confirm;
+        if (!s->card_prepare) return PR_UNSUPPORTED;
+        if (!pf_get_u8(r, &prof) || !pf_get_u32(r, &confirm) || !pf_rd_done(r) || prof > 1) return PR_BAD_FRAME;
+        if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
+        proto_result_t rc = s->card_prepare(s->ctx, prof, confirm);
+        if (rc == PR_OK) pf_put_u8(w, s->card_state);
+        return rc;
+    }
+    case PC_READ_TEST: {
+        uint8_t start;
+        if (!s->read_test) return PR_UNSUPPORTED;
+        if (!pf_get_u8(r, &start) || !pf_rd_done(r)) return PR_BAD_FRAME;
+        pf_put_u8(w, s->read_test(s->ctx, start != 0));
+        return PR_OK;
+    }
+    default:
+        return PR_UNSUPPORTED;
+    }
+}
+
 size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n, uint32_t now, uint8_t *out,
                  size_t cap) {
     if (cap < PF_HDR + PF_MAX_BODY) return 0;
@@ -202,9 +336,13 @@ size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n
     pf_wr_t w;
     pf_wr_init(&w, out + PF_HDR, PF_MAX_BODY);
     if (rc == PR_OK && (f.op & PF_OP_RESPONSE || f.op == PF_OP_NOTIFY || f.status)) rc = PR_BAD_FRAME;
-    if (rc == PR_OK && f.op != PC_HELLO && !l->authed) rc = PR_NOT_PAIRED;
-    if (rc == PR_OK && f.op != PC_HELLO && f.op != PC_INFO && f.op != PC_SEND_STATUS && f.op != PC_SEND_ABORT)
-        rc = card_ok(s);
+    bool window = s->window_open && s->window_open(s->ctx);
+    if (rc == PR_OK && f.op != PC_HELLO && !l->authed && !(f.op == PC_IDENTIFY && window))
+        rc = f.op == PC_IDENTIFY ? PR_PAIRING_CLOSED : PR_NOT_PAIRED;
+    if (rc == PR_OK && l->usb_setup && !window) rc = PR_PAIRING_CLOSED;   /* the cable channel lives in the window */
+    bool file_op = f.op == PC_LIST || f.op == PC_STAT || f.op == PC_DELETE || f.op == PC_MOVE ||
+                   f.op == PC_SEND_BEGIN || f.op == PC_SEND_CHUNK || f.op == PC_SEND_COMMIT || f.op == PC_TEST_FILE;
+    if (rc == PR_OK && file_op) rc = card_ok(s);
     if (rc == PR_OK) {
         pf_rd_t r;
         pf_rd_init(&r, f.body, f.len);
@@ -213,13 +351,15 @@ size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n
         case PC_INFO:        rc = pf_rd_done(&r) ? do_info(s, l, &w) : PR_BAD_FRAME; break;
         case PC_LIST:        rc = do_list(s, &r, &w); break;
         case PC_STAT:        rc = do_stat(s, &r, &w); break;
-        case PC_DELETE:      rc = do_delete(s, &r, &w); break;
+        case PC_DELETE:      rc = do_delete(s, l, &r, &w); break;
+        case PC_MOVE:        rc = do_move(s, l, &r, &w); break;
+        case PC_TEST_FILE:   rc = do_test_file(s, l, &r, &w); break;
         case PC_SEND_BEGIN:  rc = do_send_begin(s, l, &r, &w, now); break;
         case PC_SEND_STATUS: rc = do_send_status(l, &r, &w); break;
         case PC_SEND_CHUNK:  rc = do_send_chunk(s, l, &r, &w, now); break;
         case PC_SEND_COMMIT: rc = do_send_commit(s, l, &r, &w); break;
         case PC_SEND_ABORT:  rc = do_send_abort(s, l, &r); break;
-        default:             rc = PR_UNSUPPORTED; break;
+        default:             rc = do_device(s, l, f.op, &r, &w); break;
         }
     }
     /* An error answer carries a body only where 5.3/5.4 define one (VERSION: the stick's version; INCOMPLETE: the

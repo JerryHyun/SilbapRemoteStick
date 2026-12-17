@@ -13,7 +13,15 @@
 enum {
     PC_HELLO = 0x01, PC_INFO = 0x02, PC_LIST = 0x10, PC_STAT = 0x11, PC_DELETE = 0x12,
     PC_SEND_BEGIN = 0x20, PC_SEND_STATUS = 0x21, PC_SEND_COMMIT = 0x22, PC_SEND_ABORT = 0x23, PC_SEND_CHUNK = 0x25,
+    PC_IDENTIFY = 0x03, PC_RENAME = 0x04, PC_OPEN_PAIRING = 0x05, PC_FORGET_ME = 0x06, PC_FORGET_ALL = 0x07,
+    PC_MOVE = 0x13, PC_TEST_FILE = 0x24,
+    PC_WIFI_SET = 0x30, PC_WIFI_ENABLE = 0x31, PC_APP_KEY_SET = 0x32,
+    PC_CARD_STATE = 0x40, PC_CARD_PREPARE = 0x41, PC_READ_TEST = 0x42,
+    PC_NOTIFY_SEND_ACK = 0x01, PC_NOTIFY_PHASE = 0x02, PC_NOTIFY_DISK_CHANGED = 0x03, PC_NOTIFY_PAIRING = 0x04,
 };
+#define PC_TEST_NAME   "TEST.TXT"
+#define PC_TEST_TEXT   "HoopLoop Stitch: this stick works.\r\n"
+#define PC_NAME_MAX    16
 #define PC_CAPS        0x00000001u  /* bit0: send/list/stat/delete as in protocol version 1 */
 #define PC_MAX_CHUNK   4096u        /* SEND_CHUNK data per frame on byte-stream transports */
 #define PC_WINDOW      8192u
@@ -40,6 +48,22 @@ typedef struct {
     void (*up_abort)(void *ctx, pc_upload_t *u);
     uint32_t (*generation)(void *ctx);
     void (*space)(void *ctx, uint64_t *total, uint64_t *free_bytes);
+    proto_result_t (*move)(void *ctx, const char *from, const char *to_folder);
+    /* Device services; NULL = the command answers UNSUPPORTED (a build or a stage without it). */
+    void (*identify)(void *ctx);
+    bool (*window_open)(void *ctx);                            /* pairing window: IDENTIFY unbonded */
+    proto_result_t (*set_name)(void *ctx, const char *name);
+    uint16_t (*open_pairing)(void *ctx);                       /* returns seconds left */
+    proto_result_t (*forget_me)(void *ctx, void *peer);        /* after the response is sent */
+    proto_result_t (*forget_all)(void *ctx);
+    proto_result_t (*wifi_set)(void *ctx, const char *ssid, const char *pw);
+    uint8_t (*wifi_enable)(void *ctx, bool on);                /* returns the Wi-Fi state */
+    proto_result_t (*app_key_set)(void *ctx, void *peer, const uint8_t key[32]);
+    proto_result_t (*card_info)(void *ctx, uint64_t *card_bytes, uint64_t *exposed_bytes, uint8_t *profile);
+    proto_result_t (*card_prepare)(void *ctx, uint8_t profile, uint32_t confirm_mib);
+    uint8_t (*read_test)(void *ctx, bool start);               /* 0 running, 1 read, 2 not read in 60 s */
+    uint8_t (*bond_count)(void *ctx);
+    uint8_t (*wifi_state)(void *ctx);
     uint8_t card_state;               /* 5.6: 0 none, 1 OK, 7 broken */
     const char *fw_version, *stick_id, *name;
     uint8_t colour;
@@ -53,7 +77,13 @@ typedef struct {
     pc_upload_t *u;
     uint8_t next_id;
     char path[PF_PATH_MAX + 1];
+    void *peer;                       /* transport's handle of the bonded peer (forget_me, app_key_set) */
+    bool usb_setup;                   /* the USB setup channel: authed only while the pairing window is open */
 } pc_link_t;
+/* One writer across all links (6.2): the link that holds an open transfer or runs a batch. A second link gets
+ * BUSY_OTHER_DEVICE for writes; reads are never blocked. */
+const pc_link_t *pc_writer(void);
+void pc_reset(void);                  /* forget every link (boot; host tests) */
 
 void pc_link_init(pc_link_t *l, bool authed, uint16_t mtu_payload);
 /* Handles one request frame (req, n bytes) and writes one response frame to out (cap bytes, at least

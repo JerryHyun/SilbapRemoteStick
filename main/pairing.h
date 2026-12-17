@@ -1,0 +1,58 @@
+#pragma once
+/* Pairing window, passkey lockout and the bond table (docs/app-link/design.md 6.2, 6.3, 7.2). Pure: time comes in
+ * as milliseconds, storage of the table is the caller's (NVS blob on the device). Host-tested in test_pairing.c. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#define PAIR_MAX_BONDS     8
+#define PAIR_WINDOW_MS     (5u * 60u * 1000u)
+#define PAIR_PASSKEY_MS    60000u
+#define PAIR_LOCK_MS       30000u
+#define PAIR_MAX_WRONG     3
+#define PAIR_PLATFORM_MAX  16
+
+/* ---- window (7.2) ---- */
+typedef enum { PW_CLOSED, PW_OPEN, PW_PASSKEY, PW_LOCKED } pw_state_t;
+typedef struct {
+    pw_state_t st;
+    uint32_t since;          /* when the current state began */
+    uint32_t window_start;   /* when the window opened (the 5 minutes count from here, passkeys included) */
+    uint32_t passkey;        /* 0..999999 while PW_PASSKEY */
+    uint8_t wrong;           /* wrong passkeys in this window */
+} pw_t;
+
+void pw_init(pw_t *p);
+/* BOOT 2 s, OPEN_PAIRING, FORGET_ALL, boot with no bonds. Reopening restarts the 5 minutes; LOCKED stays locked. */
+void pw_open(pw_t *p, uint32_t now);
+void pw_close(pw_t *p, uint32_t now);
+/* A central starts pairing: allowed only while OPEN. rnd is the new passkey source (any 32-bit random). */
+bool pw_passkey_start(pw_t *p, uint32_t now, uint32_t rnd);
+/* The pairing ended: ok = bond stored (window closes); wrong = passkey mismatch (third one locks for 30 s);
+ * neither = cancelled/timeout (back to OPEN). */
+void pw_passkey_result(pw_t *p, uint32_t now, bool ok, bool wrong);
+/* Expiries: window 5 min, passkey 60 s, lock 30 s. Returns true when the state changed. */
+bool pw_tick(pw_t *p, uint32_t now);
+bool pw_is_open(const pw_t *p);           /* OPEN or PASSKEY: unbonded devices may pair, the setup channel is up */
+uint32_t pw_seconds_left(const pw_t *p, uint32_t now);
+
+/* ---- bond table (6.2): LRU of 8 ---- */
+typedef struct {
+    uint8_t addr[7];         /* identity address type + 6 bytes, as NimBLE stores the peer */
+    uint32_t last_used;      /* monotonic use counter, larger = more recent */
+    char platform[PAIR_PLATFORM_MAX + 1];
+    uint8_t app_key[32];
+    bool has_key;
+    bool used;
+} bond_t;
+typedef struct { bond_t b[PAIR_MAX_BONDS]; uint32_t counter; } bond_table_t;
+
+void bt_init(bond_table_t *t);
+int  bt_find(const bond_table_t *t, const uint8_t addr[7]);
+/* Marks a bonded peer as just used; -1 when unknown. */
+int  bt_touch(bond_table_t *t, const uint8_t addr[7]);
+/* Before NimBLE stores a new bond: returns the slot to use. When the table is full the least recently used bond is
+ * removed first and copied to *evicted (the caller deletes it from NimBLE's store too); *did_evict says so. */
+int  bt_add(bond_table_t *t, const uint8_t addr[7], const char *platform, bond_t *evicted, bool *did_evict);
+bool bt_remove(bond_table_t *t, const uint8_t addr[7]);
+void bt_clear(bond_table_t *t);
+int  bt_count(const bond_table_t *t);

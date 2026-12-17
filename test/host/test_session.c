@@ -1,0 +1,364 @@
+/* Scripted sessions across the whole app-link stack on the host: frames -> proto_cmd -> store_fs -> fsops (a real
+ * folder) -> disk gate (disk_gate.c with a fake host), plus pairing.c and stick_id.c. Each test is one journey from
+ * docs/app-link/design.md, driven through a fake transport the way the BLE/Wi-Fi glue drives the real one. */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "t.h"
+#include "disk_gate.h"
+#include "fsops.h"
+#include "pairing.h"
+#include "proto_cmd.h"
+#include "stick_id.h"
+#include "store_fs.h"
+
+/* ---- the "device": a folder as the card, a fake USB host, the gate, a generation counter ---- */
+static char root[256], tmpd[300];
+static uint32_t now_ms = 100000, gen = 1;
+static dg_host_t host;
+static uint32_t host_last_write;
+static dg_writer_t writer;
+static int detaches, attaches;
+static bool attached = true;
+
+static void lk(void) {}
+static void ul(void) {}
+static void nop(void) {}
+static uint64_t fb(void) { return 1ull << 30; }
+static int64_t nw(void) { return 1761800000; }
+static int claim(void) {
+    bool outer = false;
+    dg_result_t r = dg_writer_take(&writer, 1, &outer);
+    if (r == DG_GO && outer) {
+        dg_input_t in = { .disk_ok = true, .host_released = host.released, .last_host_write = host_last_write };
+        r = dg_decide(&in, now_ms);
+        if (r != DG_GO) dg_writer_give(&writer, 1);
+        else { attached = false; detaches++; }
+    }
+    switch (r) {
+    case DG_GO: return FS_OK;
+    case DG_BUSY_HOST: return FS_EBUSY_HOST;
+    case DG_BUSY_WRITER: return FS_EBUSY_WRITER;
+    case DG_BUSY_STICK: return FS_EBUSY;
+    default: return FS_EIO;
+    }
+}
+static void release(void) {
+    if (writer.depth == 1) { attached = true; attaches++; gen++; dg_host_attach(&host); }
+    dg_writer_give(&writer, 1);
+}
+static const fs_hooks_t H = { lk, ul, nop, nop, nop, fb, nw, claim, release };
+static uint32_t generation(void) { return gen; }
+static uint64_t total(void) { return 4ull << 30; }
+static const store_fs_cfg_t CFG = { .root = root, .generation = generation, .total_bytes = total, .free_bytes = fb };
+
+/* device services the protocol reaches */
+static pw_t window;
+static bond_table_t bonds;
+static bool identified;
+static bool w_open(void *c) { (void)c; return pw_is_open(&window); }
+static void identify(void *c) { (void)c; identified = true; }
+static uint16_t open_pairing(void *c) { (void)c; pw_open(&window, now_ms); return (uint16_t)pw_seconds_left(&window, now_ms); }
+static proto_result_t forget_me(void *c, void *peer) { (void)c; return bt_remove(&bonds, peer) ? PR_OK : PR_NOT_FOUND; }
+static proto_result_t forget_all(void *c) { (void)c; bt_clear(&bonds); pw_open(&window, now_ms); return PR_OK; }
+static uint8_t bond_count(void *c) { (void)c; return (uint8_t)bt_count(&bonds); }
+
+static pc_store_t S;
+static void rm_rf(const char *p) {
+    struct stat st;
+    if (lstat(p, &st)) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(p); struct dirent *e; char c[1024];
+        while (d && (e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            snprintf(c, sizeof c, "%s/%s", p, e->d_name); rm_rf(c);
+        }
+        if (d) closedir(d);
+        rmdir(p);
+    } else unlink(p);
+}
+static void boot(void) {
+    if (root[0]) rm_rf(root);
+    snprintf(root, sizeof root, "/tmp/session-XXXXXX");
+    if (!mkdtemp(root)) { perror("mkdtemp"); exit(2); }
+    char s[300]; snprintf(s, sizeof s, "%s/.silbap", root); mkdir(s, 0775);
+    snprintf(tmpd, sizeof tmpd, "%s/.silbap/tmp", root); mkdir(tmpd, 0775);
+    snprintf(s, sizeof s, "%s/EMB", root); mkdir(s, 0775);
+    snprintf(s, sizeof s, "%s/EMB/Embf", root); mkdir(s, 0775);
+    fs_init(root, tmpd, &H);
+    memset(&S, 0, sizeof S);
+    pc_reset();                                                  /* a boot: no writer link survives */
+    store_fs_bind(&S, &CFG);
+    S.identify = identify; S.window_open = w_open; S.open_pairing = open_pairing; S.forget_me = forget_me;
+    S.forget_all = forget_all; S.bond_count = bond_count; S.card_state = 1;
+    S.fw_version = "test"; S.stick_id = "K7QX"; S.colour = 2;
+    memset(&host, 0, sizeof host); host_last_write = 0; memset(&writer, 0, sizeof writer);
+    detaches = attaches = 0; attached = true; identified = false;
+    pw_init(&window); bt_init(&bonds);
+}
+static bool exists(const char *rel) { char p[600]; struct stat st; snprintf(p, sizeof p, "%s/%s", root, rel); return !stat(p, &st); }
+static int count_tmp(void) {
+    DIR *d = opendir(tmpd); struct dirent *e; int n = 0;
+    while (d && (e = readdir(d))) if (e->d_name[0] != '.') n++;
+    if (d) closedir(d);
+    return n;
+}
+
+/* ---- the fake transport: a link sends a request and reads one response ---- */
+typedef struct { pc_link_t l; uint8_t addr[7]; uint16_t seq; pf_frame_t r; pf_rd_t rd; uint8_t resp[PF_HDR + PF_MAX_BODY]; } dev_t_;
+static uint8_t body[PF_MAX_BODY];
+static pf_wr_t W;
+static void start(void) { pf_wr_init(&W, body, sizeof body); }
+static int send(dev_t_ *d, uint8_t op) {
+    uint8_t req[PF_HDR + PF_MAX_BODY];
+    size_t n = pf_encode_hdr(req, sizeof req, op, ++d->seq, 0, 0, (uint16_t)W.at);
+    memcpy(req + PF_HDR, body, W.at);
+    size_t m = pc_handle(&S, &d->l, req, n, now_ms, d->resp, sizeof d->resp);
+    if (pf_decode(d->resp, m, &d->r, NULL) != PR_OK || d->r.seq != d->seq) return -1;
+    pf_rd_init(&d->rd, d->r.body, d->r.len);
+    return d->r.status;
+}
+static void connect(dev_t_ *d, uint8_t tag) {
+    memset(d, 0, sizeof *d);
+    d->addr[0] = 1; d->addr[6] = tag;
+    pc_link_init(&d->l, bt_find(&bonds, d->addr) >= 0, 0);   /* the transport says: encrypted + bonded */
+    d->l.peer = d->addr;
+    if (d->l.authed) bt_touch(&bonds, d->addr);
+}
+/* LE Secure Connections passkey pairing as the BLE glue drives pairing.c: the user types what the LCD shows. */
+static bool pair(dev_t_ *d, bool type_right) {
+    if (!pw_passkey_start(&window, now_ms, 123456)) return false;
+    if (!type_right) { pw_passkey_result(&window, now_ms, false, true); return false; }
+    bond_t ev; bool did;
+    bt_add(&bonds, d->addr, "iPad", &ev, &did);
+    pw_passkey_result(&window, now_ms, true, false);
+    d->l.authed = true;
+    return true;
+}
+static int begin(dev_t_ *d, const char *path, uint32_t size, uint32_t crc, uint8_t onc, uint8_t *id) {
+    start(); pf_put_str(&W, path); pf_put_u32(&W, size); pf_put_u32(&W, crc); pf_put_u8(&W, onc);
+    int rc = send(d, PC_SEND_BEGIN);
+    if (rc == PR_OK) pf_get_u8(&d->rd, id);
+    return rc;
+}
+static int chunk(dev_t_ *d, uint8_t id, uint32_t off, const uint8_t *p, uint32_t n) {
+    start(); pf_put_u8(&W, id); pf_put_u32(&W, off); memcpy(W.p + W.at, p, n); W.at += n;
+    return send(d, PC_SEND_CHUNK);
+}
+static int commit(dev_t_ *d, uint8_t id, char *stored) {
+    start(); pf_put_u8(&W, id);
+    int rc = send(d, PC_SEND_COMMIT);
+    if (rc == PR_OK && stored) pf_get_str(&d->rd, stored, 80);
+    return rc;
+}
+static int send_file(dev_t_ *d, const char *path, const uint8_t *p, uint32_t n, char *stored) {
+    uint8_t id; int rc = begin(d, path, n, pf_crc32(0, p, n), 2, &id);
+    if (rc) return rc;
+    for (uint32_t off = 0; off < n; off += 900) {
+        rc = chunk(d, id, off, p + off, n - off < 900 ? n - off : 900);
+        if (rc) return rc;
+        now_ms += 10;
+    }
+    return commit(d, id, stored);
+}
+static uint8_t design[20000];
+
+/* First pairing: a stick with no bonds opens the window; HELLO and IDENTIFY work unbonded; everything else needs the
+ * bond; the passkey pairing closes the window; TEST_FILE writes TEST.TXT and answers a receipt. */
+static void j_first_pairing(void) {
+    boot();
+    dev_t_ ipad; connect(&ipad, 1);
+    pw_open(&window, now_ms);                                    /* boot with zero bonds */
+    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 1); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
+    T_EQ_INT(send(&ipad, PC_HELLO), PR_OK);
+    start(); T_EQ_INT(send(&ipad, PC_IDENTIFY), PR_OK); T_CHECK(identified);
+    start(); T_EQ_INT(send(&ipad, PC_INFO), PR_NOT_PAIRED);
+    T_CHECK(pair(&ipad, true));
+    T_EQ_INT(window.st, PW_CLOSED); T_EQ_INT(bt_count(&bonds), 1);
+    start(); T_EQ_INT(send(&ipad, PC_INFO), PR_OK);
+    start(); pf_put_str(&W, "");
+    T_EQ_INT(send(&ipad, PC_TEST_FILE), PR_OK);
+    char stored[80]; pf_get_str(&ipad.rd, stored, sizeof stored); T_EQ_STR(stored, "TEST.TXT");
+    T_CHECK(exists("TEST.TXT")); T_CHECK(attached); T_EQ_INT(detaches, 1);
+    dev_t_ phone; connect(&phone, 2);                            /* window closed: a stranger can only say hello */
+    start(); T_EQ_INT(send(&phone, PC_IDENTIFY), PR_PAIRING_CLOSED);
+}
+
+/* Send: one detach for the whole reception, the receipt names the stored file, STAT ("다시 확인") agrees. */
+static void j_send(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    for (size_t i = 0; i < sizeof design; i++) design[i] = (uint8_t)(i * 13);
+    char stored[80];
+    T_EQ_INT(send_file(&d, "EMB/Embf/ROSE.JEF", design, sizeof design, stored), PR_OK);
+    T_EQ_STR(stored, "EMB/Embf/ROSE.JEF"); T_EQ_INT(detaches, 1); T_EQ_INT(attaches, 1); T_CHECK(attached);
+    T_EQ_INT(count_tmp(), 0);
+    start(); pf_put_str(&W, "EMB/Embf/ROSE.JEF"); T_EQ_INT(send(&d, PC_STAT), PR_OK);
+    uint8_t ex; uint32_t sz; pf_get_u8(&d.rd, &ex); pf_get_u32(&d.rd, &sz); T_EQ_INT(ex, 1); T_EQ_INT(sz, sizeof design);
+    T_EQ_INT(send_file(&d, "EMB/Embf/ROSE.JEF", design, 100, stored), PR_OK);   /* on-conflict 2: a new name */
+    T_EQ_STR(stored, "EMB/Embf/ROSE (2).JEF");
+}
+
+/* The machine wrote a moment ago: BUSY_MACHINE, nothing touched; after the quiet window it goes; an eject at once. */
+static void j_host_busy(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    host_last_write = now_ms - 500; dg_host_write(&host);
+    uint8_t id;
+    T_EQ_INT(begin(&d, "A.PES", 10, 0, 2, &id), PR_BUSY_MACHINE);
+    T_EQ_INT(detaches, 0); T_CHECK(attached); T_EQ_INT(count_tmp(), 0);
+    now_ms += DG_QUIET_MS;
+    T_EQ_INT(begin(&d, "A.PES", 10, 0, 2, &id), PR_OK);
+    start(); pf_put_u8(&W, id); T_EQ_INT(send(&d, PC_SEND_ABORT), PR_OK); T_CHECK(attached);
+    host_last_write = now_ms; dg_host_start_stop(&host, false, true);      /* the PC ejected */
+    T_EQ_INT(begin(&d, "A.PES", 10, 0, 2, &id), PR_OK);
+    pc_link_end(&S, &d.l);
+}
+
+/* Link loss and inactivity mid-send: the disk goes back, no partial file, no temp file. */
+static void j_link_loss(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    uint8_t id;
+    T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
+    T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
+    T_CHECK(!attached); T_EQ_INT(count_tmp(), 1);
+    pc_link_end(&S, &d.l);                                       /* BLE disconnect */
+    T_CHECK(attached); T_CHECK(!exists("B.JEF")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
+    T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
+    T_CHECK(!pc_tick(&S, &d.l, now_ms + XFER_IDLE_MS - 1));
+    T_CHECK(pc_tick(&S, &d.l, now_ms + XFER_IDLE_MS));          /* 10 s of silence */
+    T_CHECK(attached); T_CHECK(!exists("B.JEF")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(detaches, attaches);
+}
+
+/* Power cut mid-send: only the stick's temp file is left, and the next mount removes exactly that. */
+static void j_power_cut(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    uint8_t id;
+    T_EQ_INT(begin(&d, "C.JEF", 5000, 0, 2, &id), PR_OK);
+    T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
+    T_EQ_INT(count_tmp(), 1);
+    /* What a power cut leaves: the temp file (abort never runs). Modelled by ending the link and putting back a
+     * temp file of the stick's exact pattern, plus a parked "-old" copy from an interrupted replace. */
+    pc_link_end(&S, &d.l);
+    char p[600];
+    snprintf(p, sizeof p, "%s/up-0badf00d", tmpd); FILE *f = fopen(p, "w"); fputs("half", f); fclose(f);
+    snprintf(p, sizeof p, "%s/up-12345678-old", tmpd); f = fopen(p, "w"); fputs("old", f); fclose(f);
+    fs_init(root, tmpd, &H); memset(&writer, 0, sizeof writer); attached = true; pc_reset();   /* next boot */
+    fs_cleanup_tmp();
+    T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("C.JEF"));
+}
+
+/* Paging with a generation change in the middle: the old cursor is refused, the app restarts at the top. */
+static void j_list_paging(void) {
+    boot();
+    for (int i = 0; i < 20; i++) { char p[600]; snprintf(p, sizeof p, "%s/F%02d.PES", root, i); FILE *f = fopen(p, "w"); fputs("x", f); fclose(f); }
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    start(); pf_put_str(&W, ""); for (int i = 0; i < 8; i++) pf_put_u8(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(send(&d, PC_LIST), PR_OK);
+    uint32_t g, total; uint8_t cur[8], count;
+    pf_get_u32(&d.rd, &g); pf_get_u32(&d.rd, &total);
+    for (int i = 0; i < 8; i++) pf_get_u8(&d.rd, &cur[i]);
+    pf_get_u8(&d.rd, &count);
+    T_EQ_INT(total, 21); T_EQ_INT(count, 16);                    /* 20 files + EMB; .silbap is never listed */
+    gen++;                                                       /* the machine saved something meanwhile */
+    start(); pf_put_str(&W, ""); for (int i = 0; i < 8; i++) pf_put_u8(&W, cur[i]); pf_put_u8(&W, 0);
+    T_EQ_INT(send(&d, PC_LIST), PR_BAD_CURSOR);
+}
+
+/* Batch delete and move: one detach each, per-item results, refused paths change nothing. */
+static void j_batch(void) {
+    boot();
+    const char *names[] = { "A.JEF", "B.JEF", "C.JEF" };
+    for (int i = 0; i < 3; i++) { char p[600]; snprintf(p, sizeof p, "%s/%s", root, names[i]); FILE *f = fopen(p, "w"); fputs("x", f); fclose(f); }
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    start(); pf_put_u8(&W, 2); pf_put_str(&W, "A.JEF"); pf_put_str(&W, "EMB/Embf"); pf_put_str(&W, "B.JEF"); pf_put_str(&W, "EMB/Embf");
+    T_EQ_INT(send(&d, PC_MOVE), PR_OK); T_EQ_INT(detaches, 1);
+    T_CHECK(exists("EMB/Embf/A.JEF")); T_CHECK(exists("EMB/Embf/B.JEF"));
+    start(); pf_put_u8(&W, 3); pf_put_str(&W, "EMB/Embf/A.JEF"); pf_put_str(&W, "NOPE.JEF"); pf_put_str(&W, "C.JEF");
+    T_EQ_INT(send(&d, PC_DELETE), PR_OK); T_EQ_INT(detaches, 2);
+    uint32_t g; uint64_t fr; uint8_t r1, r2, r3;
+    pf_get_u32(&d.rd, &g); pf_get_u64(&d.rd, &fr); pf_get_u8(&d.rd, &r1); pf_get_u8(&d.rd, &r2); pf_get_u8(&d.rd, &r3);
+    T_EQ_INT(r1, PR_OK); T_EQ_INT(r2, PR_NOT_FOUND); T_EQ_INT(r3, PR_OK);
+    T_CHECK(!exists("C.JEF")); T_CHECK(exists("EMB/Embf/B.JEF")); T_CHECK(attached);
+}
+
+/* Two devices: while one sends, the other may read but gets BUSY_OTHER_DEVICE for writes. */
+static void j_second_device(void) {
+    boot();
+    dev_t_ a, b; connect(&a, 1); connect(&b, 2); a.l.authed = b.l.authed = true;
+    uint8_t id, id2;
+    T_EQ_INT(begin(&a, "A.JEF", 100, 0, 2, &id), PR_OK);
+    T_EQ_INT(begin(&b, "B.JEF", 100, 0, 2, &id2), PR_BUSY_OTHER_DEVICE);
+    start(); pf_put_u8(&W, 1); pf_put_str(&W, "TEST.TXT"); T_EQ_INT(send(&b, PC_DELETE), PR_BUSY_OTHER_DEVICE);
+    start(); T_EQ_INT(send(&b, PC_INFO), PR_OK);
+    uint8_t v; for (int i = 0; i < 2; i++) pf_get_u8(&b.rd, &v);
+    uint64_t q; pf_get_u64(&b.rd, &q); pf_get_u64(&b.rd, &q); uint32_t g; pf_get_u32(&b.rd, &g);
+    uint8_t bc, busy; pf_get_u8(&b.rd, &bc); pf_get_u8(&b.rd, &busy); T_EQ_INT(busy, 1);
+    pc_link_end(&S, &a.l);
+    T_EQ_INT(begin(&b, "B.JEF", 100, 0, 2, &id2), PR_OK);
+    pc_link_end(&S, &b.l);
+    T_CHECK(attached);
+}
+
+/* Bonds: the 9th device evicts the least recently used; three wrong passkeys lock pairing for 30 s. */
+static void j_bonds_and_lockout(void) {
+    boot();
+    dev_t_ d[9];
+    for (int i = 0; i < 8; i++) { connect(&d[i], (uint8_t)(10 + i)); pw_open(&window, now_ms); T_CHECK(pair(&d[i], true)); now_ms += 1000; }
+    connect(&d[0], 10); T_CHECK(d[0].l.authed);                 /* device 0 reconnects: now most recent */
+    connect(&d[8], 99); pw_open(&window, now_ms);
+    T_CHECK(pair(&d[8], true));
+    T_EQ_INT(bt_count(&bonds), 8);
+    T_CHECK(bt_find(&bonds, d[1].addr) < 0);                     /* device 1 was least recently used */
+    T_CHECK(bt_find(&bonds, d[0].addr) >= 0);
+    dev_t_ x; connect(&x, 50); pw_open(&window, now_ms);
+    T_CHECK(!pair(&x, false)); T_CHECK(!pair(&x, false)); T_CHECK(!pair(&x, false));
+    T_EQ_INT(window.st, PW_LOCKED);
+    pw_open(&window, now_ms);                                    /* the button does not shorten the lock */
+    T_EQ_INT(window.st, PW_LOCKED);
+    now_ms += PAIR_LOCK_MS; pw_tick(&window, now_ms);
+    T_EQ_INT(window.st, PW_CLOSED);
+    pw_open(&window, now_ms); T_CHECK(pair(&x, true));
+}
+
+/* FORGET_ME removes this device's bond; FORGET_ALL removes all and opens the window; factory reset = same + NVS. */
+static void j_forget_and_reset(void) {
+    boot();
+    dev_t_ a, b; connect(&a, 1); connect(&b, 2);
+    pw_open(&window, now_ms); pair(&a, true); pw_open(&window, now_ms); pair(&b, true);
+    start(); T_EQ_INT(send(&a, PC_FORGET_ME), PR_OK);
+    T_CHECK(bt_find(&bonds, a.addr) < 0); T_EQ_INT(bt_count(&bonds), 1);
+    start(); T_EQ_INT(send(&b, PC_FORGET_ALL), PR_OK);
+    T_EQ_INT(bt_count(&bonds), 0); T_CHECK(pw_is_open(&window));
+    dev_t_ c; connect(&c, 2); start(); T_EQ_INT(send(&c, PC_INFO), PR_NOT_PAIRED);   /* reconnect needs pairing */
+    bt_clear(&bonds); pw_init(&window);                          /* factory reset: files stay */
+    T_CHECK(exists("EMB/Embf"));
+}
+
+/* The stick ID never changes: frozen values. */
+static void j_identity(void) {
+    uint8_t h[32] = { 0 }; char id[5]; uint8_t c;
+    stick_id_from_hash(h, id, &c); T_EQ_STR(id, "2222"); T_EQ_INT(c, 0);
+    h[0] = 0x12; h[1] = 0x34; h[2] = 0x56; h[3] = 0x78; h[4] = 13;
+    stick_id_from_hash(h, id, &c);
+    /* 0x12345678 % 810000 = 49896 = 1*27000 + 25*900 + 13*30 + 6 -> "3" "V" "F" "8" */
+    T_EQ_STR(id, "3VF8"); T_EQ_INT(c, 5);
+    for (unsigned i = 0; i < 4; i++) T_CHECK(strchr(STICK_ID_ALPHABET, id[i]) != NULL);
+    T_EQ_INT(strlen(STICK_ID_ALPHABET), 30);
+}
+
+int main(void) {
+    T_RUN(j_first_pairing); T_RUN(j_send); T_RUN(j_host_busy); T_RUN(j_link_loss); T_RUN(j_power_cut);
+    T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_and_lockout);
+    T_RUN(j_forget_and_reset); T_RUN(j_identity);
+    rm_rf(root);
+    T_DONE();
+}

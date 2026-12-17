@@ -22,7 +22,7 @@ static int claim(void) {
     switch (refresh_exclusive_begin()) {
     case DG_GO:          return FS_OK;
     case DG_BUSY_HOST:   return FS_EBUSY_HOST;
-    case DG_BUSY_WRITER:
+    case DG_BUSY_WRITER: return FS_EBUSY_WRITER;
     case DG_BUSY_STICK:  return FS_EBUSY;
     default:             return FS_EIO;          /* DG_NO_DISK */
     }

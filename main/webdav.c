@@ -126,7 +126,8 @@ static const char *fs_status(int rc) {
     case FS_EINVAL:     return "400 Bad Request";
     case FS_EINTO_SELF: return "403 Forbidden";
     case FS_EBUSY_HOST:                                  /* the machine/PC is writing: the client retries later */
-    case FS_EBUSY:      return "503 Service Unavailable";
+    case FS_EBUSY:
+    case FS_EBUSY_WRITER: return "503 Service Unavailable";
     default:            return "500 Internal Server Error";
     }
 }
@@ -508,7 +509,7 @@ static esp_err_t dav_copy_move(httpd_req_t *req, dav_t *w, bool move) {
         else rc = move_to(w, w->rel, w->dst);
         fs_release();
     }
-    if (rc == DAV_BUSY || rc == FS_EBUSY_HOST || rc == FS_EBUSY) {
+    if (rc == DAV_BUSY || rc == FS_EBUSY_HOST || rc == FS_EBUSY || rc == FS_EBUSY_WRITER) {
         httpd_resp_set_hdr(req, "Retry-After", "2");
         return fail_req(req, "503 Service Unavailable");
     }
