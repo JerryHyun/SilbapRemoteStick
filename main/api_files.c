@@ -44,6 +44,8 @@ static esp_err_t fs_fail(httpd_req_t *req, int rc, const char *einval) {
     case FS_ENOSPC:     return fail(req, 507, "err.no_space");
     case FS_EINVAL:     return fail(req, 400, einval);
     case FS_EINTO_SELF: return fail(req, 409, "err.into_self");
+    case FS_EBUSY_HOST: return fail(req, 409, "err.busy_machine");   /* nothing was changed: retry later */
+    case FS_EBUSY:      return fail(req, 409, "err.busy_disk");
     default:            return fail(req, 500, "err.io");
     }
 }
@@ -391,6 +393,8 @@ static esp_err_t upload_post(httpd_req_t *req) {
         if (rc == FS_ENOSPC) return upload_reject(req, 507, "err.no_space");
         if (rc == FS_ENOENT) return upload_reject(req, 404, "err.not_found");
         if (rc == FS_EINVAL) return upload_reject(req, 400, "err.bad_name");
+        if (rc == FS_EBUSY_HOST) return upload_reject(req, 409, "err.busy_machine");
+        if (rc == FS_EBUSY) return upload_reject(req, 409, "err.busy_disk");
         return upload_reject(req, 500, "err.io");
     }
     led_set(128, 0, 128);

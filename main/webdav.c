@@ -125,6 +125,8 @@ static const char *fs_status(int rc) {
     case FS_ENOSPC:     return "507 Insufficient Storage";
     case FS_EINVAL:     return "400 Bad Request";
     case FS_EINTO_SELF: return "403 Forbidden";
+    case FS_EBUSY_HOST:                                  /* the machine/PC is writing: the client retries later */
+    case FS_EBUSY:      return "503 Service Unavailable";
     default:            return "500 Internal Server Error";
     }
 }
@@ -360,7 +362,7 @@ static esp_err_t dav_delete(httpd_req_t *req, dav_t *w) {
     if (!w->rel[0]) return send_status(req, "403 Forbidden");
     int rc = fs_delete(w->rel, NULL);                    /* no trash: deleted directly */
     if (rc == FS_ENOENT) return send_status(req, "404 Not Found");
-    return send_status(req, rc == FS_OK ? "204 No Content" : "500 Internal Server Error");
+    return send_status(req, rc == FS_OK ? "204 No Content" : fs_status(rc));
 }
 
 static esp_err_t dav_mkcol(httpd_req_t *req, dav_t *w) {
@@ -497,11 +499,16 @@ static esp_err_t dav_copy_move(httpd_req_t *req, dav_t *w, bool move) {
          * deleting it first: move_replace parks it and removes it only after the source is in place. */
         if (!move && S_ISDIR(ds.st_mode)) return fail_req(req, "409 Conflict");
     }
-    int rc;
-    if (!move) rc = copy_file(w, w->rel, (uint64_t)ss.st_size, dp, dn);
-    else if (existed) rc = move_replace(w, w->rel, w->dst);
-    else rc = move_to(w, w->rel, w->dst);
-    if (rc == DAV_BUSY) {
+    /* One detach for the whole MOVE/COPY: its steps (park, move, rename, undo, delete) nest inside this claim, so the
+     * machine sees one unplug and never a half-done move. */
+    int rc = fs_claim();
+    if (rc == FS_OK) {
+        if (!move) rc = copy_file(w, w->rel, (uint64_t)ss.st_size, dp, dn);
+        else if (existed) rc = move_replace(w, w->rel, w->dst);
+        else rc = move_to(w, w->rel, w->dst);
+        fs_release();
+    }
+    if (rc == DAV_BUSY || rc == FS_EBUSY_HOST || rc == FS_EBUSY) {
         httpd_resp_set_hdr(req, "Retry-After", "2");
         return fail_req(req, "503 Service Unavailable");
     }

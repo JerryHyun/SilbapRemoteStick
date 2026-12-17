@@ -326,16 +326,34 @@ function renderFiles() {
 }
 
 /* ---- actions ---- */
-function fail(e) { showMsg(errKey(e)); }
+/* The disk gate refused: the machine/PC wrote to the card a moment ago (or the dongle is busy). Nothing was changed,
+ * so the same action can simply run again; the person decides when (never automatic). */
+function isBusy(e) { var k = errKey(e); return k === 'err.busy_machine' || k === 'err.busy_disk'; }
+function showRetry(key, again) {
+  var m = document.getElementById('msg');
+  m.hidden = false;
+  m.textContent = t(key) + ' ';
+  m.appendChild(btn(t('action.retry'), function () { showMsg(null); again(); }));
+}
+function fail(e, again) {
+  if (again && isBusy(e)) showRetry(errKey(e), again);
+  else showMsg(errKey(e));
+}
 function newFolder() {
   var n = window.prompt(t('prompt.folder_name'), '');
   if (!n) return;
-  api('POST', '/api/mkdir', { path: FM.path, name: n }).then(function () { loadDir(FM.path); }, fail);
+  var go = function () {
+    api('POST', '/api/mkdir', { path: FM.path, name: n }).then(function () { loadDir(FM.path); }, function (er) { fail(er, go); });
+  };
+  go();
 }
 function doRename(e, path) {
   var n = window.prompt(t('prompt.new_name'), e.name);
   if (!n || n === e.name) return;
-  api('POST', '/api/rename', { path: path, name: n }).then(function () { loadDir(FM.path); }, fail);
+  var go = function () {
+    api('POST', '/api/rename', { path: path, name: n }).then(function () { loadDir(FM.path); }, function (er) { fail(er, go); });
+  };
+  go();
 }
 function doDelete(e, path) {
   var ask = e.dir
@@ -343,10 +361,10 @@ function doDelete(e, path) {
         return window.confirm(t('confirm_delete_dir', { name: e.name, files: c.files, dirs: c.dirs }));
       })
     : Promise.resolve(window.confirm(t('confirm_delete', { name: e.name })));
-  ask.then(function (ok) {
-    if (!ok) return null;
-    return api('POST', '/api/delete', { path: path }).then(function () { loadDir(FM.path); });
-  }).catch(fail);
+  var go = function () {
+    return api('POST', '/api/delete', { path: path }).then(function () { loadDir(FM.path); }, function (er) { fail(er, go); });
+  };
+  ask.then(function (ok) { return ok ? go() : null; }).catch(fail);
 }
 function refreshNow() {
   api('POST', '/api/refresh').then(function () { showMsg('refresh.started'); refreshStatus(); }, function () { showMsg('refresh.failed'); });
@@ -495,7 +513,11 @@ function doMove(e, path) {
     box.appendChild(ul);
     var acts = el('div', 'toolbar');
     acts.appendChild(btn(t('move.here'), function () {
-      api('POST', '/api/move', { path: path, to: cur }).then(function () { close(); loadDir(FM.path); }, function (er) { close(); fail(er); });
+      var to = cur;
+      var go = function () {
+        api('POST', '/api/move', { path: path, to: to }).then(function () { close(); loadDir(FM.path); }, function (er) { close(); fail(er, go); });
+      };
+      go();
     }, 'btn pri'));
     acts.appendChild(btn(t('move.cancel'), close));
     box.appendChild(acts);
@@ -513,7 +535,7 @@ function doMove(e, path) {
 }
 
 /* ---- uploads: one at a time ---- */
-var upState = { files: [], done: 0, total: 0, bytesDone: 0, bytesAll: 0, cur: null, dirsMade: {}, failed: 0 };
+var upState = { files: [], done: 0, total: 0, bytesDone: 0, bytesAll: 0, cur: null, dirsMade: {}, failed: 0, busy: [], busyKey: null };
 
 function enqueue(items) {
   items.forEach(function (it) {
@@ -566,6 +588,13 @@ function upNext() {
     return sendFile(dir, it.rel.split('/').pop(), it.file);
   }).then(function () {}, function (e) {
     upState.failed++;
+    if (isBusy(e)) {               /* the card is not ours right now: keep this file and the rest for one retry */
+      upState.busy.push(it);
+      Array.prototype.push.apply(upState.busy, upState.files);
+      upState.files = [];
+      upState.busyKey = errKey(e);
+      return;
+    }
     showMsg(errKey(e));
     if (errKey(e) === 'err.no_space') { upState.files = []; }
   }).then(function () {
@@ -576,12 +605,23 @@ function upNext() {
   });
 }
 
+function requeue(items) {
+  items.forEach(function (it) {
+    upState.files.push(it);
+    upState.total++;
+    upState.bytesAll += it.file.size;
+  });
+  if (!uploadQ.running) { uploadQ.running = true; upNext(); }
+}
+
 function upFinish() {
   var n = upState.done - upState.failed, ok = !upState.failed;
   uploadQ.running = false;
-  upState = { files: [], done: 0, total: 0, bytesDone: 0, bytesAll: 0, cur: null, dirsMade: {}, failed: 0 };
+  var busy = upState.busy, busyKey = upState.busyKey;
+  upState = { files: [], done: 0, total: 0, bytesDone: 0, bytesAll: 0, cur: null, dirsMade: {}, failed: 0, busy: [], busyKey: null };
   loadDir(FM.path).then(function () {
     refreshStatus();
+    if (busy.length) { showRetry(busyKey, function () { requeue(busy); }); return; }
     if (ok && n > 0) { var m = document.getElementById('msg'); m.hidden = false; m.textContent = t('upload.done', { n: n }); }
   });
 }
