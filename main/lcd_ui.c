@@ -256,21 +256,6 @@ typedef struct {
     uint32_t missing_since_ms;
 } lcd_state_t;
 
-/* Setup mode shows the setup AP's own SSID.  netif builds it from the MAC and
- * hands it to esp_wifi; there is no accessor, so read the live config.  The
- * field is not NUL-terminated when ssid_len is set, hence the explicit length.
- * Leaves out untouched when the query fails. */
-static void setup_ssid(char *out, size_t cap) {
-    wifi_config_t c;
-    if (!cap || esp_wifi_get_config(WIFI_IF_AP, &c) != ESP_OK || !c.ap.ssid[0]) {
-        return;
-    }
-    size_t n = c.ap.ssid_len ? c.ap.ssid_len : strnlen((const char *)c.ap.ssid, 32);
-    if (n > cap - 1) n = cap - 1;
-    memcpy(out, c.ap.ssid, n);
-    out[n] = '\0';
-}
-
 static void sample(lcd_view_t *want, lcd_state_t *st) {
     uint32_t now = now_ms();
 
@@ -293,31 +278,17 @@ static void sample(lcd_view_t *want, lcd_state_t *st) {
     }
     uint32_t missing_ms = st->missing ? (now - st->missing_since_ms) : 0;
 
-    net_state_t ns = net_state();
-    bool connected = (ns == NET_ONLINE || ns == NET_SETUP);
-    bool connecting = (ns == NET_CONNECTING);
+    net_state_t ns = net_state();             /* Wi-Fi is the app's carrier only (off by default): no setup mode */
+    bool connected = ns == NET_ONLINE;
+    bool connecting = ns == NET_CONNECTING;
 
     memset(want, 0, sizeof *want);
     net_ip(want->ip, sizeof want->ip);
-    if (ns == NET_SETUP) {
-        setup_ssid(want->ssid, sizeof want->ssid);
-    }
-    if (!want->ssid[0]) {
-        copy_str(want->ssid, sizeof want->ssid, st->s.wifi_ssid);
-    }
-    /* Setup mode: there is no signal to report, so no bars are drawn. The AP password is shown instead of the
-     * link word (the help text tells the user it is on the screen); it comes from the same settings copy that
-     * was just re-read. Empty outside setup mode, so lcd_view_words keeps its normal contract. */
-    want->bars = (ns == NET_SETUP) ? -1 : lcd_view_bars_from_rssi(net_rssi(), connected);
-    if (ns == NET_SETUP) {
-        copy_str(want->ap_pw, sizeof want->ap_pw, st->s.ap_pw);
-    }
+    if (ns != NET_OFF) copy_str(want->ssid, sizeof want->ssid, st->s.wifi_ssid);
+    want->bars = lcd_view_bars_from_rssi(net_rssi(), connected);
     want->connected = connected;
     want->connecting = connecting;
     want->error = lcd_view_should_error(sd_ok, missing_ms);
-    /* No padlock in setup mode: there is no web password yet (first boot) and the status row belongs to the AP
-     * password. */
-    want->locked = st->s.pw_set && ns != NET_SETUP;
 }
 
 static bool take_published(lcd_view_t *out) {

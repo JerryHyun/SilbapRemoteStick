@@ -1,6 +1,6 @@
-set(SRCS path.c httpchk.c json.c sha256.c)
+set(SRCS path.c)
 if(ESP_PLATFORM)
-  idf_component_register(SRCS ${SRCS} INCLUDE_DIRS include REQUIRES mbedtls)
+  idf_component_register(SRCS ${SRCS} INCLUDE_DIRS include)
 else()
   add_library(webcore STATIC ${SRCS})
   target_include_directories(webcore PUBLIC include)

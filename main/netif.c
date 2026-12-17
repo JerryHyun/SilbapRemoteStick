@@ -158,13 +158,3 @@ esp_err_t net_apply_credentials(const char *ssid, const char *pw) {
     return e;
 }
 
-/* Kept for the web code until stage 7 removes it. */
-bool net_low_power(void) { return false; }
-void net_allowed_hosts(const char **out, size_t max) {
-    if (!max) return;
-    static char ip[16];
-    net_ip(ip, sizeof ip);
-    size_t i = 0;
-    if (ip[0] && i + 1 < max) out[i++] = ip;
-    out[i] = NULL;
-}

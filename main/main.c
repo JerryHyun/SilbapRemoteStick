@@ -2,7 +2,6 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "bootloader_random.h"
 #include "nvs_flash.h"
 #include "applink.h"
 #include "ble_link.h"
@@ -33,13 +32,6 @@ void app_main(void) {
     lcd_init();                                 /* before the settings load and the mount: black, not garbage, while the SD comes up */
     led_set(255, 160, 0);                       /* yellow: booting */
     settings_load(&s_set);
-    if (strlen(s_set.ap_pw) != 8) {              /* once, kept in NVS; true randomness needs the RNG entropy source on (RF is still off here) */
-        bootloader_random_enable();
-        settings_gen_ap_pw(s_set.ap_pw);
-        bootloader_random_disable();
-        esp_err_t se = settings_save(&s_set);
-        if (se != ESP_OK) ESP_LOGE(TAG, "saving the setup AP password failed: %s", esp_err_to_name(se));
-    }
     timekeep_start(&s_set);                     /* before the SD mount: FatFs stamps files with the guarded clock */
     fs_esp_init();                               /* before the mount: refresh_prepare_sd clears upload leftovers */
 
