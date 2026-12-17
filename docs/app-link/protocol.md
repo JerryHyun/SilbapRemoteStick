@@ -34,7 +34,7 @@ offset size field
 1      1    op       request: the command; response: op | 0x80; notification: 0x7F
 2      2    seq      request id chosen by the app, echoed in the response; 0 in notifications
 4      1    status   0 in requests; the result code (section 5) in responses
-5      1    flags    0 (bit0 is reserved for multi-frame responses, never set in version 2)
+5      1    flags    0 when sent (bit0 is reserved for multi-frame responses, never set in version 2); unknown bits are ignored on receipt
 6      2    len      body length, at most 1024
 8      len  body
 ```
@@ -45,6 +45,10 @@ Rules:
 - A request with `op` ≥ 0x80, `op` = 0x7F, a nonzero `status`, unknown flag bits, or `len` > 1024 is answered
   `BAD_FRAME` with an empty body.
 - A frame whose `ver` is not 2 is answered `VERSION` (section 4, HELLO).
+- Tolerance (design.md 5.1), both sides: bytes after a command's known fields are ignored (a shorter body is
+  `BAD_FRAME`); unknown `flags` bits are ignored and the stick sends 0; an unknown `op` is answered `UNSUPPORTED`
+  and the link stays up; the app ignores an unknown notification kind and unknown HELLO capability bits. Fields a
+  command knows are still checked exactly.
 - An error response has an empty body. There are three exceptions:
   - `VERSION` carries the stick's version (u8).
   - `XFER_INCOMPLETE` carries the contiguous byte count (u32).
@@ -527,7 +531,7 @@ change; the app must show a generic "error NN, restart the stick" for a number i
 - Wi-Fi refuses `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL`, `CARD_PREPARE`.
 - MOVE never overwrites (`EXISTS` per item).
 - BLE chunks and notifications are capped by the 512-byte attribute limit.
-- `VERSION` answers carry the stick's version; nonzero request or LIST flags are `BAD_FRAME`.
+- `VERSION` answers carry the stick's version; nonzero LIST flags (the LIST request's own field) are `BAD_FRAME`; unknown frame `flags` bits are ignored (section 2).
 - Review 2 (same version number, behaviour only): BLE connection limits (3.1); commit-time EXISTS check; READ_ONLY
   from the mount's write probe; CARD_PREPARE refused during the link's own send; `~HL*` names and 8.3 aliases of the
   stick's folder are `BAD_PATH`; the USB bond is replaced in place by a new APP_KEY_SET and never evicted.

@@ -343,9 +343,50 @@ static void test_version_and_list_frames(void) {
     T_EQ_INT(call(&l, PC_LIST, 0), PR_BAD_FRAME);
 }
 
+/* Forward compatibility (protocol.md 2): bytes after a command's known fields and unknown flag bits are ignored, a
+ * body shorter than the fields is still BAD_FRAME, an unknown op is UNSUPPORTED and the link carries on, unknown
+ * HELLO capability bits are ignored, and the stick sends flags 0. The fields a command knows stay exact. */
+static void test_tolerance(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0);
+    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 2); pf_put_u8(&W, 3);        /* INFO has no fields: all three are extra */
+    T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    start(); pf_put_str(&W, "A.JEF"); pf_put_u8(&W, 9);
+    T_EQ_INT(call(&l, PC_STAT, 0), PR_OK);                                /* a path and one extra byte */
+    start();
+    T_EQ_INT(call(&l, PC_STAT, 0), PR_BAD_FRAME);                         /* shorter than its fields: refused */
+    start(); pf_put_u8(&W, 40);
+    T_EQ_INT(call(&l, PC_STAT, 0), PR_BAD_FRAME);
+    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 2); pf_put_u32(&W, 0xFFFFFFFFu); pf_put_str(&W, "x"); pf_put_u8(&W, 7);
+    T_EQ_INT(call(&l, PC_HELLO, 0), PR_OK);                               /* unknown capability bits, extra byte */
+    /* unknown flag bits on a request: handled as if clear; the answer carries flags 0 */
+    start();
+    size_t n = pf_encode_hdr(req, sizeof req, PC_INFO, 77, 0, 0xF0, 0);
+    uint8_t out[PF_HDR + PF_MAX_BODY];
+    size_t m = pc_handle(&S, &l, req, n, 0, out, sizeof out);
+    T_CHECK(m > PF_HDR); T_EQ_INT(out[4], PR_OK); T_EQ_INT(out[5], 0);
+    /* an unknown op: UNSUPPORTED, nothing changes, the next command works on the same link */
+    start(); pf_put_u8(&W, 5);
+    T_EQ_INT(call(&l, 0x55, 0), PR_UNSUPPORTED);
+    T_CHECK(l.authed);
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    /* the fields a security command knows stay exact; only what follows them is ignored */
+    S.card_prepare = prep; preps = 0;
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 7);                         /* no erase byte */
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_BAD_FRAME);
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 7); pf_put_u8(&W, 2);       /* erase is 0 or 1 */
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_BAD_FRAME);
+    start(); pf_put_u8(&W, 2); pf_put_u32(&W, 7); pf_put_u8(&W, 0);       /* profile 0 or 1 */
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_BAD_FRAME);
+    T_EQ_INT(preps, 0);
+    start(); pf_put_u8(&W, 1); pf_put_u32(&W, 7); pf_put_u8(&W, 1); pf_put_u8(&W, 0xAA);
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_OK); T_EQ_INT(preps, 1);
+    S.card_prepare = NULL;
+}
+
 int main(void) {
     T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings); T_RUN(test_prepare_refused_during_own_send);
     T_RUN(test_data_channel); T_RUN(test_data_channel_error_reason); T_RUN(test_delete_list_stat);
-    T_RUN(test_wifi_link_refusals); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames);
+    T_RUN(test_wifi_link_refusals); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames); T_RUN(test_tolerance);
     T_DONE();
 }

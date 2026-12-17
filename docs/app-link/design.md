@@ -180,6 +180,17 @@ Dependencies point one way: transports (web, BLE, CDC, TCP) -> `proto_cmd` -> {`
   version or refuses with a clear message; the stick never guesses. Rules for change: a new command or a new
   optional trailing field = new capability bit, same version; a changed meaning or layout = new version. The app
   keeps support for the two previous versions (no OTA means old sticks stay in the field).
+- Tolerance rules (owner delegated, controller ruling 2026-12-18; the 8-byte header gets no reserved bytes), kept by
+  both sides:
+  1. A body longer than the command's known fields is accepted and the unknown trailing bytes are ignored (the stick
+     does this for requests; the app does the same for responses and notifications). A body shorter than the
+     required fields is `BAD_FRAME`.
+  2. Unknown `flags` bits in a received frame are ignored; every frame the stick sends has `flags` 0.
+  3. An unknown `op` is answered `UNSUPPORTED` (code 2) and the connection stays up with no state change; the app does
+     the same for an unknown notification kind (it ignores it). Unknown capability bits in HELLO are ignored.
+  The security-relevant commands (IDENTIFY and pairing, APP_KEY_SET, WIFI_SET, CARD_PREPARE and its confirmations,
+  FORGET_ALL) still validate every field they know exactly (lengths, ranges, 0/1 values); tolerance applies only to
+  bytes after the known fields.
 
 ### 5.2 Frame
 

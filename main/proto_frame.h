@@ -60,6 +60,7 @@ bool pf_get_u64(pf_rd_t *r, uint64_t *v);
  * contains a NUL byte. */
 bool pf_get_str(pf_rd_t *r, char *out, size_t cap);
 bool pf_rd_done(const pf_rd_t *r);   /* !bad and every byte consumed */
+bool pf_rd_ok(const pf_rd_t *r);     /* !bad: every field asked for was there; bytes after them are ignored (requests) */
 
 /* Body writer: same rules. */
 typedef struct { uint8_t *p; size_t cap, at; bool bad; } pf_wr_t;

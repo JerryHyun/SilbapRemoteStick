@@ -12,7 +12,7 @@ proto_result_t pf_decode(const uint8_t *buf, size_t n, pf_frame_t *f, size_t *us
     f->body = buf + PF_HDR;
     if (f->ver != PROTO_VERSION) return PR_VERSION;          /* the layout below may mean something else */
     if (f->len > PF_MAX_BODY || (size_t)f->len > n - PF_HDR) return PR_BAD_FRAME;
-    if (f->flags & ~PF_FLAG_MORE) return PR_BAD_FRAME;
+    /* flag bits we do not know are ignored (protocol.md 2); this stick sends them as 0 */
     if (used) *used = PF_HDR + (size_t)f->len;
     return PR_OK;
 }
@@ -59,6 +59,7 @@ bool pf_get_str(pf_rd_t *r, char *out, size_t cap) {
 }
 
 bool pf_rd_done(const pf_rd_t *r) { return !r->bad && r->at == r->n; }
+bool pf_rd_ok(const pf_rd_t *r) { return !r->bad; }
 
 void pf_wr_init(pf_wr_t *w, uint8_t *p, size_t cap) { w->p = p; w->cap = p ? cap : 0; w->at = 0; w->bad = false; }
 
