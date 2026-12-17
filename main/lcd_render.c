@@ -291,10 +291,9 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
             text(c, 56, 20, b, 4, 4, C_WHITE);
         } else {
             waves(c, cx, 44, 0, 4, s->anim + 1, C_BLUE, C_GREY);
-            snprintf(b, sizeof b, "%u", (unsigned)(s->value / 60));
-            text_c(c, cx, 70, b, 4, 4, C_WHITE);
-            snprintf(b, sizeof b, "%02u", (unsigned)(s->value % 60));
-            text_c(c, cx, 114, b, 4, 4, C_WHITE);
+            /* m:ss on one line, narrower and taller: two lines without the colon read as two numbers */
+            int sx = text_w(b, 3) <= W - 4 ? 3 : 2;
+            text_c(c, cx, 82, b, sx, 5, C_WHITE);
         }
         break;
 
