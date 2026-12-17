@@ -146,6 +146,9 @@ static void test_upload_odd_names(void) {
 }
 static void test_move_into_self(void) {
     fresh(); fs_mkdir("p"); fs_mkdir("p/q"); T_EQ_INT(fs_move("p", "p/q"), FS_EINTO_SELF); T_EQ_INT(fs_move("p", "p"), FS_EINTO_SELF);
+    /* review-2 Minor: FAT folds case, so "P/q" is inside "p" too (the host's own folders are case-sensitive, which is
+     * why this is the case to check here: it must be refused before the target is looked up) */
+    T_EQ_INT(fs_move("p", "P/q"), FS_EINTO_SELF); T_EQ_INT(fs_move("p", "P"), FS_EINTO_SELF);
 }
 static void test_case_only_rename(void) {
     fresh(); mkf("rose.jef", 1); T_EQ_INT(fs_rename("rose.jef", "Rose.jef"), FS_OK); T_CHECK(exists_exact("Rose.jef"));
