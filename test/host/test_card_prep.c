@@ -230,17 +230,23 @@ static void test_other_partition_needs_confirmation(void) {
         T_EQ_INT(m[446 + 16 + 4], 0);                  /* the new MBR has no entry 1 */
         rd_free(img);
     }
-    /* mounted, no files but folders: contents (the counts say how many); a folder the count could not read: unknown */
+    /* mounted. The count (refresh.c) does not count the stick's own folders (fs_layout_dirs: EMB, EMB/Embf), so a
+     * stick-made empty card reports 0 files, 0 folders and formats at erase=0; one extra folder, or a file inside
+     * EMB/Embf (files=1), is content. A folder the count could not read: unknown. */
     rd_img_t *img = stick_card(0, 256ull * MIB);
-    g_sd_ok = g_fs_ok = true; g_files = 0; g_dirs = 2;
+    g_sd_ok = g_fs_ok = true; g_files = 0; g_dirs = 1;
     pc_exists_t ex;
     card_now(img);
     T_EQ_INT(prepare(0, mib(img), false, &ex), PR_EXISTS);
-    T_EQ_INT(ex.files, 0); T_EQ_INT(ex.dirs, 2); T_EQ_INT(ex.flags, 0); T_EQ_INT(g_writes, 0);
+    T_EQ_INT(ex.files, 0); T_EQ_INT(ex.dirs, 1); T_EQ_INT(ex.flags, 0); T_EQ_INT(g_writes, 0);
+    g_files = 1; g_dirs = 0;
+    T_EQ_INT(prepare(0, mib(img), false, &ex), PR_EXISTS);
+    T_EQ_INT(ex.files, 1); T_EQ_INT(ex.dirs, 0); T_EQ_INT(g_writes, 0);
+    g_files = 0; g_dirs = 1;
     g_partial = true;
     T_EQ_INT(prepare(0, mib(img), false, &ex), PR_EXISTS);
     T_EQ_INT(ex.flags, PC_EXISTS_UNKNOWN);
-    g_partial = false; g_dirs = 0;                      /* a mounted card with nothing at all is prepared */
+    g_partial = false; g_dirs = 0;                      /* nothing but the stick's own empty folders: prepared */
     T_EQ_INT(prepare(0, mib(img), false, &ex), PR_OK);
     g_sd_ok = g_fs_ok = false;
     rd_free(img);

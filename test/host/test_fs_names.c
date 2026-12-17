@@ -16,4 +16,8 @@ static void test_old_setup_files_are_visible(void) {
     T_CHECK(!fs_hidden_name("silbap-setup-ko.txt"));
     T_CHECK(!fs_hidden_name("silbap-help.txt"));
 }
-int main(void) { T_RUN(test_hidden_name); T_RUN(test_old_setup_files_are_visible); T_DONE(); }
+static void test_layout_dirs(void) {
+    T_CHECK(fs_layout_dir("EMB")); T_CHECK(fs_layout_dir("EMB/Embf")); T_CHECK(fs_layout_dir("emb/EMBF"));
+    T_CHECK(!fs_layout_dir("EMB/Embf/x")); T_CHECK(!fs_layout_dir("Embf")); T_CHECK(!fs_layout_dir("EMB2")); T_CHECK(!fs_layout_dir(""));
+}
+int main(void) { T_RUN(test_layout_dirs); T_RUN(test_hidden_name); T_RUN(test_old_setup_files_are_visible); T_DONE(); }

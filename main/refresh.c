@@ -55,8 +55,8 @@ void refresh_prepare_sd(void) {
         closedir(d);
     }
     if (!visible) {   /* empty card: give the machine its usual folder */
-        (void)fs_mkdir_at_mount("EMB");          /* through the folder-growth guard, like every folder (review-4 M2) */
-        (void)fs_mkdir_at_mount("EMB/Embf");
+        for (int i = 0; i < FS_LAYOUT_DIRS_N; i++)   /* through the folder-growth guard, like every folder (review-4 M2) */
+            (void)fs_mkdir_at_mount(fs_layout_dirs[i]);
     }
 }
 
@@ -250,7 +250,7 @@ static void count_dir(size_t len0, count_t *c) {
         if (c->entries >= CNT_MAX_ENTRIES) { c->capped = true; s_cpath[len] = 0; continue; }
         c->entries++;
         if (isdir) {
-            c->dirs++;
+            if (!fs_layout_dir(s_cpath + strlen(SD_MOUNT) + 1)) c->dirs++;   /* the stick's own folders are not content */
             if (top + 1 < CNT_MAX_DEPTH) {
                 sdcard_lock();
                 DIR *sub = opendir(s_cpath);
