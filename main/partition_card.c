@@ -22,7 +22,7 @@ int card_volume_find(const uint8_t mbr[512], uint32_t card_sectors, card_vol_t *
     /* Entry 0 only, on purpose: it is the machine's 16 GiB volume. The archival partition is also
      * type 0x0C, so scanning past a damaged entry 0 could mount a 100+ GiB volume at /sd. */
     const uint8_t *e = mbr + MBR_PART_TABLE;
-    if (e[MBR_TYPE_OFF] != MBR_TYPE_FAT32) return 0;
+    if (e[MBR_TYPE_OFF] != MBR_TYPE_FAT32 && e[MBR_TYPE_OFF] != 0x0E) return 0;   /* FAT32 LBA, or FAT16 LBA (D3 old-machine profile) */
     uint32_t first = le32(e + MBR_LBA_OFF);
     uint32_t count = le32(e + MBR_COUNT_OFF);
     if (count == 0 || first < MBR_MIN_FIRST_LBA) return 0;

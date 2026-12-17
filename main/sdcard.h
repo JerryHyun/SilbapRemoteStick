@@ -8,6 +8,8 @@ esp_err_t sdcard_mount(void);   /* bus width and clock from Kconfig (4-bit, 20 M
                                  * max_files 8, via a diskio window offset by first_lba. Never formats: a card
                                  * without that layout is refused with an error and nothing is mounted. */
 void      sdcard_unmount(void);
+#include "sdmmc_cmd.h"
+esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx);   /* card prep: raw access, nothing mounted */
 /* Drops FatFs's cached FAT and directory sectors by detaching and mounting the same FATFS object again.
  * The machine writes the volume as raw sectors over USB MSC, behind FatFs's back, so without this the web's
  * listing is stale after the machine saves, and the machine's cached directory is stale after an upload.

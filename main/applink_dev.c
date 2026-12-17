@@ -5,6 +5,7 @@
 #include "esp_vfs_fat.h"
 #include "mbedtls/sha256.h"
 #include "ble_link.h"
+#include "card_prep.h"
 #include "refresh.h"
 #include "stick_id.h"
 
@@ -17,16 +18,11 @@ uint64_t applink_dev_free_bytes(void) {
     return fr;
 }
 
-uint8_t applink_dev_card_state(void) {
-    refresh_status_t st;
-    refresh_status(&st);
-    if (!st.sd_ok) return 0;
-    return st.fs_ok ? 1 : 7;
-}
+uint8_t applink_dev_card_state(void) { return card_prep_state(); }
 
 const char *applink_dev_version(void) { return esp_app_get_description()->version; }
 
-void __attribute__((weak)) applink_dev_services(pc_store_t *s) { (void)s; }
+void applink_dev_services(pc_store_t *s) { card_prep_services(s); }
 
 /* 6.1: SHA-256("silbap-stick-id" || base MAC). Derived on every boot, never stored. */
 void stick_id_get(char id[STICK_ID_LEN + 1], uint8_t *colour) {

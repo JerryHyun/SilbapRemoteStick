@@ -235,6 +235,38 @@ fail:
     return e;
 }
 
+/* Card preparation: unmounts, brings the card up with nothing mounted, runs fn under the SD lock, takes it down.
+ * The caller mounts again afterwards (sdcard_mount). */
+esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) {
+    ensure_mutex();
+    sdcard_lock();
+    sdcard_unmount();
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    #if CONFIG_SILBAP_SD_WIDTH_1
+    slot.width = 1;
+    #else
+    slot.width = 4;
+    #endif
+    slot.clk = BOARD_SD_CLK; slot.cmd = BOARD_SD_CMD;
+    slot.d0 = BOARD_SD_D0; slot.d1 = BOARD_SD_D1; slot.d2 = BOARD_SD_D2; slot.d3 = BOARD_SD_D3;
+    slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    sdmmc_card_t *card = calloc(1, sizeof *card);
+    esp_err_t e = card ? host.init() : ESP_ERR_NO_MEM;
+    bool host_up = e == ESP_OK;
+    if (e == ESP_OK) e = sdmmc_host_init_slot(host.slot, &slot);
+    if (e == ESP_OK) e = sdmmc_card_init(&host, card);
+    if (e == ESP_OK) e = fn(card, ctx);
+    if (host_up) {
+        if (host.flags & SDMMC_HOST_FLAG_DEINIT_ARG) host.deinit_p(host.slot);
+        else host.deinit();
+    }
+    free(card);
+    sdcard_unlock();
+    return e;
+}
+
 void sdcard_unmount(void) {
     ensure_mutex();
     sdcard_lock();
