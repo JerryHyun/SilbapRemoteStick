@@ -185,11 +185,21 @@ static proto_result_t svc_forget_all(void *c) {
 }
 static proto_result_t svc_app_key(void *c, void *peer, const uint8_t key[32]) {
     (void)c;
-    if (!peer) return PR_NOT_PAIRED;
+    uint8_t usb_addr[7];
+    bond_t ev; bool did = false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (!peer) {
+        /* USB setup channel (inside the window only, pc_handle): no BLE bond to attach the key to, so the key gets
+         * a bond entry of its own, address type 0xFF + 6 random bytes, platform "USB" (design 5.7). */
+        usb_addr[0] = 0xFF;
+        esp_fill_random(usb_addr + 1, 6);
+        bt_add(&s_bonds, usb_addr, "USB", &ev, &did);
+        peer = usb_addr;
+    }
     int i = bt_find(&s_bonds, peer);
     if (i >= 0) { memcpy(s_bonds.b[i].app_key, key, 32); s_bonds.b[i].has_key = true; bonds_save(); }
     xSemaphoreGive(s_mx);
+    if (did && ev.addr[0] != 0xFF) applink_dev_unpair(ev.addr);   /* the LRU bond that made room */
     return i >= 0 ? PR_OK : PR_NOT_PAIRED;
 }
 static uint8_t svc_bond_count(void *c) { (void)c; return (uint8_t)applink_bond_count(); }

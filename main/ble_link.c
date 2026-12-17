@@ -19,9 +19,10 @@ void ble_store_config_init(void);           /* NimBLE's NVS bond store (store/co
 static const char *TAG = "ble";
 
 /* protocol.md: service 6b5f0001-8a3c-4c1e-9d2b-5f7e3a1c0b00, characteristics ...0002 command (write),
- * ...0003 response (notify), ...0004 data (write without response). BLE_UUID128_INIT takes the bytes reversed. */
+ * ...0003 response (notify), ...0004 data (write without response), ...0005 pair (read, encrypted + authenticated).
+ * BLE_UUID128_INIT takes the bytes reversed. */
 #define UUID(n) BLE_UUID128_INIT(0x00, 0x0b, 0x1c, 0x3a, 0x7e, 0x5f, 0x2b, 0x9d, 0x1e, 0x4c, 0x3c, 0x8a, n, 0x00, 0x5f, 0x6b)
-static const ble_uuid128_t SVC = UUID(0x01), CMD = UUID(0x02), RESP = UUID(0x03), DATA = UUID(0x04);
+static const ble_uuid128_t SVC = UUID(0x01), CMD = UUID(0x02), RESP = UUID(0x03), DATA = UUID(0x04), PAIR = UUID(0x05);
 
 #define MAX_CONN 2
 #define MFG_ID   0xFFFF                      /* "no company": test/prototype id, see protocol.md */
@@ -66,6 +67,13 @@ static int send_frame(int link, const uint8_t *f, size_t n) {
 
 static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
     (void)attr;
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR && (uintptr_t)arg == 3) {
+        /* "pair": readable only on an encrypted, authenticated link. Reading it is how the app starts pairing on
+         * every platform (iOS has no pairing call: the Insufficient Authentication error makes it pair). */
+        char id[STICK_ID_LEN + 1];
+        stick_id_get(id, NULL);
+        return os_mbuf_append(ctxt->om, id, STICK_ID_LEN) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
+    }
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
     int k = slot(h);
     if (k < 0) return BLE_ATT_ERR_UNLIKELY;
@@ -98,6 +106,8 @@ static const struct ble_gatt_svc_def s_svcs[] = {
           { .uuid = &RESP.u, .access_cb = chr_access, .arg = (void *)0, .flags = BLE_GATT_CHR_F_NOTIFY,
             .val_handle = &s_resp_handle },
           { .uuid = &DATA.u, .access_cb = chr_access, .arg = (void *)2, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP },
+          { .uuid = &PAIR.u, .access_cb = chr_access, .arg = (void *)3,
+            .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_READ_AUTHEN },
           { 0 } } },
     { 0 },
 };
