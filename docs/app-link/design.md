@@ -747,44 +747,136 @@ tests.
     reordering behaviour of the actual cards (see 5.9 "What the cut model covers"); the Wi-Fi accept policy's 1 s
     grace with a real stranger on the LAN.
 
-### 12.1 Owner's hardware checklist (review 5)
+### 12.1 Owner's hardware checklist (review 5, rewritten in review 6)
 
 Only hardware can tell: how real cards tear (this decides how often the journal check refuses a genuine tear, 5.9);
-whether busy and CMD13 ordering hold; the device stack high-water; the MC100E with a hidden `.hooploop`, UNIT
+whether busy and CMD13 ordering hold; the device stack and heap headroom; the MC100E with a hidden `.hooploop`, UNIT
 ATTENTION and the VBUS gap; cheap cards that damage neighbouring sectors.
 
-The LCD has no words, so each step names a scene. "PC check" means a read-only check: Windows `chkdsk E:` without
-`/f` must end with "found no problems"; macOS `fsck_msdos -n /dev/diskNs1`; Linux `fsck.fat -n`. Steps marked (log)
-also need the serial log on the owner's laptop (115200, `idf.py monitor` or any terminal on the dev build's port).
+**What is on the table.** The stick (T-Dongle-S3, 16 MB flash); a USB cable or extender if the stick does not fit the
+PC port (not documented: ask); a PC with ESP-IDF v5.5.2 or `esptool.py` (the VM has no USB, so flashing is done on the
+PC; how to install it: not documented: ask); a microSD reader for the PC; the Janome MC100E; a phone to time things;
+cards: the fullest one you have, a new exFAT card (64 GB or more), an old FAT card of 2 GB or less holding designs, a
+Windows-formatted FAT32 card holding designs, and two other brands, one of them a cheap no-name card (which sizes the
+machine accepts beyond these: not documented: ask). Before step 1, write down the names and sizes of the designs on
+each card, and keep a copy of each design on the PC.
 
-1. **Boot on your fullest card.** LCD: logo, then the 4-character ID. Pass: the ID appears within 10 s (time it with
-   a phone). (log) Stack high-water lines are under 60 %, and there is no journal error.
-2. **Machine listing.** Plug into the MC100E. Pass: EMB/Embf and all designs are listed; there is no `.hooploop` and
-   no `~HL…` file.
-3. **20 sends** (10 over Wi-Fi, 10 over BLE: new, replace, the same name again). LCD: card + arrow + percent, then a
-   check. Pass: every design opens on the machine; a replaced design shows the new stitches; the same name gives the
-   numbered copy.
-4. **30 pulls mid-send** (pull while the percent bar shows, plug back). LCD: logo, then the ID; never card + '?'.
-   Pass: the machine lists the old or the new design, never neither, and no `~HL` file; a PC check every 10 pulls is
-   clean. (log) Count the "written home" lines and any "changed elsewhere" line (that line here would be a genuine
-   tear the check refused: report it).
-5. **Pull, then PC, then stick, 10 times.** Pull mid-send. On a PC, rename one design and save one new design into
-   the same folder. Put the card back in the stick, then back on the PC. Pass: both PC changes are there and the PC
-   check is clean. (Nobody can time a pull into the 2-3 % window that leaves a journal header, so judge this step by
-   the end state, not by a log line.)
-6. **Plug-in power cuts:** plug in and pull within about 1 s, 20 times, on an empty card and on a full one. Pass:
-   EMB/Embf exist on the empty card; the PC check is clean; all designs open.
-7. **Card preparation.**
-   - (a) A card with one design: the app says it holds files; the LCD never shows card + warning triangle.
+**What sends files.** Steps 3, 4, 5, 8, 9 and 10 need something that sends a design to the stick: the HoopLoop Stitch
+app (whether it already has the stick link: not documented in this repo: ask), or the repo's CLI,
+`tools/applink-cli/applink_cli.py`, over the USB cable. The CLI path needs the USB-setup build (below), the stick
+plugged into the PC (not the machine), and the setup window open (a stick with no bonds starts in it; otherwise hold the
+button for 2 s). Examples (the port name is the PC's: macOS `/dev/cu.usbmodemXXXX`, Linux `/dev/ttyACM0`):
+`python3 tools/applink-cli/applink_cli.py --serial PORT hello`,
+`... --serial PORT send ROSE.JEF --on-conflict replace`, `... --serial PORT check EMB/Embf/ROSE.JEF --size N`.
+The CLI has no card preparation, no Wi-Fi setup, no Bluetooth and no log: it covers only the cable path. Steps 7, 11
+and 12 therefore need the app; if the app cannot do them yet, leave them out.
+
+**Builds.** Default: `idf.py build` (steps 1 to 10 on the machine). USB setup (for the CLI): `idf.py -B build-usbsetup
+-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup" -D SDKCONFIG=build-usbsetup/sdkconfig build`
+(adds a serial port; not tried on the machine). Dev: the same with `sdkconfig.defaults.dev` and `build-dev` (a serial
+log port, step 11 only; it cannot carry the CLI). Do not put the USB-setup or dev build in the MC100E: a disk plus a
+serial port in one device has not been tried on it.
+
+**What is a pass and what is a failure.** The LCD has no words, so each step names a picture (section 9.3). A step
+fails when, afterwards, any of these is true: a design is missing or does not open (on the machine, or copied to the
+PC); a design has the wrong size or content (compare with your copy: same size, and the same `shasum -a 256` on macOS
+or Linux, `certutil -hashfile FILE SHA256` on Windows); the machine or the PC cannot read the card (it asks to format
+it, or shows no files). Do not rely on the boot log: the card is mounted before USB starts, so the boot-time lines are
+lost. Judge by the LCD, the LED, the machine and the PC. A pulled stick may leave lost clusters (chkdsk or fsck may print
+"lost clusters", "lost chains" or "lost allocation units"): that is not a failure. If chkdsk (Windows, without `/f`),
+`fsck_msdos -n /dev/diskNs1` (macOS) or `fsck.fat -n` (Linux) names a cross-linked file or a damaged folder, count it as
+wrong content and write the line down.
+
+**Checking a card on the PC** (used below): take the card out of the stick, put it in the PC's reader, open EMB/Embf,
+compare the list of names and sizes with yours, copy two designs to the PC and compare them with your copies; then put
+the card back in the stick. This is the only PC check required.
+
+#### First flash
+
+1. Build the default firmware (`idf.py build`, ESP-IDF v5.5.2; `partitions.csv`: one factory app at 0x20000, 16 MB flash).
+2. Copy `build/flash_args`, `build/bootloader/bootloader.bin`, `build/partition_table/partition-table.bin` and
+   `build/SilbapRemoteStick.bin` to the PC, keeping that folder layout. Take the card out of the stick (flashing does
+   not write to the card, see below; taking it out removes any doubt).
+3. Enter download mode: pull the stick, hold its button (the BOOT button, GPIO0, the only one), plug the stick into the
+   PC (which port: not documented, any PC port that fits), then let go. The LCD stays dark (`restart_gate.h`). Which
+   serial port the PC then shows: not documented: ask; leave `-p` out and esptool looks for it itself.
+4. From the folder of step 2: `esptool.py --chip esp32s3 write_flash @flash_args` (the file holds `--flash_mode dio
+   --flash_freq 80m --flash_size 16MB` and the three addresses 0x0, 0x8000, 0x20000). To start with empty settings run
+   `esptool.py --chip esp32s3 erase_flash` first: that wipes the bonds, the name, the rotation and the Wi-Fi settings,
+   not the stick ID (derived from the chip's MAC, 6.1).
+5. Pull the stick and plug it in again, without the button. Booted means: the LCD shows the logo with three dots (LED
+   yellow) for about 1 to 3 s, then the 4-character ID in one colour (LED green). If the LCD stays dark you are still in
+   download mode: pull the stick and plug it in without touching the button.
+6. Colours (9.4: the colour order was never checked on a panel): hold the button for about 1.5 s: a blue ring; hold it
+   for about 10 s (let go before 15 s: letting go cancels): a red ring. Pass: blue looks blue, red looks red, the ID is
+   readable. Fail: blue and red swapped, or a negative picture: stop and report.
+
+#### If a flash goes wrong
+
+Download mode is the chip's own ROM mode and is not ours (D7), so it does not depend on what is in flash: pull the
+stick, hold the button, plug it in, let go, and run step 4 again. A stick that shows nothing, restarts again and again
+or shows the red warning triangle with `01` is handled the same way (for `01` first try a plain unplug and replug, 7.1).
+The card is not touched by flashing: the image holds only the bootloader, the partition table and the app, written into
+the stick's own flash, and the card sits behind a separate bus.
+
+#### The steps
+
+Put a card in the stick before each step; use the default build unless a step says otherwise.
+
+1. **Boot on your fullest card.** Do: plug the stick into a USB power source and time it with a phone. Pass: the logo,
+   then the 4-character ID within 10 s. Fail: no ID after 10 s, the card with `?`, or the triangle with a number.
+2. **Machine listing.** Do: plug the stick into the MC100E and open its USB list. Pass: EMB/Embf and all designs are
+   listed; no `.hooploop` and no `~HL` file. Fail: a design missing, an extra `.hooploop` or `~HL` file, or the machine
+   cannot read the disk.
+3. **20 sends** (10 over Wi-Fi and 10 over BLE with the app, or 20 over the CLI cable path): new, replace, and the same
+   name again. Time one 300 KB send with a phone and write it down (no limit is documented). Pass: the LCD shows the
+   card with an arrow and a percent, then a check; every design opens on the machine; a replaced design shows the new
+   stitches; the same name gives the numbered copy. Fail: a cross in a ring, a design that does not open, or the wrong
+   stitches.
+4. **30 pulls mid-send.** Do: start a send; while the percent bar shows, pull the stick out of its USB port (not the
+   card); plug it back in; repeat. Every 10th time check the card on the PC. Pass: the LCD shows the logo, then the ID,
+   never the card with `?`; the machine lists the old or the new design, never neither, and no `~HL` file; the PC check
+   passes. Fail: a missing or damaged design, a `~HL` file, the card with `?`.
+5. **Pull, then PC, then stick, 10 times.** Do: pull the stick mid-send; take the card out; on the PC rename one design
+   and save one new design in the same folder; eject the card; put it back in the stick; plug the stick into the machine
+   or a power source; then take the card out again and check it on the PC. Pass: both PC changes are there and the PC
+   check passes. Fail: a PC change gone, a design missing or damaged, the card unreadable. (No one can time a pull into
+   the 2-3 % window that leaves a journal header, so judge by the end state.)
+6. **Plug-in power cuts.** Do: plug the stick in and pull it out of its USB port within about 1 s, 20 times, with an
+   empty card and with a full one. Pass: EMB/Embf exist on the empty card; the PC check passes; all designs open. Fail:
+   EMB/Embf missing, a design missing or damaged, the card unreadable.
+7. **Card preparation** (needs the app). Pass and fail are the same for each case: after a refusal the card is unchanged
+   on the PC; after a preparation the machine lists EMB/Embf.
+   - (a) A card with one design: the app says it holds files; the LCD never shows the card with the warning triangle.
    - (b) An old FAT card with designs (2 GB, or one formatted by a machine): refused the same way.
-   - (c) A new exFAT card: card + triangle + dots, then the ID; the machine lists EMB/Embf; the read test says "read".
-   - (d) Pull power during (c), then prepare again: it succeeds.
-8. **Card swap within 2 s with the stick powered**, once idle and once mid-send. LCD: card crossed out, then the ID;
-   mid-send, a cross in a ring. Pass: the second card's designs are untouched; both cards pass the PC check; the
-   interrupted design is absent or complete on the first card.
-9. **Full card:** send a design larger than the free space. LCD: cross in a ring; the app says there is no room.
-   Pass: nothing else changed; the PC check is clean.
-10. **Repeat step 4 with two other brands**, one of them a cheap no-name card (10 pulls each). Pass as in step 4.
+   - (c) A new exFAT card: the card with a triangle and moving dots, then the ID; the machine lists EMB/Embf; the read
+     test says "read".
+   - (d) Pull the stick out of its USB port during (c), then prepare again: it succeeds.
+   - (e) A new exFAT card that you formatted and opened on a Windows PC (it may now hold a hidden `System Volume
+     Information` folder and nothing else): prepared like (c). A card opened on a Mac (dot folders): not documented
+     whether it is prepared; write down what the app says.
+   - (f) A Windows-formatted FAT32 card with designs: refused.
+   Fail: a card with files is prepared (its designs are gone), or a card with nothing is refused.
+8. **Card swap within 2 s.** Do: with the stick powered, take out the card and put another one in within 2 s, once idle
+   and once mid-send. Pass: the LCD shows the card crossed out, then the ID (mid-send: a cross in a ring); the second
+   card's designs are untouched; both cards read on the PC; the interrupted design on the first card is absent or
+   complete. Fail: a design on the second card changed, a card unreadable, a half design.
+9. **Full card.** Do: send a design larger than the free space. Pass: a cross in a ring; the app says there is no room;
+   nothing else changed on the card. Fail: any design changed or the card unreadable.
+10. **Repeat step 4 with the two other card brands**, one of them a cheap no-name card (10 pulls each). Pass and fail as
+    in step 4.
+11. **Heap** (needs the app and the dev build). Do: flash the dev build; open a terminal program on its serial port, 115200,
+    one that reconnects when the port comes back (the port disappears whenever the stick's USB is cut; for example
+    `tio`; the repo names none); connect over BLE and over Wi-Fi and run a send; read the line `heap free N, lowest M`
+    (printed once a minute). Pass: M is above 20 KB (the review's proposed floor; not measured yet). Fail: below 20 KB:
+    report it (`MJ_CAP` 24 to 16 in `main/mjournal.h` frees 8 KiB). The stack lines on this build read `stack: <task> ...:
+    N B never used`: pass when TinyUSB and wifilink show 2458 B or more and applink 3277 B or more.
+12. **A stranger on Wi-Fi** (needs the app with Wi-Fi set up). Do: on a PC on the same network run `nc stick-ID.local 7301`
+    (ID in lower case, as in `tools/applink-cli/README.md`) and leave it open; then connect the app. Pass: the app
+    connects within 2 s. Fail: it takes longer or does not connect.
+
+If a step cannot be done because the app lacks the function, write "not done: app" and go on. A step that was not done
+is not a pass.
 
 ## 13. Review fixes (protocol version 2, 2026-12-17)
 
