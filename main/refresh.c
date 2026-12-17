@@ -23,6 +23,7 @@
 static const char *TAG = "refresh";
 /* +1 after every exclusive section and every card (re)insert (refresh_generation). */
 static volatile uint32_t s_generation;
+static uint32_t s_gen_seen_write;             /* refresh task only: host write stamp the generation last covered */
 
 /* The names the disk does not show as "content" (dot names, Windows/macOS clutter).
  * One rule for the web and the empty-card check; see fs_names.h. */
@@ -612,6 +613,10 @@ static void refresh_task(void *arg) {
                      * a long copy is counted once, when it ends, not every 5 s while it runs. */
                     uint32_t w = usb_msc_last_write_ms();
                     if (w && w != s_count_seen_write) s_count_due = true;
+                    /* The listing now reflects what the host wrote: a list cursor from before may skip or repeat
+                     * entries, so it becomes stale (design.md 7.1). Only after a host write, so an app paging
+                     * through a folder is not restarted by mere reads. */
+                    if (w != s_gen_seen_write) { s_gen_seen_write = w; s_generation++; }
                 } else {
                     ESP_LOGD(TAG, "re-mount deferred: %s (retrying next tick)", esp_err_to_name(e));
                     replug_due = false;          /* and with it the cycle: see above */
