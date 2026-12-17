@@ -41,6 +41,14 @@ RANGES = [
     (0x0041, 0x005A),
 ]
 
+# Glyphs replaced after loading, whatever the source font draws (owner, 2026-12-17: numerals show a plain 0 on the
+# LCD, no slash and no dot).  Unifont's U+0030 has a diagonal slash; this is its outline without the slash: the
+# same oval (rows 4..13 of the cell, 6 px wide) with an empty middle.  Each value is Unifont-style 8x16 hex, 16 rows
+# of 2 hex digits.  The stick ID alphabet has no 0 or O (stick_id.h), so the plain zero cannot be confused with an O.
+OVERRIDES = {
+    0x0030: "00000000" "18" "24" "42" "42" "42" "42" "42" "42" "24" "18" "0000",
+}
+
 FALLBACK_CP = 0x003F  # '?' - always present, the renderer's fallback
 
 
@@ -149,6 +157,10 @@ def emit(path, ranges, glyphs):
     lines.append(" * starts, so a lookup finds the run first (see font_range_t in lcd.h).")
     lines.append(" * %d glyphs, %d bytes." % (total, total * 32))
     lines.append(" *")
+    lines.append(" * Overridden after loading (OVERRIDES in tools/gen_font.py): %s."
+                 % ", ".join("U+%04X" % cp for cp in sorted(OVERRIDES)))
+    lines.append(" * U+0030 is a plain zero: Unifont's has a slash, the LCD shows none.")
+    lines.append(" *")
     lines.append(" * Unifont half-width (8x16) glyphs are left-aligned in the cell: the low byte")
     lines.append(" * of every row is zero and a caller that advances 8 px per glyph gets the")
     lines.append(" * native width. Full-width (16x16) glyphs use all 16 columns.")
@@ -223,6 +235,7 @@ def main(argv):
     ranges = merge(RANGES)
     wanted = [cp for first, last in ranges for cp in range(first, last + 1)]
     glyphs = load_from_c(src) if args.from_c else load_hex(src)
+    glyphs.update(OVERRIDES)          # after loading: the result is the same from the .hex and from an older .c
 
     missing = [cp for cp in wanted if cp not in glyphs]
     if FALLBACK_CP not in glyphs:

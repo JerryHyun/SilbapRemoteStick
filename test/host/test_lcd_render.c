@@ -3,6 +3,7 @@
 #include "t.h"
 #include "lcd_render.h"
 #include "lcd_scene.h"
+#include "font_lookup.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -193,6 +194,40 @@ static void test_code_lock_clear_of_digits(void) {
         }
 }
 
+/* ---- numerals: a plain 0 (no slash, no dot) so a code or a percent reads at a glance ---- */
+
+static void test_zero_is_plain(void) {
+    int x0, x1, y0, y1;
+    T_CHECK(font_has('0') && font_ink('0', &x0, &x1, &y0, &y1));
+    const uint16_t *r = font_rows('0');
+    /* centre region: every row between the first and last ink row except the outer one, every column strictly
+     * inside the left and right strokes (the stroke columns are x0 and x1, the rounded corners are not centre) */
+    int lit = 0;
+    for (int row = y0 + 2; row <= y1 - 2; row++)
+        for (int col = x0 + 1 + 1; col <= x1 - 1 - 1; col++)
+            lit += (r[row] >> (15 - col)) & 1;
+    T_EQ_INT(lit, 0);
+    T_CHECK((x1 - x0 + 1) >= 6 && (y1 - y0 + 1) == 10);   /* and it is still a full-size numeral */
+    /* the other digits keep their shapes: 8 has a waist, 6 and 9 have bowls, so they are not blank in the middle */
+    int mid8 = 0;
+    for (int col = 2; col <= 5; col++) mid8 += (font_rows('8')[y0 + 4] >> (15 - col)) & 1;
+    T_CHECK(mid8 > 0);
+    /* as drawn in the code scene: the first '0' of "000000" has an empty middle on the panel */
+    lcd_scene_t s = scene(SC_CODE, 0);
+    s.value = 0;
+    lcd_code_layout_t cl;
+    lcd_code_layout(&s, &cl);
+    uint16_t *px = render(&s);
+    int ink_mid = 0;
+    for (int row = y0 + 2; row <= y1 - 2; row++)
+        for (int col = x0 + 2; col <= x1 - 2; col++)
+            for (int dy = 0; dy < 4; dy++)
+                for (int dx = 0; dx < 3; dx++)
+                    ink_mid += px[(cl.grp[0].y + (row - 4) * 4 + dy) * LCD_PANEL_W + cl.grp[0].x + (col - x0) * 3 + dx] != 0;
+    T_EQ_INT(ink_mid, 0);
+    free(px);
+}
+
 int main(void) {
     T_RUN(test_every_scene_draws);
     T_RUN(test_scenes_differ_without_colour);
@@ -202,5 +237,6 @@ int main(void) {
     T_RUN(test_code_fits);
     T_RUN(test_differs);
     T_RUN(test_code_lock_clear_of_digits);
+    T_RUN(test_zero_is_plain);
     T_DONE();
 }
