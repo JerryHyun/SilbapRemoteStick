@@ -30,7 +30,8 @@ static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
     (void)ctx;
     uint8_t *s0 = heap_caps_malloc(1024, MALLOC_CAP_DMA);
     if (!s0) return ESP_ERR_NO_MEM;
-    uint64_t bytes = (uint64_t)card->csd.capacity * card->csd.sector_size;
+    /* csd.capacity is an int in IDF: read it as unsigned so cards over 1 TiB do not go negative (review M10) */
+    uint64_t bytes = (uint64_t)(uint32_t)card->csd.capacity * card->csd.sector_size;
     esp_err_t e = sdmmc_read_sectors(card, s0, 0, 1);
     uint32_t vlba;
     const uint8_t *vbr = NULL;
@@ -43,7 +44,7 @@ static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
 
 static esp_err_t prep_fn(sdmmc_card_t *card, void *ctx) {
     prep_t *p = ctx;
-    uint64_t sectors = (uint64_t)card->csd.capacity * (card->csd.sector_size / 512u);
+    uint64_t sectors = (uint64_t)(uint32_t)card->csd.capacity * (card->csd.sector_size / 512u);
     if ((uint32_t)(sectors * 512u >> 20) != p->confirm_mib) { p->why = ESP_ERR_INVALID_SIZE; return ESP_OK; }
     card_plan_t plan;
     card_write_t w[CARD_WRITES_MAX];
@@ -116,7 +117,7 @@ static proto_result_t info(void *ctx, uint64_t *card_bytes, uint64_t *exposed, u
     (void)ctx;
     sdmmc_card_t *c = sdcard_card();
     const card_vol_t *v = sdcard_volume();
-    *card_bytes = c ? (uint64_t)c->csd.capacity * c->csd.sector_size : 0;
+    *card_bytes = c ? (uint64_t)(uint32_t)c->csd.capacity * c->csd.sector_size : 0;
     *exposed = v ? (uint64_t)v->sectors * 512u : 0;
     *profile = s_class.profile >= 0 ? (uint8_t)s_class.profile : 0;
     return PR_OK;
