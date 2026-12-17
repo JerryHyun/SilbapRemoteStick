@@ -76,20 +76,33 @@ int card_vbr_lba(const uint8_t sector0[512], uint32_t *lba) {
     return 1;
 }
 
+/* The sectors a card is judged blank by: LBA 0 (MBR or boot sector), LBA 1 (a GPT header), LBA 2048 (where the stick's
+ * and most tools' first partition starts) and the last LBA (a GPT's backup header). Each must be all 0x00 or all 0xFF. */
+int card_blank(card_read_fn rd, void *ctx, uint32_t card_sectors, uint8_t b[512]) {
+    const uint32_t at[4] = { 0, 1, CARD_PART_LBA, card_sectors - 1 };
+    for (int k = 0; k < 4; k++) {
+        if (rd(ctx, at[k], b)) return 0;
+        int i = 1;
+        while (i < 512 && b[i] == b[0]) i++;
+        if (i < 512 || (b[0] != 0x00 && b[0] != 0xFF)) return 0;
+    }
+    return 1;
+}
+
 int card_root_has_files(card_read_fn rd, void *ctx, uint8_t b[512]) {
     uint32_t vbr = 0, first, sectors;
-    if (!has_sig(b)) return 0;
+    if (!has_sig(b)) return 2;
     if (!fat_bpb_type(b, NULL) && !is_exfat_or_ntfs(b)) {             /* an MBR: entry 0's boot sector */
-        if (!(vbr = le32(b + MBR_PART_TABLE + MBR_LBA_OFF))) return 0;
+        if (!(vbr = le32(b + MBR_PART_TABLE + MBR_LBA_OFF))) return 2;
         if (rd(ctx, vbr, b)) return 1;
-        if (!has_sig(b)) return 0;
+        if (!has_sig(b)) return 2;
     }
     int exfat = !memcmp(b + 3, "EXFAT   ", 8);
     if (exfat) {
         first = vbr + le32(b + 88) + ((le32(b + 96) - 2) << b[109]);
         sectors = 1u << b[109];
     } else {
-        if (!fat_bpb_type(b, NULL) || le16(b + 11) != 512) return 0;     /* NTFS, or no FAT here */
+        if (!fat_bpb_type(b, NULL) || le16(b + 11) != 512) return 2;     /* NTFS, or no FAT here */
         uint32_t spc = b[13], fsz = le16(b + 22) ? le16(b + 22) : le32(b + 36), nroot = le16(b + 17);
         uint32_t data = vbr + le16(b + 14) + b[16] * fsz;
         if (nroot) { first = data; sectors = (nroot * 32 + 511) / 512; }   /* FAT12/16: the fixed root */
@@ -194,6 +207,7 @@ int card_plan(int profile, uint64_t card_sectors, card_plan_t *out) {
     card_plan_t p;
     memset(&p, 0, sizeof p);
     p.profile = profile;
+    p.card_sectors = (uint32_t)card_sectors;
     p.part_lba = CARD_PART_LBA;
     p.fat_count = 2;
     uint64_t avail = (card_sectors - CARD_PART_LBA) / CARD_ALIGN_SECTORS * CARD_ALIGN_SECTORS;
@@ -330,6 +344,7 @@ int card_write_list(const card_plan_t *p, card_write_t *out, int max) {
     uint32_t root_len = p->fat_bits == 32 ? p->sec_per_clus : p->root_sectors;
     W(CARD_W_ZERO, 0, base);                                     /* MBR and the gap: old table gone first */
     W(CARD_W_ZERO, base, p->root_lba + root_len - base);         /* reserved area, both FATs, root */
+    W(CARD_W_ZERO, p->card_sectors - 1, 1);                      /* the last sector: a GPT's backup header */
     W(CARD_W_FAT_FIRST, p->fat_lba, 1);
     W(CARD_W_FAT_FIRST, p->fat_lba + p->fat_sectors, 1);
     W(CARD_W_ROOT_FIRST, p->root_lba, 1);

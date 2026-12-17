@@ -265,15 +265,41 @@ static void test_unmounted_cards(void) {
         T_EQ_INT(prepare(prof, mib(img), true, &ex), PR_OK);
         check_new(img, prof);
         T_CHECK(all_zero(img, 1));
+        T_CHECK(all_zero(img, rd_sectors(img) - 1));            /* and the backup header at the card end */
         rd_free(img);
     }
-    /* a blank card needs no confirmation */
-    rd_img_t *img = rd_new(256ull * MIB);
-    card_now(img);
-    pc_exists_t ex;
-    T_EQ_INT(prepare(0, mib(img), false, &ex), PR_OK);
-    check_new(img, 0);
-    rd_free(img);
+    /* a card that is not blank and has no FAT/exFAT volume we can read (NTFS, GPT with a data partition, random
+     * content) is EXISTS(unknown) without the erase confirmation and formatted with it */
+    for (int k = 0; k < 3; k++) {
+        rd_img_t *nb = rd_new(256ull * MIB);
+        static uint8_t s[512];
+        memset(s, 0, 512);
+        if (k == 0) { memcpy(s + 3, "NTFS    ", 8); s[11] = 0; s[12] = 2; s[510] = 0x55; s[511] = 0xAA; rd_write(nb, 0, s); }
+        else if (k == 1) {                                 /* GPT, the data partition holds a (here: unknown) file system */
+            s[446 + 4] = 0xEE; s[446 + 8] = 1; s[510] = 0x55; s[511] = 0xAA; rd_write(nb, 0, s);
+            memset(s, 0, 512); memcpy(s, "EFI PART", 8); rd_write(nb, 1, s); rd_write(nb, rd_sectors(nb) - 1, s);
+            memset(s, 0x5A, 512); rd_write(nb, 2048, s);
+        } else { for (int i = 0; i < 512; i++) s[i] = (uint8_t)(i * 7 + 3); rd_write(nb, 2048, s); rd_write(nb, 1, s); }
+        if (k == 2) { memset(s, 0, 512); s[5] = 1; rd_write(nb, 0, s); }       /* LBA 0 holds something */
+        expect_untouched_refusal(nb, PR_EXISTS, 0, mib(nb), false, PC_EXISTS_UNKNOWN);
+        card_now(nb);
+        pc_exists_t ex2;
+        T_EQ_INT(prepare(k & 1, mib(nb), true, &ex2), PR_OK);
+        check_new(nb, k & 1);
+        rd_free(nb);
+    }
+    /* a blank card (all 0x00, or all 0xFF) needs no confirmation; one with data only far from the sampled sectors
+     * and LBA 0 not blank is not blank */
+    for (int fill = 0; fill < 2; fill++) {
+        rd_img_t *bl = rd_new(256ull * MIB);
+        static uint8_t s[512];
+        if (fill) { memset(s, 0xFF, 512); const uint64_t at[4] = { 0, 1, 2048, rd_sectors(bl) - 1 }; for (int k = 0; k < 4; k++) rd_write(bl, at[k], s); }
+        card_now(bl);
+        pc_exists_t ex2;
+        T_EQ_INT(prepare(0, mib(bl), false, &ex2), PR_OK);
+        check_new(bl, 0);
+        rd_free(bl);
+    }
 }
 
 /* ---- through the protocol ---- */

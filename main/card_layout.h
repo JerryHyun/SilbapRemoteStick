@@ -64,9 +64,13 @@ int card_classify(const uint8_t sector0[512], const uint8_t *vbr, uint64_t card_
 /* Before preparing a card the stick could not mount (review-5 MUST-2): does the FAT or exFAT file system at LBA 0, or
  * at MBR entry 0 whatever its type, hold anything in its root folder but the volume label? buf holds sector 0 on
  * entry and is used for the reads. 1 = yes, or a read failed, or no end of the folder was seen (do not format);
- * 0 = empty, or no FAT/exFAT boot sector there (blank, NTFS, GPT). rd returns 0 when the read succeeded. */
+ * 0 = empty; 2 = no FAT/exFAT boot sector there (blank, NTFS, GPT, unknown). rd returns 0 when the read succeeded. */
 typedef int (*card_read_fn)(void *ctx, uint32_t lba, uint8_t out[512]);
 int card_root_has_files(card_read_fn rd, void *ctx, uint8_t buf[512]);
+/* The 0 above also meant "no FAT/exFAT volume here"; that is now 2 (blank, NTFS, GPT, anything unreadable to us):
+ * the caller then asks card_blank, and a card that is not blank may hold data it cannot see. */
+/* 1 when LBA 0, 1, 2048 and the last LBA are each all 0x00 or all 0xFF (and readable); buf is scratch. */
+int card_blank(card_read_fn rd, void *ctx, uint32_t card_sectors, uint8_t buf[512]);
 
 typedef struct {
     int profile;
@@ -84,6 +88,7 @@ typedef struct {
     uint32_t root_lba;        /* absolute: FAT16 root directory, FAT32 cluster 2 */
     uint32_t data_lba;        /* absolute LBA of cluster 2 */
     uint32_t clusters;        /* data clusters */
+    uint32_t card_sectors;    /* the whole card: its last sector is zeroed (a GPT backup header must not survive) */
 } card_plan_t;
 
 /* Plans a profile on a card of card_sectors 512-byte sectors. The partition is min(profile size,

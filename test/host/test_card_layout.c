@@ -187,7 +187,7 @@ static void test_image_round_trip(void) {
     for (int prof = 0; prof < 2; prof++) {
         memset(im.b, 0xA5, S_64MIB * 512);
         int n = prepare(&im, prof);
-        T_EQ_INT(n, prof ? 7 : 10);
+        T_EQ_INT(n, prof ? 8 : 11);
         card_plan_t p;
         card_plan(prof, S_64MIB, &p);
         uint32_t lba = 0;
@@ -215,6 +215,7 @@ static void test_image_round_trip(void) {
         }
         /* data area after the root is not the formatter's business: still garbage */
         T_EQ_INT(im.b[(uint64_t)(p.root_lba + root_len) * 512], 0xA5);
+        T_CHECK(all_zero(im.b + (S_64MIB - 1) * 512, 512));          /* the last sector: a GPT backup header is gone */
     }
     free(im.b);
 }
@@ -224,7 +225,7 @@ static void test_write_order(void) {
     card_write_t w[CARD_WRITES_MAX];
     T_EQ_INT(card_plan(0, S_8GB, &p), 0);
     int n = card_write_list(&p, w, CARD_WRITES_MAX);
-    T_EQ_INT(n, 10);
+    T_EQ_INT(n, 11);
     T_EQ_INT(w[0].kind, CARD_W_ZERO); T_EQ_INT(w[0].lba, 0); T_EQ_INT(w[0].count, 2048);
     T_EQ_INT(w[1].kind, CARD_W_ZERO); T_EQ_INT(w[1].lba, 2048);
     T_EQ_INT(w[1].count, p.data_lba + 8 - 2048);           /* reserved, FATs and the root cluster */

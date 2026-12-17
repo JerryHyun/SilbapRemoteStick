@@ -45,6 +45,13 @@ static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
     return ESP_OK;
 }
 
+/* A card the stick did not mount: files in a FAT/exFAT root, or anything that is not a blank card (NTFS, GPT with
+ * data, unknown content) counts as holding data the person has not agreed to lose. */
+static bool unmounted_holds_data(sdmmc_card_t *card, uint8_t *buf, uint32_t sectors) {
+    int r = card_root_has_files(read_sector, card, buf);
+    return r == 1 || (r == 2 && !card_blank(read_sector, card, sectors, buf));
+}
+
 static esp_err_t prep_fn(sdmmc_card_t *card, void *ctx) {
     prep_t *p = ctx;
     uint64_t sectors = (uint64_t)(uint32_t)card->csd.capacity * (card->csd.sector_size / 512u);
@@ -58,9 +65,9 @@ static esp_err_t prep_fn(sdmmc_card_t *card, void *ctx) {
     }
     uint8_t *buf = heap_caps_calloc(ZERO_CHUNK, 512, MALLOC_CAP_DMA);
     if (!buf) { p->why = ESP_ERR_NO_MEM; return ESP_OK; }
-    /* a card the stick did not mount was never counted: without the erase confirmation never format one whose root
-     * holds files (review-5 MUST-2) */
-    if (p->look && (sdmmc_read_sectors(card, buf, 0, 1) != ESP_OK || card_root_has_files(read_sector, card, buf))) {
+    /* a card the stick did not mount was never counted: without the erase confirmation never format one that holds
+     * files or is not blank (review-5 MUST-2) */
+    if (p->look && (sdmmc_read_sectors(card, buf, 0, 1) != ESP_OK || unmounted_holds_data(card, buf, (uint32_t)sectors))) {
         free(buf);
         p->why = ESP_ERR_INVALID_STATE;
         return ESP_OK;

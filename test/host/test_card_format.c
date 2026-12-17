@@ -88,7 +88,7 @@ static void test_profiles(void) {
  * looked at before it is formatted: any root entry but the label refuses the preparation; blank, label-only and
  * emptied cards, and the stick's own empty layout, are still prepared. */
 static int rdsec(void *ctx, uint32_t lba, uint8_t out[512]) { rd_read((const rd_img_t *)ctx, lba, out); return 0; }
-static int root_has_files(rd_img_t *img) { static uint8_t b[512]; rd_read(img, 0, b); return card_root_has_files(rdsec, img, b); }
+static int root_has_files(rd_img_t *img) { static uint8_t b[512]; rd_read(img, 0, b); return card_root_has_files(rdsec, img, b) == 1; }
 static void foreign(const char *what, BYTE fmt, uint64_t sectors, int files, int want) {
     rd_img_t *img = rd_new(sectors);
     rd_use(img); rd_revive();

@@ -100,6 +100,11 @@ static void test_join(void) {
     pf_join_feed(&j, b, nb, on_frame, NULL);                           /* ... then a fresh whole frame */
     T_EQ_INT(got_n, 1); T_EQ_INT(got_op[0], 0x11); T_EQ_INT(got_len[0], (int)nb);
     got_n = 0;
+    pf_join_feed(&j, a, 12, on_frame, NULL);                           /* a stale half, then a whole frame whose */
+    uint8_t fl[PF_HDR + 3]; memcpy(fl, b, nb); fl[5] = 0xF0;           /* flag bits are unknown: still a fresh frame */
+    pf_join_feed(&j, fl, nb, on_frame, NULL);
+    T_EQ_INT(got_n, 1); T_EQ_INT(got_op[0], 0x11); T_EQ_INT(got_len[0], (int)nb);
+    got_n = 0;
     uint8_t bad[PF_HDR]; pf_encode_hdr(bad, sizeof bad, 0x12, 1, 0, 0, 0); bad[6] = 0xFF; bad[7] = 0xFF;
     pf_join_feed(&j, bad, sizeof bad, on_frame, NULL);
     T_EQ_INT(got_n, 1); T_EQ_INT(got_len[0], PF_HDR);                 /* header only: the caller answers BAD_FRAME */

@@ -117,11 +117,11 @@ uint32_t pf_crc32(uint32_t crc, const void *data, size_t n) {
 
 void pf_join_init(pf_join_t *j) { j->have = 0; }
 
-/* A write that is exactly one well-formed request (version, status 0, known flags, len = the rest of the write): the
+/* A write that is exactly one well-formed request (version, status 0, any flags, len = the rest of the write): the
  * app starts every frame on a write boundary, so a continuation of a waiting frame looks like this only by accident
  * of six header bytes at once. */
 static bool whole_frame_at(const uint8_t *p, size_t n) {
-    if (n < PF_HDR || p[0] != PROTO_VERSION || p[4] != 0 || (p[5] & ~PF_FLAG_MORE)) return false;
+    if (n < PF_HDR || p[0] != PROTO_VERSION || p[4] != 0) return false;
     size_t len = (size_t)(p[6] | p[7] << 8);
     return len <= PF_MAX_BODY && PF_HDR + len == n;
 }

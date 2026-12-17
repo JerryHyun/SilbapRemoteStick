@@ -366,7 +366,7 @@ up here.
 - Without `erase = 1` refused with `EXISTS`, nothing written, when the card holds files: counted on a card the stick
   mounts (the body gives files and folders, capped at 5000 entries: flags bit0 "or more"); on a FAT or exFAT card it
   cannot mount (another partition layout, a superfloppy) any entry in the root folder but the label counts (body
-  counts 0, flags bit1 "unknown contents"). A blank card is prepared. With `erase = 1` and the size confirmed the
+  counts 0, flags bit1 "unknown contents"); so does any card with no FAT/exFAT volume the stick can read (NTFS, GPT, unknown content) that is not blank. Blank means LBA 0, LBA 1, LBA 2048 and the last LBA are each all 0x00 or all 0xFF; only a blank card is prepared without `erase = 1`. The format also zeroes the card's last sector (a GPT backup header). With `erase = 1` and the size confirmed the
   card is formatted whatever it held. The app asks the person twice before it sends `erase = 1` (design.md 8.1).
 - Refused with `BUSY_STICK` while this link has a send open (end it with SEND_ABORT or the commit first), and with
   `BUSY_OTHER_DEVICE` while another device sends.
