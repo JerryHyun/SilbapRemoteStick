@@ -761,6 +761,10 @@ As in the earlier design note (FAT16 on a wear-levelled partition, prepared card
     (`ble_link.c` `store_status`), security re-established by the stick on reconnect, the Wi-Fi 2 s send timeout,
     card preparation detaching a broken volume, READ_TEST's LBA rule on the MC100E (does opening its USB list read
     past the root's first cluster?), the heap watermark with BLE and Wi-Fi up.
+15. Review 2 additions: the file commit's power-cut safety rests on the card writing whole 512-byte sectors in order
+    (a card whose controller tears or reorders writes on power loss is outside what the host sweep can show); the
+    write probe's verdict on a locked microSD adapter (there is no write-protect pin on this board); the BLE slot
+    rules with a real stranger and iOS's reconnect timing; the 12 s wait of a restart behind a slow card operation.
 
 ## 13. Review fixes (protocol version 2, 2026-12-17)
 
@@ -779,3 +783,18 @@ report; the wire changes are in `protocol.md` section 9.
 | Settings | The old web build's NVS keys (a plain-text Wi-Fi password among them) are erased at boot |
 | Names | BLE name `HoopLoop Stick XXXX`; stick folder `.hooploop` |
 | Tests | 25 host tests in ctest (one skipped without dosfstools/mtools): an end-to-end harness over the OS-free core (`test_applink`), a stdin/stdout host binary (`applink_host`) and the Python CLI's loopback tests (`tools/applink-cli`) |
+
+## 14. Review 2 fixes (2026-12-17, same protocol version)
+
+| Area | Change |
+|---|---|
+| File commit | Temp in the target folder, same-folder renames, the old file parked and deleted last, records and a mount-time recovery; the folder is grown before a send, never during one (5.9). Swept on ESP-IDF's FatFs at every sector write (`test_fcommit`) |
+| Conflicts | "Do not replace" is checked after the detach and again at the commit |
+| Disk | A failed re-mount presents no medium; the read gate counts the machine's reads; the raw card is classified on the refresh task; a write probe at mount answers `READ_ONLY` |
+| Paths | The stick's folder is refused by its 8.3 alias; `~HL` names are refused and never listed |
+| BLE | Unauthenticated links close after 60 s, authenticated idle ones after 60 s; one unauthenticated link at a time; frames joined with resync; answers never cross to a later connection on the same slot |
+| Links | Restarts end every link first; control events never block a transport task; FORGET_ALL de-authenticates live links; a card error on the data channel is reported by SEND_STATUS/COMMIT |
+| Bonds | The USB bond is replaced in place and never evicted |
+| Wi-Fi | The stack starts only when Wi-Fi is first switched on; no DHCP address in 30 s reconnects; the handshake and tags are a pure module (`wifi_session.c`, `test_wifi_session`) |
+| LCD | The scene model from the LCD branch; done / failed / connected / wrong code / Wi-Fi failed / read-only come from real outcomes |
+| Card format | Checked in-repo by `test_card_format` (fatcheck + FatFs), dosfstools no longer needed |

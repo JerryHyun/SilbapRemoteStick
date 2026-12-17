@@ -220,6 +220,23 @@ static void j_send(void) {
     T_EQ_STR(stored, "EMB/Embf/ROSE (2).JEF"); T_EQ_INT(last_reason, PC_NAME_CONFLICT); T_EQ_STR(last_orig, "ROSE.JEF");
 }
 
+/* review-2 M3 (test 2): "do not replace" (on-conflict 0) while the machine saves a file of the same name after
+ * SEND_BEGIN: the commit answers EXISTS, the machine's file is untouched, the temp is gone, the disk is back. */
+static void j_exists_at_commit(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    for (size_t i = 0; i < 900; i++) design[i] = (uint8_t)(i * 5);
+    uint8_t id;
+    T_EQ_INT(begin(&d, "EMB/Embf/A.PES", 900, pf_crc32(0, design, 900), 0, &id), PR_OK);
+    T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
+    char p[600]; snprintf(p, sizeof p, "%s/EMB/Embf/A.PES", root);
+    FILE *f = fopen(p, "w"); fputs("the machine's design", f); fclose(f);   /* (the fake detach does not stop it) */
+    T_EQ_INT(commit(&d, id, NULL), PR_EXISTS);
+    char got[40] = ""; f = fopen(p, "r"); if (f) { if (!fgets(got, sizeof got, f)) got[0] = 0; fclose(f); }
+    T_EQ_STR(got, "the machine's design");
+    T_EQ_INT(count_tmp(), 0); T_CHECK(attached); T_EQ_INT(detaches, attaches);
+}
+
 /* Review I8: a name FAT cannot hold is mapped before the EXISTS check, and the receipt names the file on the card
  * (STAT finds it), with the not-representable reason. On-conflict 0 sees a mapped name that exists. */
 static void j_receipt_names(void) {
@@ -464,7 +481,7 @@ int main(void) {
     T_RUN(j_first_pairing); T_RUN(j_send); T_RUN(j_host_busy); T_RUN(j_link_loss); T_RUN(j_power_cut);
     T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_no_lockout);
     T_RUN(j_forget_and_reset); T_RUN(j_identity);
-    T_RUN(j_receipt_names); T_RUN(j_crc_readback); T_RUN(j_embf_on_demand); T_RUN(j_batch_reasons);
+    T_RUN(j_receipt_names); T_RUN(j_crc_readback); T_RUN(j_embf_on_demand); T_RUN(j_batch_reasons); T_RUN(j_exists_at_commit);
     rm_rf(root);
     T_DONE();
 }

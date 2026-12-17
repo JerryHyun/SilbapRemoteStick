@@ -84,6 +84,9 @@ target_link_libraries(applink_host webcore)
 # The formatter against dosfstools and mtools (skipped, not passed, when they are missing).
 add_test(NAME card_layout_fsck COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/test_card_layout_fsck.py $<TARGET_FILE:test_card_layout>)
 set_tests_properties(card_layout_fsck PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(test_wifi_session test_wifi_session.c ../../main/wifi_session.c)
+target_include_directories(test_wifi_session PRIVATE ../../main)
+add_test(NAME test_wifi_session COMMAND test_wifi_session)
 # The Python CLI (tools/applink-cli) against the host-built applink core, end to end over stdin/stdout.
 add_test(NAME applink_cli COMMAND python3 -I -B ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/applink-cli/test_applink_cli.py)
 set_tests_properties(applink_cli PROPERTIES ENVIRONMENT "APPLINK_HOST=$<TARGET_FILE:applink_host>")
