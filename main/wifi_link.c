@@ -148,8 +148,7 @@ static void serve(int s, const uint8_t peer[7]) {
     struct timeval tv = { .tv_sec = IDLE_S }, stv = { .tv_sec = SEND_TIMEOUT_S };
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
-    int off = 0;
-    ioctlsocket(s, FIONBIO, &off);               /* blocking again for the session's reads */
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) & ~O_NONBLOCK);   /* blocking again for the session's reads */
     xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     s_sock = s;
     s_gen = applink_up(AL_LINK_WIFI, send_frame, 0, true, peer);
@@ -198,8 +197,7 @@ static void task(void *arg) {
         int s = wa_current(&s_wa);
         struct timeval stv = { .tv_sec = 1 };
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
-        int on = 1;
-        ioctlsocket(s, FIONBIO, &on);
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
         uint8_t peer[7];
         bool ok = handshake(ls, s, peer);
         if (wa_current(&s_wa) != s) {            /* the same peer reconnected: its old fd is closed, go again */
