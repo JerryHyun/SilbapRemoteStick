@@ -224,7 +224,7 @@ while its window is open (USB).
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | state (u8) |
 | 0x32 | APP_KEY_SET | bonded | key (32 bytes, app random) | – (stored with this bond; used by the Wi-Fi transport, 5.7) |
 | 0x40 | CARD_STATE | bonded | – | state (u8, 5.6), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state |
+| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state; `EXISTS` when the card holds any file (counted with the host away; review-4 S5): the stick never formats a card with designs on it, the person empties it on a PC first |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 result) | result (u8: 0 running, 1 read the list, 2 not read in 60 s) |
 
 Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, contiguous bytes}`,
@@ -336,223 +336,67 @@ Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web uplo
    are inside one exclusive section (claims nest per task; WebDAV MOVE/COPY already does this in stage 2). The app
    opens a batch with the first SEND_BEGIN and ends it with the last commit; 10 s without a command also ends it.
 
-### 5.9 File commit and directory changes (review-2 M1-M3, review-3 M2, M3, I1, I4-I6; `main/fcommit.c`, `main/fsio_ff.c`)
+### 5.9 Storage: file commit, directory changes, power cuts (review-4; `main/fcommit.c`, `main/mjournal.c`)
 
-The rule: after a power cut at any sector write, the next mount leaves every design intact under exactly one name
-(for a replace: the old one or the new one, never neither, never a torn one), no two directory entries share a
-cluster chain, no folder holds garbage entries, and nothing the stick made stays visible. Checked on the real FatFs
-(ESP-IDF's `ff.c`, this project's `ffconf`) on a RAM disk that cuts the power after the n-th sector write, for every
-n, then mounts, runs the recovery, checks with an independent FAT checker (`fatcheck.c`: chains, cross-links, sizes
-against chains, both FAT copies, no garbage entries), and then cuts the recovery itself at each of its writes and
-checks again (a second cut inside recovery: it must be idempotent):
+**The rule.** After a power cut at any sector write, and after a torn sector (half written, all 0xFF, all 0x00), the
+next mount leaves every design intact under exactly one name (a replace: the old design or the new one, never
+neither, never a mixture), no two directory entries on one cluster chain, no folder with garbage entries, and none of
+the stick's work files. Proved on ESP-IDF's own `ff.c` with this project's options over a RAM disk that cuts or tears
+the n-th sector write, for every n, then a second cut inside the recovery (`test_fcommit`, `test_dirops`,
+`test_review3`, `test_review4`; the torn sweeps are `ctest -L long`), checked by an independent FAT checker.
 
-| Test | Operations swept at every sector write (FAT16 2 KiB clusters, FAT32 512 B clusters) |
-|---|---|
-| `test_fcommit` | send, replace with larger / smaller / 0-byte, 0-byte over 0-byte, abort; folders with free slots and folders whose last cluster is full; long and 8.3 names; data area pre-filled with old directory entries (~8.6k cut runs) |
-| `test_dirops` | rename in a folder, case-only rename, move to another folder, move into a folder whose last cluster is full (long and 8.3 names), folder move (its ".." rewritten), folder move to the root, mkdir, mkdir into a full folder, delete file, delete empty folder (499 cut runs + every recovery write cut again); a single failed write at every position of a replace and a move (transient error, not a cut), with the host given the card back before and after `fc_settle`; a card changed in a PC between a cut and the next mount (the received temp survives); a send's folder named by its 8.3 alias is in use; a folder moved into itself or below itself, also by an alias, is refused (`FS_EINTO_SELF`, nothing written); `.hooploop` hidden after every recovery |
-| `test_review3` | the reviewer's five proofs P1-P5 (stale records, cross-folder move, full destination, reserved-name aliases, stack) |
-| `test_mjournal` | the metadata journal alone: a group cut and torn (half, 0xFF, 0x00) at every write and its replay cut again; order against data writes; a failed replay finished before a host write |
+**Three mechanisms, nothing else.**
+1. *The host is detached for every stick write* (7.1): one writer at a time on the FAT, the volume re-mounted after.
+2. *A metadata redo journal* under FatFs (`mjournal.h`): every single-sector write (FAT, directory, FSINFO) of one
+   FatFs call is held in RAM and committed as a group: images and a header with their CRC go to a 26-sector area in
+   the gap before the partition, then the homes, then the header is cleared, each step synced. Each FatFs call is
+   therefore all-or-nothing, in order, and a torn metadata sector is never seen. Before replaying, the mount checks
+   that the homes look like a cut of that group (a prefix of new images, at most one torn sector, the rest equal to
+   the pre-images recorded in the header); a card changed elsewhere since the cut keeps its changes and the journal
+   is discarded (logged: check the card on a PC). Cost: about 6 % more sector writes per send, 12.5 KiB RAM.
+3. *No folder grows inside a FatFs call* (`make_room`): FatFs links a new folder cluster before zeroing it, so before
+   any entry is added the folder is given room for every entry the step and its recovery may add, by
+   `fsio_dir_extend`, which zeroes a free cluster before linking it. The mount's own folders go through it too.
 
-**Names the stick creates.** All are 8.3 names without a long-name entry, starting with `~HL`. They are refused as
-app paths in any case and with trailing dots or spaces (`~hl0001a.new. ` is the same entry to FAT; review-3 I6),
-never listed, and never removed or moved by a delete or move of their folder's contents:
+**A send.** `SEND_BEGIN`: room in the folder, then the hidden temp `~HL<id>.NEW` in the target folder. Chunks are
+written to it; `f_close` (= `f_sync`) puts data, FAT and entry on the card; the temp is read back and its CRC checked.
+`SEND_COMMIT`, in one lock hold, the name checked on the volume as it is now: new name: `f_rename(temp, NAME)`.
+Replace: `f_rename(NAME, ~HL<id>~NAME)` (the old design parked under a name that says where it goes back),
+`f_rename(temp, NAME)`, `f_unlink(parked)`. Each `f_rename` is one journal group, so it lands whole. MOVE, rename
+(also a case-only one), mkdir and delete are one FatFs call each after `make_room`.
 
-| Name | Where | What | Attributes |
+**Recovery, by name only** (every mount before the host sees the disk, and before the host gets the card back when a
+step failed). In every folder down to 8 levels (sends deeper are refused): a parked `~HL<id>~NAME` goes back to NAME
+if NAME is free, else it is unlinked; every `~HL<id>.NEW` is unlinked. That is the whole table:
+
+| Cut after | On the card | Recovery | Result |
 |---|---|---|---|
-| `~HLxxxxx.NEW` | target folder | the file being received (x = hex id) | hidden until the commit |
-| `~HLxxxxx.OLD` | target folder | the old file during a replace, for a few sector writes | as the old file |
-| `~HLxxxxx.MOV` | source folder | a case-only rename's intermediate name | as the object |
-| `~HLGxxxx.TMP` | | the earlier design's grow placeholders: nothing makes them now; still reserved | |
-| `RECV.JNL`, `COMMIT.JNL`, `MOVE.JNL` | `.hooploop` | the records R, C, M | |
-| `GROW.JNL` | `.hooploop` | the earlier design's record G: dropped unread by the recovery | |
-| `WPROBE.JNL` | `.hooploop` | the mount's write probe (I9), removed at once | hidden |
-| `.hooploop` | root | the stick's folder | hidden: set when the stick makes it, and again by every recovery (a machine may clear it) |
+| begin, chunks, close | temp | unlink temp | old design (or nothing) |
+| NAME -> parked | parked, temp | parked -> NAME, unlink temp | old design |
+| temp -> NAME | parked, NAME (new) | unlink parked | new design |
+| unlink parked | NAME (new) | nothing | new design |
 
-Where work files live (review-3 I1): always in the folder they are about, as `~HL` 8.3 names, and they are always
-gone before the host gets the card: at the end of the operation, or by the recovery that runs at mount (before USB
-is started) and in `fc_settle()`, which every exclusive section runs before it gives the card back (review-3 I4). A
-`~HL…OLD` cannot be left visible by a cut: the sweeps assert that no `~HL` entry exists after recovery, also for a
-0-byte replace (which the earlier design could not tell apart, because empty files share cluster 0). The one way
-one stays is a card that refuses the recovery's writes; then the record stays too, and every later mount and every
-operation tries again first.
+A failed step is never taken at its word (FatFs may still write its window): the folder is cleaned by name and the
+outcome read from the card (the new file under the name is a saved design, review-4 S2). Work names are reserved: never listed, addressed, moved or deleted by the app.
 
-**Records (format HLJ2).** One small file per kind, written once as a new file and closed (FatFs `f_close` =
-`f_sync`: data, FAT, entry) before the step it guards, never rewritten in place:
+**Not protected.**
+- *A cut during a commit, then the card put in a PC before the stick.* The PC sees the leftover work file (a hidden
+  temp or `~HL<id>~NAME`) and, if the cut fell inside a journal group, the stick's last FAT/directory change not yet
+  applied. If the PC changes the card, the journal check discards the stale group, and a whole-sector cut of one
+  rename may be left as it was (a name on freed clusters or two names on one chain); a PC change confined to the one
+  sector the cut was writing is not detected. User guidance: **after the stick lost power during a send, plug the
+  card back into the stick (and let it start) before putting it into a computer.**
+- Multi-sector writes torn (file data, a new folder's zeroing): written before anything points at them.
+- Cards that reorder writes across a completed busy wait, or damage neighbouring sectors of the erase block on power
+  loss: no FAT-level design can defend against that.
+- The internal-flash variant has no journal: its renames are not atomic across a cut (do not ship it as is).
 
-| Bytes | Field |
-|---|---|
-| 4 | `"HLJ2"` |
-| 1 | kind: `R`, `C` or `M` |
-| 4 | id (the `xxxxx` of the work names) |
-| 2 + n, four times | dir, name, dir2, name2 (u16 length, bytes; unused fields empty) |
-| 13 | identity a: first cluster u32, size u32, stamp u32 (FAT date << 16 \| time), flags u8 (folder, case-only) |
-| 13 | identity b, same layout |
-| 4 | CRC-32 of everything before it |
+**Card faults and swaps.** The write probe at mount answers READ_ONLY for a card that refuses writes; a card pulled
+during a send aborts it and the drive shows "no medium"; a card swapped while powered is found by the 2 s poll, the
+host gets UNIT ATTENTION, the old card's upload is forgotten (7.1, review-3 I2).
 
-Identities (review-3 M3): C carries a = the received file as it will be under the name and b = the old file under
-the name (empty when none); M carries a = the object being moved. The recovery acts on an entry only when its first
-cluster, size and stamp match the record. A record that does not match the card (a record that outlived its
-operation, or a file the machine saved later under that name) never touches a user file: the record is removed and,
-at most, the stick's own `~HL` temp of that id goes. A torn or short record fails its CRC and counts as absent,
-which is right because the step it guards had not started. A failed record removal is never ignored: it is
-remembered (`s_left`) and recovery runs again before the next operation and before the host gets the card.
-
-**Errors after a record exists.** A FatFs call that returns an error may still have changed its sector window, and
-the next FatFs call writes that window out (found by `test_dirops`' single-write failures: a "failed" rename landed
-after the commit had removed its record, and the old design was left as `~HL…OLD` with the name empty). So once a
-record is written, no error is taken at its word: the record stays and the recovery decides from the card.
-
-**Room: no folder grows while an entry is added.** FatFs grows a folder by linking a new cluster into the chain and
-only then zeroing it (`ff.c` `dir_next` -> `create_chain` -> `dir_clear`). A cut between the two leaves a folder
-cluster of old bytes, which every FAT driver reads as entries pointing into other files (review-3 P3). So before ANY
-operation adds an entry to a folder (a send's temp and final name, a move's destination, a new folder's parent, a
-record in `.hooploop`), the folder must already hold, first-fit as FatFs allocates, every entry the operation and
-its recovery may add. When it does not, `fsio_dir_extend` grows it the other way round: it zeroes a free cluster,
-marks it end-of-chain in every FAT copy (first copy first), and only then links it to the folder's last cluster.
-A cut at any of those writes leaves the old folder plus at most one lost cluster, or a longer folder whose new
-cluster reads as free slots. No record is needed for that. A fixed FAT16 root never grows (answers "full").
-
-**Send (SEND_BEGIN .. SEND_COMMIT).**
-
-| # | Step | A cut after this step leaves | Recovery |
-|---|---|---|---|
-| 0 | Room in the folder for T, O, the name and the name back (grow pre-zeroed if needed) | maybe a longer folder | nothing to do |
-| 1 | Write R (dir, id) | R | R without C: unlink T if present, drop R |
-| 2 | Create T `~HLxxxxx.NEW` hidden | R, empty T | same |
-| 3 | Write chunks, close T, read back, CRC | R, partial or complete T | same (the app got no receipt) |
-| 4 | Stat the name N on the volume now (after detach + fresh mount); EXISTS for "do not replace" | | |
-| 5 | Room again; T: date, clear hidden; stat T | R, T | same |
-| 6 | Write C (dir, id, name, a = T, b = old N) | R, C, T, (old N) | back: old N kept, T unlinked |
-| 7 | Replace only: rename N -> O `~HLxxxxx.OLD` | R, C, T, O, maybe a torn N entry on O's chain | torn entry forgotten (not unlinked); O renamed back to N; T unlinked |
-| 8 | Rename T -> N | R, C, N on T's chain, maybe T still on the same chain, O | T forgotten (not unlinked); O unlinked |
-| 9 | Replace only: unlink O | R, C, N, maybe lost clusters of O | nothing but C, R |
-| 10 | Drop C, then R | nothing | |
-
-**Recovery of C (`recover_commit`), by what is on the card** (T = `~HL<id>.NEW`, O = `~HL<id>.OLD`, N = the name;
-"= a" means the entry matches identity a):
-
-| T | O | N | Decision |
-|---|---|---|---|
-| exists, != a | any | any | stale record: nothing touched |
-| any | exists, != b | any | stale record: nothing touched |
-| = a | none or = b | none | back: O renamed to N if present, T unlinked |
-| = a | none or = b | = b (O and N one file) | back: O entry forgotten, T unlinked |
-| = a | any | = a (T and N one file) | forward: T entry forgotten, O unlinked (or forgotten if it is N) |
-| = a | any | someone else's | T unlinked, O left where it is (a design) |
-| none | = b | = a | forward: O unlinked |
-| none | = b | none | not a cut state (N removed after the commit): O left alone, logged |
-| none | none | any | done: records dropped |
-
-Before deciding, any other entry of the folder that is the same object as T or O (a long-named entry torn by a cut
-inside a rename: the 8.3 part survives on the same chain) is forgotten. "Forgotten" (`fsio_forget`) clears an entry
-and its long-name parts and leaves the chain to the entry that stays; "unlinked" frees the chain and is only used on
-an entry no other entry shares a chain with.
-
-**Directory changes (MOVE, rename, mkdir, delete; review-3 M2).** Every change of an entry's name or folder goes
-through one primitive, `fc_relink`, used by the app protocol and the web alike:
-
-| # | Step | A cut after this step leaves | Recovery of M (`recover_move`) |
-|---|---|---|---|
-| 0 | Room in the destination folder for the new name (and V for a case-only change) | maybe a longer folder | |
-| 1 | Write M (S = dir/name, D = dir2/name2, a = S's identity) | M, S | S only: nothing happened, M dropped |
-| 2 | `f_rename` S -> D: D's entries written | M, S and D on one chain | S forgotten (never unlinked): the chain stays with D |
-| 3 | (a folder moved to another parent) its ".." rewritten | M, D, S | S forgotten; ".." set to D's parent |
-| 4 | S's entries removed | M, D | ".." checked again for a folder; M dropped |
-| 5 | Drop M | nothing | |
-
-A case-only rename (`a.txt` -> `A.txt`) cannot be told apart by name after a cut (FAT finds both spellings as one
-entry), so it goes S -> V (`~HLxxxxx.MOV`) -> D, and recovery finishes it forward once V exists, telling the
-spellings apart with `fsio_real_name`. Entries that do not match a are never touched. `fc_mkdir` gives the parent
-room first; FatFs zeroes the new folder's cluster before its entry is written, so a cut leaves a lost cluster at
-most. `fc_remove`: `f_unlink` removes the entry first and frees the chain second, so a cut leaves lost clusters at
-most, never an entry on freed clusters. The folder a send is writing into, and every folder above it, cannot be
-moved or deleted while the send is open: the protocol answers IN_USE (35; review-3 I5).
-
-**Where `f_sync` happens.** On every `f_close` (records, T) and inside every `f_rename`/`f_unlink`/`f_mkdir`/
-`f_chmod`/`f_utime` (`sync_fs`, then `disk_ioctl(CTRL_SYNC)`). `fsio_forget`, `fsio_set_dotdot` and
-`fsio_dir_extend` write through FatFs's window (or around it, invalidating it) and sync the same way.
-
-**Torn sectors: the metadata journal (`main/mjournal.c`).** The file-level design above is proved against a cut
-between whole sector writes. A card that loses power inside a sector write can leave that sector half old and half
-new, or all 0xFF or 0x00; a torn FAT or directory sector destroys entries no file-level recovery can bring back, and
-a sector holds the entries and FAT links of other files too. Measured without the journal (`RD_NOJOURNAL=1
-DIROPS_TORN=1 test_dirops`): of the 499 cut points of the operations, a half-torn sector broke the invariant at 1 (a
-rename inside one folder: FatFs writes the new entry and the removal of the old one in the same sector, and the tear
-kept neither), an all-0xFF sector at 55 and an all-0x00 sector at 55; counting the recovery's own writes torn as well,
-5, 121 and 121 runs went bad.
-
-So every single-sector write of FatFs (FAT, directory, FSINFO, boot sector: FatFs writes metadata only through its
-one-sector window) goes through a redo journal between FatFs and the card. The writes of one FatFs operation are held
-in RAM (a group of at most 24 sectors, served to reads from there) and committed at its CTRL_SYNC, when the group is
-full, and before any multi-sector write (file data must not overtake the metadata issued before it):
-
-| # | Commit step | A cut or tear here leaves | Next mount |
-|---|---|---|---|
-| 1 | the images to card sectors 1025.. (the gap before the partition, never seen by the host) | home sectors untouched, no valid header | nothing: the group never happened |
-| 2 | header at card sector 1024: `"HLMJ"`, version, count, sequence, home LBAs, CRC-32 over header and images; sync | torn header: CRC fails | nothing |
-| 3 | the images to their home sectors; sync | some home sectors new, one maybe torn | replay: all images written home again |
-| 4 | the header cleared (one zeroed sector); sync | torn header: CRC fails | nothing (step 3 had finished) |
-
-The replay runs in the diskio's `disk_initialize`, i.e. at every FatFs mount, before FatFs reads a sector, and is
-itself idempotent (a cut inside it is replayed again). A replay whose writes fail is kept and finished before any
-other write, including the host's raw writes over USB (`sdcard_write` commits or finishes the journal first), so no
-replay can later undo a host write. The effect: each group is all-or-nothing and groups land in order, so a torn
-metadata sector is never seen, and the whole-sector cut model the recovery is proved against holds on a card that
-tears. With the journal the same sweep has 0 bad cut points in all three tear modes (`test_dirops` runs them on every
-build, the recovery's own writes torn too), and `test_fcommit` runs whole under `RD_TEAR=half|ff|00`. The record
-logic is still proved without the journal (`RD_NOJOURNAL=1` runs of `test_dirops` and `test_fcommit`), which is what
-the internal-flash variant and a card whose partition starts below LBA 1049 get.
-
-Cost: each FatFs operation writes its metadata twice plus two header writes; a 300 KB send adds about 40 sector
-writes. RAM: 12.5 KiB static.
-
-**What the model still does not cover, stated honestly.**
-
-- *Multi-sector writes torn.* File data and FatFs zeroing a new folder's cluster are written directly. Both are
-  written before anything points at them (the temp is unlinked if the send did not finish; the folder entry comes
-  after the zeroing), so a tear there is a cut before that step.
-- *Reordered writes.* The model assumes the card commits writes in the order issued across a completed busy wait
-  (each sync is a CMD13 after the card left busy). Most cards keep that order; none promise it.
-- *Neighbour corruption.* A cut during a flash-page program can damage other sectors of the same erase block (pages
-  written earlier, possibly long ago). Not modelled; no FAT-level design can defend against it.
-- *A card moved elsewhere between a cut and the next mount on the stick* and changed there can have a few metadata
-  sectors rewritten by the replay; the window is the milliseconds of one commit.
-- *The machine writing at the same time.* Excluded by the disk gate: the host is detached for every change (7.1).
-
-**Conflict policy (M3).** "Do not replace" (onc 0) is decided at step 4, on the volume as it is after the drive was
-detached and re-mounted, not only at SEND_BEGIN; a file the machine saved in between makes the commit answer EXISTS
-and the received temp is removed (the machine's file is untouched). Numbering (onc 2) tries `name (k)` in the same
-lock hold as the rename.
-
-**Old leftovers.** An old firmware's `.hooploop/tmp/up-*` files are left alone on purpose: one may share its chain
-with a user's file after a cut in the old cross-folder rename, and deleting it would free that file's clusters.
-
-**Card faults and swaps.** A card whose writes fail is found by the write probe at mount and answers READ_ONLY to
-every change (review-2 I9). A card pulled during a send: the writes fail, the send is aborted, and the drive is
-presented as "no medium" until a card is mounted again (M4). A card swapped without unplugging the stick (review-3
-I2): the board has no card-detect pin, so the refresh task polls every 2 s; a re-inserted card is in idle state and
-answers no CMD13 for the old address, so two failed polls end the old volume (a different boot-sector serial ends it
-too). Until then no host READ10/WRITE10 can reach the new card (it is not initialised). When the new card is
-served, the first host command gets UNIT ATTENTION 06/28/00 ("medium may have changed") and the bus is cycled as for
-a refresh; the old card's FatFs objects fail validation, its open upload is forgotten by the new card's recovery,
-and every listing cursor ends (generation).
-
-**Stack (review-3 M1).** Everything in `fcommit.c` and `fsio_ff.c` runs under the SD lock, one call at a time, with
-no recursion; paths, records and FatFs scratch (`FILINFO`, directory objects) are static, one set per function.
-`tools/stack_gate.py` reads the real ESP32-S3 build (`-fstack-usage -fcallgraph-info=su`, set in the top-level
-`CMakeLists.txt`), takes frame sizes from the `.ci` files and libc frames from the ELF, resolves the indirect calls
-of the storage paths (fsops hooks, the store table, FatFs diskio, the SD host table), and fails when a task's
-deepest chain into storage, plus 512 B for the context frame, exceeds 60 % of its stack, or when a storage chain has
-recursion, a dynamic frame or an unresolved indirect call. It runs as the host test `stack_gate` when `build/`
-exists. Only objects the linker used are read (a library's unused copy of a callback must not lend its edges), and
-an indirect-call target that is not in the build fails the gate. Last run: main 3648 B of 8192 (45 %), refresh 3616
-B of 8192 (44 %), applink 4304 B of 8192 (53 %), wifilink 2608 B of 6144 (42 %), TinyUSB 3520 B of 6144 (57 %; it
-runs READ10/WRITE10 on the card and was at 86 % of the default 4 KiB); the worst chains include the assert/abort
-tail of the FreeRTOS port, which is conservative.
-On the device, `stack_mark()` logs a task's stack high-water mark whenever it reaches a new low, at the end of boot
-(main task, after the mount's recovery), after every mount-time recovery on a card insert (refresh task) and after
-each app command (applink task) and after each host WRITE10 (TinyUSB task): `I (..) stack: applink after a command:
-3312 B never used (lowest so far)`.
+**Stack.** Recovery and the commit run under the SD lock without recursion, buffers static; `tools/stack_gate.py`
+checks each task's deepest storage chain on the real build (limit 60 %), `stack_mark()` logs the device high-water.
 
 ## 6. Pairing, bonds and identity
 
@@ -841,7 +685,7 @@ settings" message), 9 devices -> oldest is evicted, measure a 500 KB send time.
 
 Content: `card_layout` (classify, plan per profile, MBR builder; byte-equal test against `mkcard.py`), `card_prep`
 through `refresh_exclusive`, widened accepted types and the size bound, READ_TEST (highest LBA read after the
-prompt). Size: 3 + 1 days. Risk: erasing the wrong card; mitigated by the size confirmation in CARD_PREPARE.
+prompt). Size: 3 + 1 days. Risk: erasing the wrong card; mitigated by the size confirmation and by the refusal of any card that holds a file.
 Owner checklist: new exFAT card, factory FAT32 32 GB, an old 16 GiB layout (TOO_BIG), a 2 GB card, pull power
 mid-prepare and prepare again; the machine reads both profiles; the read test says "read" on the MC100E.
 
