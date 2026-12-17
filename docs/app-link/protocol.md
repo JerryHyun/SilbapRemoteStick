@@ -231,7 +231,7 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 |---|---|---|---|---|
 | 0x01 | HELLO | open | min version (u8), max version (u8), app caps (u32), platform word (str ≤32, e.g. "iPad"; never a person's name). No common version: `VERSION` with the stick's version (u8) | version (u8), stick caps (u32, bit0 = this document), firmware version (str), stick ID (str, 4), colour (u8), name (str ≤16), window open (u8) |
 | 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online) |
-| 0x03 | IDENTIFY | window | – | – (3 s: LCD in the stick's colour with its ID, LED in the colour) |
+| 0x03 | IDENTIFY | window | – | – (3 s: LCD alternating every 0.5 s between the stick's colour with its ID and the ID on black, LED blinking 2 Hz in the colour) |
 | 0x04 | RENAME | bonded | name (str ≤16) | – |
 | 0x05 | OPEN_PAIRING | bonded, not Wi-Fi | – | seconds left (u16) |
 | 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response is sent) |

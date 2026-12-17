@@ -181,6 +181,12 @@ static pc_link_kind_t kind_of(int k) {
 }
 
 static bool is_ble_link(int k) { return k == AL_LINK_BLE0 || k == AL_LINK_BLE1; }
+/* The LCD's done / failed notice: a send (one transfer id) ends when the link's upload goes away or a new one takes
+ * its place; it is committed only when SEND_COMMIT answered OK. */
+static uint8_t open_xfer(int k) { return s_links[k].l.u ? s_links[k].l.x.id : 0; }
+static void ended(int k, uint8_t was, bool committed) {
+    if (was && open_xfer(k) != was && E->send_ended) E->send_ended(committed);
+}
 static void close_link(int k) {
     if (s_links[k].closing) return;
     s_links[k].closing = true;
@@ -190,7 +196,7 @@ static bool passkey_running(void) { lk(); bool r = s_win.st == PW_PASSKEY; ul();
 
 void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool authed, const uint8_t peer[7]) {
     if (s_ended || k < 0 || k >= AL_LINKS) return;
-    if (s_links[k].up) pc_link_end(S, &s_links[k].l);    /* a missed DOWN: the old transfer ends here */
+    if (s_links[k].up) { uint8_t w = open_xfer(k); pc_link_end(S, &s_links[k].l); ended(k, w, false); }   /* a missed DOWN */
     s_links[k].up = true;
     s_links[k].gen = gen;
     s_links[k].send = send;
@@ -213,7 +219,9 @@ void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool aut
 
 void alc_down(int k, uint32_t gen) {
     if (!live_gen(k, gen)) return;
+    uint8_t w = open_xfer(k);
     pc_link_end(S, &s_links[k].l);                       /* an open transfer is aborted: temp deleted, disk given back */
+    ended(k, w, false);
     s_links[k].up = false;
 }
 
@@ -228,7 +236,9 @@ void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
     static uint8_t out[PF_HDR + PF_MAX_BODY];
     if (!live_gen(k, gen)) return;                       /* queued by a connection that has ended (I5) */
     s_links[k].last = now();
+    uint8_t w = open_xfer(k);
     size_t r = pc_handle(S, &s_links[k].l, frame, n, now(), out, sizeof out);
+    ended(k, w, r >= PF_HDR && n >= 2 && frame[1] == PC_SEND_COMMIT && out[4] == PR_OK);
     if (r && s_links[k].send) s_links[k].send(k, s_links[k].gen, out, r);
     if (s_unpair_pending) {                              /* NimBLE's unpair ends the connection: answer first */
         s_unpair_pending = false;
@@ -238,7 +248,9 @@ void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
         s_deauth_pending = false;
         for (int j = 0; j < AL_LINKS; j++) {
             if (!s_links[j].up || j == AL_LINK_USB || !s_links[j].l.authed) continue;
+            uint8_t wj = open_xfer(j);
             pc_link_end(S, &s_links[j].l);
+            ended(j, wj, false);
             s_links[j].l.authed = false;
             s_links[j].l.peer = NULL;
             if (is_ble_link(j)) close_link(j);
@@ -259,13 +271,20 @@ static void notify_ack(int k) {
 void alc_data(int k, uint32_t gen, const uint8_t *data, size_t n) {
     if (!live_gen(k, gen)) return;
     s_links[k].last = now();
+    uint8_t w = open_xfer(k);
     if (pc_data(S, &s_links[k].l, data, n, now())) notify_ack(k);
+    ended(k, w, false);
 }
 
 void alc_tick(void) {
     uint32_t t = now();
     if (s_ended) return;
-    for (int k = 0; k < AL_LINKS; k++) if (s_links[k].up) (void)pc_tick(S, &s_links[k].l, t);
+    for (int k = 0; k < AL_LINKS; k++) {
+        if (!s_links[k].up) continue;
+        uint8_t w = open_xfer(k);
+        (void)pc_tick(S, &s_links[k].l, t);
+        ended(k, w, false);
+    }
     bool pk = passkey_running();
     for (int k = 0; k < AL_LINKS; k++) {
         if (!s_links[k].up || !is_ble_link(k) || pk) continue;
@@ -281,7 +300,9 @@ void alc_tick(void) {
 void alc_lost(int k) {
     if (k < 0 || k >= AL_LINKS || !s_links[k].up) return;
     uint32_t g = s_links[k].gen;
+    uint8_t w = open_xfer(k);
     pc_link_end(S, &s_links[k].l);
+    ended(k, w, false);
     s_links[k].up = false;
     if (E->close_link) E->close_link(k, g);
 }
@@ -289,7 +310,9 @@ void alc_lost(int k) {
 void alc_end_all(void) {
     for (int k = 0; k < AL_LINKS; k++) {
         if (!s_links[k].up) continue;
+        uint8_t w = open_xfer(k);
         pc_link_end(S, &s_links[k].l);
+        ended(k, w, false);
         s_links[k].up = false;
     }
     s_ended = true;
@@ -304,10 +327,10 @@ void alc_view(alc_view_t *v) {
     ul();
     v->identify = s_identify;
     for (int k = 0; k < AL_LINKS; k++) {
-        if (s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
+        if (s_links[k].up && s_links[k].l.authed) v->apps++;
+        if (!v->receiving && s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
             v->receiving = true;
             v->percent = xfer_percent(&s_links[k].l.x);
-            break;
         }
     }
 }

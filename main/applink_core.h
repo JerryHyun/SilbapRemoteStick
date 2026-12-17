@@ -24,6 +24,7 @@ typedef struct {
     void (*unpair)(const uint8_t addr[7]);                /* delete a BLE bond from NimBLE's store */
     void (*unpair_all)(void);
     void (*close_link)(int k, uint32_t gen);              /* end this BLE connection (the transport checks gen) */
+    void (*send_ended)(bool ok);                          /* a send ended: committed (ok) or not; once per send */
 } alc_env_t;
 
 /* BLE slot rules (review-2 I1): a stranger in radio range needs no pairing to connect, and the stick has two slots. */
@@ -53,7 +54,7 @@ void alc_lost(int k);
 const pc_link_t *alc_link(int k);                         /* NULL when the link is down */
 
 /* What the LCD shows. */
-typedef struct { pw_t win; bool identify, receiving; uint8_t percent; } alc_view_t;
+typedef struct { pw_t win; bool identify, receiving; uint8_t percent; uint8_t apps; } alc_view_t;   /* apps: authenticated links that are up */
 void alc_view(alc_view_t *v);
 
 /* ---- pairing window and bonds (any task; locked inside) ---- */

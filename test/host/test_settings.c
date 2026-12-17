@@ -71,7 +71,27 @@ static void legacy_keys_erased(void) {
     uint8_t v; T_CHECK(nvs_get_u8(h, "lang", &v) != ESP_OK);
 }
 
+static void rotation_round_trip(void) {
+    nvs_stub_reset();
+    uint8_t r = 9;
+    T_CHECK(settings_load_rotation(&r) != 0);   /* never saved: not found, the caller's default stays */
+    T_EQ_INT(r, 9);
+    T_EQ_INT(settings_save_rotation(3), 0);
+    T_EQ_INT(settings_load_rotation(&r), 0);
+    T_EQ_INT(r, 3);
+    T_EQ_INT(settings_save_rotation(6), 0);     /* only the low two bits are kept */
+    T_EQ_INT(settings_load_rotation(&r), 0);
+    T_EQ_INT(r, 2);
+    nvs_stub_set_u8("rot", 200);                /* a corrupt value reads as "not saved" */
+    r = 1;
+    T_CHECK(settings_load_rotation(&r) != 0);
+    T_EQ_INT(r, 1);
+    settings_factory_reset();
+    T_CHECK(settings_load_rotation(&r) != 0);   /* a factory reset forgets the rotation */
+}
+
 int main(void) {
+    T_RUN(rotation_round_trip);
     T_RUN(defaults); T_RUN(stored_value_wins); T_RUN(round_trip); T_RUN(factory_reset_keeps_clock_floor); T_RUN(legacy_keys_erased);
     T_DONE();
 }

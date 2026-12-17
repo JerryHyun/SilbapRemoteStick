@@ -16,7 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "led.h"
+#include "lcd_ui.h"
 #include "refresh_policy.h"
 #include "sdcard.h"
 #include "usb_msc.h"
@@ -39,7 +39,9 @@ void refresh_prepare_sd(void) {
      * cross-folder rename (review-2 M1), and deleting it would free that file's clusters. */
     fsio_set_root(sdcard_ff_drive());
     if (fs_recover() != FS_OK) ESP_LOGE(TAG, "file commit recovery did not finish; it is retried at the next mount");
-    if (fs_probe_writable() != FS_OK) ESP_LOGW(TAG, "the card refuses writes: sends answer READ_ONLY until it is replaced");
+    bool ro = fs_probe_writable() != FS_OK;
+    if (ro) ESP_LOGW(TAG, "the card refuses writes: sends answer READ_ONLY until it is replaced");
+    lcd_ui_set_card_read_only(ro);
     /* f_getfree counts the whole FAT when FSINFO has no valid free count (seconds on a big card): do it now, while
      * USB is not READY yet, so fsops' upload space check never stalls READ10s with that scan (FatFs keeps the count) */
     uint64_t total = 0, free_b = 0;
@@ -263,27 +265,19 @@ static void count_volume(void) {
 }
 
 
-/* ---- LED: yellow while mounting, green idle, blue while the PC reads, red on errors ---- */
+/* ---- LED: none of this file's business any more ----
+ * lcd_ui owns the LED and the LCD: the scene it draws decides the colour (docs/app-link/design.md, "The LCD").  The
+ * calls below stay where the states change, as markers of what the LED used to follow, and do nothing. */
 /* The enum is up here, not next to led_state() below, because fs_broken() (which precedes the LED section)
  * uses LED_RED and an enumerator cannot be forward-declared. */
-static int s_led = -1;
-static void led_state(int st) {
-    if (st == s_led) return;
-    s_led = st;
-    switch (st) {
-    case LED_YELLOW: led_set(255, 160, 0); break;
-    case LED_GREEN:  led_set(0, 255, 0); break;
-    case LED_BLUE:   led_set(0, 0, 255); break;
-    default:         led_set(255, 0, 0); break;
-    }
-}
-
-void refresh_led_reset(void) { s_led = -1; }
+static void led_state(int st) { (void)st; }
+void refresh_led_reset(void) {}
 
 /* Takes the card away from USB, then unmounts. State first (new reads bounce), then the lock (an in-flight
  * READ10 finishes) and the mount that the callbacks use. */
 static void sd_gone(void) {
     ESP_LOGW(TAG, "SD card removed");
+    lcd_ui_set_card_read_only(false);
     usb_msc_set_state(MSC_NO_MEDIUM);
     usb_msc_set_volume(NULL);
     sdcard_unmount();
@@ -378,6 +372,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
     usb_msc_vbus(false);
     s_excl_since = now_ms();
     s_excl_active = true;
+    lcd_ui_set_busy(prep ? LS_BUSY_PREP : LS_BUSY_DISK);   /* the disk is away from the machine: the LCD says so */
     /* Re-read the FAT the host may have changed since the last coherency re-mount: the writer must allocate from
      * the volume as it is now, not from FatFs's cached view. Taken under sdcard_lock, so an in-flight READ10 or
      * WRITE10 has finished first. */
@@ -390,6 +385,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
         usb_msc_set_state(s_sd_ok ? MSC_READY : MSC_NO_MEDIUM);
         usb_msc_vbus(true);
         s_excl_active = false;
+        lcd_ui_set_busy(LS_BUSY_NONE);
         s_last_replug_ms = now_ms();
         return DG_BUSY_STICK;
     }
@@ -425,6 +421,7 @@ static void excl_attach(void) {
     usb_msc_set_state(s_sd_ok ? MSC_READY : MSC_NO_MEDIUM);
     usb_msc_vbus(true);
     s_excl_active = false;
+    lcd_ui_set_busy(LS_BUSY_NONE);
     uint32_t now = now_ms();
     s_last_replug_ms = now;
     s_last_remount_ms = now;

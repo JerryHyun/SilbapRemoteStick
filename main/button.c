@@ -1,17 +1,17 @@
-/* BOOT button (GPIO0). Polls, debounces and delegates every decision to the pure button_policy module; the long-press
- * actions are the only things that touch settings.
- *
- * State machine: idle until the debounced press begins (bp_reset, duration clock starts). While held, bp_on_hold() is
- * called each poll and its action runs at most once per press: 5 s clears the web password (solid yellow for a second,
- * then the blink resumes), 15 s factory-resets and restarts. From 1 s the LED blinks yellow at 2 Hz so the user can see
- * the hold has been recognised. On release the policy decides: a short press requests a refresh, and any press that
- * ends without a restart hands the LED back with refresh_led_reset(). */
+/* BOOT button (GPIO0). Polls, debounces and delegates every decision to the pure button_policy module. The task only
+ * reports the button to lcd_ui (which draws the hold ring, the red ring and the release picture and sets the LED)
+ * and runs the actions the policy names:
+ *   - held to 2 s: the pairing window opens (once per press);
+ *   - released in [50 ms, 1 s): a short press: lcd_ui decides between turning the picture and a forced refresh;
+ *   - released in [15 s, 20 s): the factory reset (erase + restart through safe_restart); nothing is erased while
+ *     the button is down, and a release at 20 s or later cancels.
+ * The task never returns and never blocks on anything but the poll delay (factory_reset() ends in a restart). */
 #include "button.h"
 #include <string.h>
 #include "board.h"
 #include "applink.h"
 #include "button_policy.h"
-#include "led.h"
+#include "lcd_ui.h"
 #include "refresh.h"
 #include "safe_restart.h"
 #include "settings.h"
@@ -24,30 +24,19 @@
 
 #define POLL_MS         10
 #define DEBOUNCE_MS     20
-#define BLINK_FROM_MS   BP_REFRESH_MAX_MS   /* the policy's "long press" line: the blink starts where refresh ends */
-#define BLINK_HALF_MS   250                 /* two phases of 250 ms: 2 Hz */
 
 static const char *TAG = "button";
 
 static settings_t *s_set;
 static bp_state_t s_bp;
-static int s_blink_phase = -1;      /* 0 = lit, 1 = dark; only repaints when the phase changes */
 
-/* 1 s onwards: 250 ms on, 250 ms off. */
-static void blink_yellow(unsigned held_ms) {
-    int phase = (int)((held_ms / BLINK_HALF_MS) & 1u);
-    if (phase == s_blink_phase) return;
-    s_blink_phase = phase;
-    led_set(phase ? 0 : 255, phase ? 0 : 160, 0);
-}
-
-/* Clears the saved web password and shows solid yellow for a second. Never log a secret; there is none left. */
+/* The one erase + restart path: the settings, the app link's bonds, keys and name, the rotation, the clock floor.
+ * Everything that must finish before the chip restarts (an in-flight transfer, ...) hooks in at safe_restart(). */
 static void factory_reset(void) {
     settings_factory_reset();
     applink_factory_reset();          /* bonds, app keys, the stick's name (D8) */
     settings_save_last_time(0);       /* settings_factory_reset keeps last_time; 0 reads back as "no floor" */
-    ESP_LOGW(TAG, "BOOT 15 s: factory reset");
-    led_set(255, 0, 0);
+    ESP_LOGW(TAG, "BOOT released after 15 s: factory reset");
     safe_restart("factory reset");
 }
 
@@ -67,28 +56,24 @@ static void button_task(void *arg) {
             if (pressed) {
                 t_down = now;
                 bp_reset(&s_bp);
-                s_blink_phase = -1;
+                lcd_ui_button(true, 0);
             } else {
+                lcd_ui_button(false, 0);
                 switch (bp_on_release((unsigned)(now - t_down))) {
-                case BP_REFRESH:     refresh_request(REFRESH_FORCED); break;
-                case BP_NONE:        break;                     /* a bounce, or a long press the hold loop owned */
-                case BP_PAIR:
-                case BP_FACTORY_RESET: break;                   /* never reported on release */
+                case BP_REFRESH:
+                    if (lcd_ui_short_press() == LS_ACT_REFRESH) refresh_request(REFRESH_FORCED);
+                    break;
+                case BP_FACTORY_RESET: factory_reset(); break;   /* never returns */
+                case BP_NONE:
+                case BP_PAIR: break;                             /* a bounce, or a hold the loop below handled */
                 }
-                refresh_led_reset();       /* hand the LED back, whatever the press did */
             }
             continue;
         }
         if (!pressed) continue;
         unsigned held = (unsigned)((esp_timer_get_time() / 1000) - t_down);
-        switch (bp_on_hold(&s_bp, held)) {
-        case BP_PAIR: applink_window_open(); led_set(0, 0, 255); break;   /* D7: "연결 받기" at 2 s, while held */
-        case BP_FACTORY_RESET: factory_reset(); break;   /* never returns */
-        case BP_NONE:
-        case BP_REFRESH:                                 /* neither is reported by bp_on_hold */
-            if (held >= BLINK_FROM_MS) blink_yellow(held);
-            break;
-        }
+        lcd_ui_button(true, held);
+        if (bp_on_hold(&s_bp, held) == BP_PAIR) applink_window_open();   /* D7: "connect" at 2 s, while held */
     }
 }
 

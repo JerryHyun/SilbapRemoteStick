@@ -44,7 +44,7 @@ setup access point.
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
 | D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
-| D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only; a stick with no bonds starts in this state). 15 s = factory reset (exists, stays 15 s). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
+| D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only; a stick with no bonds starts in this state). 15 s shows "release to reset" and the factory reset runs when the button is RELEASED in [15 s, 20 s) (release at 20 s or later cancels; section 9). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
 | D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
 | D9 | Placement is decided by the app per format: Janome JEF goes to exactly `EMB/Embf/`, everything else to the root. The folder is pre-created. "Sent" only on the stick's receipt. No auto re-upload; a read-only "다시 확인" receipt query. A test transfer at first connection. File list (paged, 16 entries, opaque cursor, disk generation number), delete (one, or a batch of up to 32 paths with one detach/re-attach) and move between folders, for all files whoever put them there. |
 | D10 | One owner of the disk: a wireless write/delete detaches from USB, writes, re-attaches, using the existing refresh/replug code. If the host wrote within the quiet window the stick refuses with BUSY and the app offers a manual retry. The host's eject (START STOP UNIT, PREVENT/ALLOW MEDIUM REMOVAL) counts as "host let go". |
@@ -63,8 +63,8 @@ setup access point.
 | Refresh/replug | `main/refresh.c`, `main/refresh_policy.c/.h` | Presence poll, coherency remount after a quiet bus, VBUS replug so the host re-reads the directory, counting, LED. **Works on the owner's machine; untouched by this design except one addition in stage 2 (section 4).** |
 | Web file writes | `main/fsops.c`, `main/fsops_esp.c`, `main/api_files.c`, `main/webdav.c` | Every web/WebDAV mutation: mkdir, rename, move, delete, upload (temp file in `.hooploop/tmp`, then rename; `.silbap/tmp` before version 2) |
 | Web settings | `main/api_settings.c`, `main/settings*.c`, `main/web*.c`, `main/provision.c`, `main/netif.c`, `main/dns_reply.c`, `main/ssid_list.c`, `web/` | Status, settings, password, Wi-Fi, time, help; setup AP + captive portal; SPA |
-| Button | `main/button.c`, `main/button_policy.c/.h` | Poll + pure decisions: short = forced refresh, 5 s = clear web password, 15 s = factory reset |
-| Display | `main/lcd*.c`, `main/lcd_view.c/.h`, `main/font_*` | 160x80 ST7735; pure view model + painter task |
+| Button | `main/button.c`, `main/button_policy.c/.h` | Poll + pure decisions: short = refresh (or rotate the picture), 2 s = pairing window, release in [15 s, 20 s) = factory reset |
+| Display | `main/lcd.c`, `main/lcd_ui.c`, `main/lcd_scene.c/.h`, `main/lcd_render.c/.h`, `main/font_*` | 160x80 ST7735; pure scene model + pure renderer + the one task that owns the panel and the LED |
 | Time | `main/timekeep*.c` | Clock floor in NVS (no RTC) |
 | Names | `components/namemap` | Romanisation for the web list (display only) |
 | Help | `components/helptext` | Built-in help for `GET /api/help` (stage 1 moved it here) |
@@ -132,7 +132,7 @@ quiet-window, floor and in-flight rules are not changed.
 | `main/refresh.c` | `refresh_exclusive_begin/end()` (above); disk generation counter bumped on every exclusive section and on card change (done); also on remount-after-host-write (stage 3, with `listing`) | 2, 3 |
 | `main/fsops.c` and callers | Every mutation goes through `fs_claim()`/`fs_release()` = the gate (done): refused with 409 `err.busy_machine` / `err.busy_disk` (web), 503 + Retry-After (WebDAV) | 2 |
 | `main/button_policy.*`, `main/button.c` | 2 s = "연결 받기" (window); 5 s web-password clear removed when the web goes | 4, 7 |
-| `main/lcd_view.*`, `main/lcd_ui.c` | New screens (section 9) | 4 |
+| `main/lcd_scene.*`, `main/lcd_render.*`, `main/lcd_ui.c` | Scenes (section 9), done on the `app-link-lcd` branch | 4 |
 | `partitions.csv` | Unchanged (D11). Only if stage 4 measures that 8 bonds do not fit the 24 KiB NVS, or stage 8 needs the internal disk | (4, 8) |
 
 ### Goes
@@ -550,32 +550,91 @@ STAT on the path ("다시 확인") and compares size; it never resends by itself
 
 ## 9. Button, LCD and LED
 
-Button (three behaviours, D7): short (50 ms-1 s) re-present the disk (exists); 2 s "연결 받기" (stage 4; the
-LED/LCD confirm at 2 s while still held); 15 s factory reset (exists). While the web exists, 5 s still clears the
-web password; it goes with the web in stage 7. Every restart the firmware starts goes through `safe_restart()`.
+The LCD has **no words** (owner, 2026-12-17): icons, the 4-character stick ID in the stick's colour, the 6-digit
+connection code, numbers, a progress bar and m:ss. Every picture differs from every other one in shape, not only
+in colour (`tools/lcd-preview` renders them all, also in greyscale, from the firmware's own drawing code, and
+`test_lcd_render.c` fails if two scenes look alike without colour). Landscape 160x80 and portrait 80x160, each
+turned both ways (rotation 0..3). The font holds only the space, the digits, ':', '?' and A-Z (1248 bytes).
 
-LCD (160x80; at most one word per screen, digits and glyphs carry the rest):
+### 9.1 Who draws what
 
-| Screen | Content |
-|---|---|
-| Idle, card | coloured frame, ID large, card glyph, free bar; small check when at least one bond exists |
-| Idle, no card / needs prep | X or ? glyph with the ID; never bare "Err" for no card |
-| Window open | chain glyph, ID, countdown ring |
-| Passkey | lock glyph, 6 digits large |
-| Receiving | arrow-up, percent (the disk is away from the machine for the whole reception, D11) |
-| Deleting / moving | wrench (the disk is away from the machine) |
-| Done | check + machine-visible name, 3 s |
-| Busy by other device | arrow-up + device glyph |
-| Identify | full-screen colour + ID, 3 s |
-| Release prompt (stage 1, done) | row 2 "손을 떼세요", row 3 "Release" |
-| Wi-Fi rows (existing three rows) | only while Wi-Fi is on |
+`lcd_scene.c` (pure, `test_lcd_scene.c`) picks exactly one scene from inputs and events by the priority below and
+derives the LED pattern from that scene. `lcd_render.c` (pure, `test_lcd_render.c`) draws a scene into RGB565
+bands. `lcd_ui.c` is the only task that touches the panel and the LED (`led_set()` is called nowhere else):
+every 50 ms it gathers the inputs, asks for the scene, draws it when it looks different, sets the LED and the
+backlight. Other code pushes state with `lcd_ui_set_link/busy/error/card_read_only`, events with `lcd_ui_event`
+and the button with `lcd_ui_button/short_press`. The card and Wi-Fi are sampled by the task itself, cached (no NVS
+polling; the rotation is read once and saved when it changes). Where the events come from: done / failed from the
+protocol core when a send ends (`alc_env_t.send_ended`: committed, or ended any other way: CRC mismatch, abort, link
+loss, idle timeout, restart); connected / wrong code from the BLE glue at the end of a passkey pairing (a cancel ends
+in a disconnect and shows nothing); Wi-Fi failed from `netif.c`, once per run of failed joins; card read-only from
+the mount's write probe.
 
-LED (secondary to the LCD): green ready, blue breathe window open, fast blue transfer, purple blink busy/prep,
-red error only with an LCD error screen.
+### 9.2 Button (D7); the one place the timings are written: `button_policy.h`
+
+| Held | What the LCD shows | What happens |
+|---|---|---|
+| short press (released in [50 ms, 1 s)) | pairing window or code on the glass: the picture turns 90 degrees and the rotation is saved (NVS key `rot`). Otherwise the refresh arrow for 1 s | otherwise: forced refresh of the disk |
+| [1 s, 2 s) | blue ring filling | - |
+| 2 s | window picture (m:ss) | the 5-minute pairing window opens, once per press |
+| [2 s, 8 s) | whatever the stick was showing | letting go does nothing |
+| [8 s, 15 s) | red ring filling, the seconds left (7 to 1) | letting go cancels |
+| [15 s, 20 s) | full red ring draining over the 5 s + the let-go icon (two chevrons over a dot) | **releasing here runs the factory reset** (erase, then `safe_restart`) |
+| 20 s and longer | the scene the stick would show anyway | the reset is cancelled; releasing does nothing |
+
+Nothing is erased while the button is down. The erase and the restart are one path: `button.c` `factory_reset()`
+(settings, app-link bonds/keys/name, rotation) then `safe_restart()`, which hooks any "finish or abort what is in
+flight" step. Every restart the firmware starts goes through `safe_restart()`; while GPIO0 is still low it shows the
+let-go picture (section 10).
+
+### 9.3 Scenes, LED and durations
+
+| Scene | Picture | LED | Duration |
+|---|---|---|---|
+| Boot | logo placeholder (48x48 neutral mark) + three dots | yellow | until the system reports in (at least 0.8 s, at most 3 s) |
+| Idle | the ID in the stick's colour | green | until something happens |
+| Idle, app connected | the same + a small phone | green | same |
+| Pairing window | radio waves + m:ss left | blue, 1 s blink | the 5-minute window |
+| Code | lock + code 3+3 + a 60 s line | blue | up to 60 s |
+| Wrong code | lock + red cross | red, 2 blinks | 1.5 s, then back to the window |
+| Connected | phone + green check | green, 2 blinks | 1.5 s |
+| Receiving (disk away) | card + arrow + percent + bar | yellow | the whole reception |
+| Delete / move (disk away) | card + moving dots | yellow | while the operation runs |
+| Card preparing (format) | card + warning triangle + moving dots | yellow, slow blink | while it runs |
+| Done | green check | green, 1 blink | 1.2 s; new work cuts it |
+| Failed / cut / cancelled | red cross in a ring | red, 2 blinks | 2 s; new work cuts it |
+| No card | card crossed out | red | until a card is back (shown after 3 s without one) |
+| Card unreadable / needs preparing | card + ? | yellow, 1 s blink | until fixed |
+| Card read-only | card + lock | yellow, 1 s blink | until the card is replaced (the mount's write probe failed, 5.9) |
+| Wi-Fi connecting / failed | waves filling / waves + cross | blue blink / red, 2 blinks | until joined / 2 s |
+| Identify | the ID on its colour, alternating every 0.5 s with the ID on black | the stick's colour, 2 Hz | 3 s (the core's timer) |
+| Refresh | circular arrow | green off once, then on | 1 s |
+| Hold: pairing ring / red ring / let go | section 9.2 | blue / red blink / red | while held |
+| Firmware error | warning triangle + a number | red, fast blink | until cleared (1 = USB start failed) |
+
+Priority, highest first (one scene at a time): firmware error; the button (hold scenes, the let-go prompt of
+`safe_restart`, the refresh notice); boot; identify; code; wrong code / connected notices; the disk away (receiving,
+delete / move, preparing); done / failed notices; pairing window; Wi-Fi connecting / failed; card problem; idle.
+Identify covers the code for its own 3 s only; the code itself is shown only for the attempt the app started and is gone as soon as it has a result.
+Nothing shows the Wi-Fi name, an IP, a folder, a file name or a device name. The 4-character ID is public.
+
+The LED has one owner and follows the table; the old blue flash when the machine reads the disk is gone (blue
+meant four things).
+
+### 9.4 Rotation, dimming
+
+- Rotation 0..3 in quarter turns (0 and 2 landscape, 1 and 3 portrait), applied in the renderer, so the panel
+  keeps one hardware orientation. A short press while the window or the code is shown turns it by one step; it is
+  saved at once and survives power loss; a factory reset forgets it (back to 0).
+- Backlight is PWM (LEDC, 4 kHz, active low). In the two idle scenes the stick dims to 20 % after 20 s without a
+  scene change, event or press; any of those restores 100 %. Scenes that need an eye (card problems, work, errors)
+  never dim. It is never fully off.
+- Colours go to the panel high byte first (`lcd.c`, `LCD_SWAP_BYTES`); the panel's colour order is the factory one
+  (BGR, inverted). Neither was checked on a real stick: the first flash must confirm red, green and blue.
 
 ## 10. Release before restart (stage 1, implemented)
 
-`main/restart_gate.c` decides, `main/safe_restart.c` acts: while GPIO0 is low the LCD shows the release prompt; the
+`main/restart_gate.c` decides, `main/safe_restart.c` acts: while GPIO0 is low the LCD shows the let-go picture (full red ring + let-go icon, no words); the
 restart happens only after the button has been up for 200 ms; a button that never comes up keeps the firmware
 running (better than download mode). `test/host/test_restart_guard.py` fails the build if `esp_restart()` appears
 anywhere else. Whether a software reset on the ESP32-S3 re-samples GPIO0 was not verified; the rule makes the
@@ -614,8 +673,8 @@ now listed as an ordinary file so the user can delete it.
 Owner checklist: (1) the firmware builds and flashes; (2) a web upload still appears on the machine after the
 usual short blink; (3) nothing new appears on the card (no `silbap-help.txt`, no new `.silbap/*.log` lines);
 (4) old `silbap-setup*.txt` / `silbap-help.txt` now show in the web list and can be deleted; (5) settings survive a
-card swap; (6) BOOT 5 s still clears the web password; (7) BOOT 15 s: at 15 s the LCD says "손을 떼세요 / Release"
-and the stick does not restart while the button is held; after letting go it restarts normally (not a dark
+card swap; (6) BOOT 5 s no longer does anything (the web password is gone); (7) BOOT 15 s: at 15 s the LCD shows the
+let-go picture (section 9.2) and nothing is erased while the button is held; releasing before 20 s resets and restarts normally (not a dark
 screen), Wi-Fi forgotten, files kept; (8) the web help no longer mentions a setup file.
 
 ### Stage 2: ownership gate (makes today's web path safe, prepares the app path)

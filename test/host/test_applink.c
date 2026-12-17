@@ -25,8 +25,11 @@ static void env_unpair(const uint8_t a[7]) { if (unpairs < 8) memcpy(unpaired[un
 static void env_unpair_all(void) { unpair_alls++; }
 static int closes[4]; static uint32_t closed_gen[4];
 static void env_close(int k, uint32_t g) { if (k >= 0 && k < 4) { closes[k]++; closed_gen[k] = g; } }
+static int sends_ok, sends_failed;
+static void env_send_ended(bool ok) { if (ok) sends_ok++; else sends_failed++; }
 static const alc_env_t ENV = { .now_ms = env_now, .random32 = env_rand, .fill_random = env_fill, .save_bonds = env_save,
-                               .unpair = env_unpair, .unpair_all = env_unpair_all, .close_link = env_close };
+                               .unpair = env_unpair, .unpair_all = env_unpair_all, .close_link = env_close,
+                               .send_ended = env_send_ended };
 
 /* ---- fake transport: every frame a link sends is kept; the test reads the last response and counts acks ---- */
 static pc_store_t S;
@@ -73,7 +76,7 @@ static void boot(int bonds_pre) {
     fd_boot(&S, NULL);
     S.fw_version = "test"; S.stick_id = "K7QX";
     saves = unpairs = unpair_alls = 0;
-    memset(T, 0, sizeof T); memset(closes, 0, sizeof closes);
+    memset(T, 0, sizeof T); memset(closes, 0, sizeof closes); sends_ok = sends_failed = 0;
     alc_init(&ENV, &S, NULL, "");
     for (int i = 0; i < bonds_pre; i++) {                      /* devices paired earlier, oldest first */
         uint8_t a[7] = { 1, 0, 0, 0, 0, 0, (uint8_t)(10 + i) }, v[7];
@@ -352,6 +355,31 @@ static void s_forget_all_deauths(void) {
     T_EQ_INT(closes[0], 1); T_EQ_INT(closes[1], 1);
 }
 
+/* The LCD's done / failed notices come from what happened to the send (the core reports each ending once), not from
+ * guessing by the last percentage: a commit that succeeds is done; a CRC mismatch, an abort, a link loss, the idle
+ * timeout are failed. */
+static void s_send_outcomes(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    uint8_t id; uint16_t chunk; char name[260];
+    for (size_t i = 0; i < 600; i++) design[i] = (uint8_t)(i * 7);
+    T_EQ_INT(begin(0, "O1.JEF", 600, pf_crc32(0, design, 600), 0, &id, &chunk), PR_OK);
+    for (uint32_t off = 0; off < 600; off += chunk) data(0, id, off, design + off, 600 - off < chunk ? 600 - off : chunk);
+    T_EQ_INT(commit(0, id, name), PR_OK);
+    T_EQ_INT(sends_ok, 1); T_EQ_INT(sends_failed, 0);
+    T_EQ_INT(begin(0, "O2.JEF", 600, 12345, 0, &id, &chunk), PR_OK);   /* wrong CRC */
+    for (uint32_t off = 0; off < 600; off += chunk) data(0, id, off, design + off, 600 - off < chunk ? 600 - off : chunk);
+    T_EQ_INT(commit(0, id, name), PR_CRC_MISMATCH);
+    T_EQ_INT(sends_ok, 1); T_EQ_INT(sends_failed, 1);
+    T_EQ_INT(begin(0, "O3.JEF", 600, 0, 0, &id, &chunk), PR_OK);
+    fd_now += XFER_IDLE_MS; alc_tick();                                /* idle timeout */
+    T_EQ_INT(sends_failed, 2);
+    T_EQ_INT(begin(0, "O4.JEF", 600, 0, 0, &id, &chunk), PR_OK);
+    alc_down(0, gen[0]);                                               /* link lost */
+    T_EQ_INT(sends_failed, 3); T_EQ_INT(sends_ok, 1);
+}
+
 /* Send over BLE: the data characteristic, acks every 4 KiB, a receipt; the disk was away once and is back. */
 static void s_send(void) {
     boot(1);
@@ -476,7 +504,7 @@ static void s_forget_me_after_response(void) {
 
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
-    T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
+    T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
     T_DONE();
 }

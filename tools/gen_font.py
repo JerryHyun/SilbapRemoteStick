@@ -31,21 +31,14 @@ UNIFONT_URL = (
     % (UNIFONT_VERSION, UNIFONT_VERSION)
 )
 
-# Stage 1: ASCII, Latin-1, typographic dashes, ellipsis, middle dot and the
-# filled circle used for the status bullet.  Stage 2 adds the Hangul blocks so
-# a Korean SSID renders instead of falling back to '?'.  Ranges are inclusive;
-# overlapping or adjacent ones are merged below, in ascending order.
+# The LCD shows no words (owner, 2026-12-17): only icons, the 4-character stick ID, the 6-digit connection
+# code, numbers, the ':' of m:ss and '?'.  So the table holds the space, the digits and ':' (U+0030..U+003A), '?'
+# and the capital letters (the ID alphabet is a subset of A-Z).  Ranges are inclusive and ascending.
 RANGES = [
-    (0x0020, 0x007E),
-    (0x00A0, 0x00FF),
-    (0x2010, 0x2015),
-    (0x2026, 0x2026),
-    (0x00B7, 0x00B7),
-    (0x25CF, 0x25CF),
-    # Stage 2: Hangul compatibility jamo (U+3131..U+318E) and the precomposed
-    # syllables (U+AC00..U+D7A3, 11172 of them).  Unifont draws both full-width.
-    (0x3131, 0x318E),
-    (0xAC00, 0xD7A3),
+    (0x0020, 0x0020),
+    (0x0030, 0x003A),
+    (0x003F, 0x003F),
+    (0x0041, 0x005A),
 ]
 
 FALLBACK_CP = 0x003F  # '?' - always present, the renderer's fallback
@@ -70,6 +63,26 @@ def download(url, path):
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)
+
+
+def load_from_c(path):
+    """Read the glyphs of an existing generated font_data.c (so a smaller table can be cut from the bigger one
+    without the Unifont download).  Returns {codepoint: hex data} like load_hex."""
+    import re
+    glyphs = {}
+    with open(path, "r", encoding="ascii", errors="replace") as f:
+        for line in f:
+            m = re.match(r"\s*/\* U\+([0-9A-F]{4})[^*]*\*/ (.*),\s*$", line)
+            if not m:
+                continue
+            rows = [int(x, 16) for x in re.findall(r"0x([0-9A-Fa-f]{4})", m.group(2))]
+            if len(rows) != 16:
+                continue
+            if all(r & 0xFF == 0 for r in rows):
+                glyphs[int(m.group(1), 16)] = "".join("%02X" % (r >> 8) for r in rows)
+            else:
+                glyphs[int(m.group(1), 16)] = "".join("%04X" % r for r in rows)
+    return glyphs
 
 
 def load_hex(path):
@@ -134,7 +147,6 @@ def emit(path, ranges, glyphs):
     lines.append(" * row, bit 15 = leftmost pixel. Rows are stored top to bottom. The table is")
     lines.append(" * NOT one contiguous run of codepoints: font_ranges[] says where each run")
     lines.append(" * starts, so a lookup finds the run first (see font_range_t in lcd.h).")
-    lines.append(" * U+00B7 sits inside U+00A0..U+00FF, so it needs no separate run.")
     lines.append(" * %d glyphs, %d bytes." % (total, total * 32))
     lines.append(" *")
     lines.append(" * Unifont half-width (8x16) glyphs are left-aligned in the cell: the low byte")
@@ -186,6 +198,7 @@ def cp_name(cp):
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--hex", help="path to unifont-<version>.hex[.gz]; downloaded when omitted")
+    ap.add_argument("--from-c", help="cut the glyphs from an existing generated font_data.c instead of the .hex")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                   "..", "main", "font_data.c"),
                     help="output C file (default: main/font_data.c)")
@@ -194,7 +207,7 @@ def main(argv):
                     help="where to keep the downloaded .hex.gz")
     args = ap.parse_args(argv)
 
-    src = args.hex
+    src = args.from_c or args.hex
     if not src:
         src = args.cache
         if not os.path.exists(src):
@@ -209,7 +222,7 @@ def main(argv):
 
     ranges = merge(RANGES)
     wanted = [cp for first, last in ranges for cp in range(first, last + 1)]
-    glyphs = load_hex(src)
+    glyphs = load_from_c(src) if args.from_c else load_hex(src)
 
     missing = [cp for cp in wanted if cp not in glyphs]
     if FALLBACK_CP not in glyphs:

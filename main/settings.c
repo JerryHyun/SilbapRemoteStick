@@ -80,3 +80,24 @@ esp_err_t settings_save_last_time(int64_t t) {
     nvs_close(h);
     return e;
 }
+
+esp_err_t settings_load_rotation(uint8_t *out) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NS, NVS_READONLY, &h);
+    if (e != ESP_OK) return e;
+    uint8_t v;
+    e = nvs_get_u8(h, "rot", &v);
+    nvs_close(h);
+    if (e != ESP_OK) return e;
+    if (v > 3) return ESP_ERR_NVS_NOT_FOUND;
+    *out = v;
+    return ESP_OK;
+}
+esp_err_t settings_save_rotation(uint8_t rot) {
+    nvs_handle_t h;
+    esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
+    if (e != ESP_OK) return e;
+    if ((e = nvs_set_u8(h, "rot", rot & 3u)) == ESP_OK) e = nvs_commit(h);
+    nvs_close(h);
+    return e;
+}

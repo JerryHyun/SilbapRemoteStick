@@ -19,7 +19,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lcd_ui.h"
-#include "led.h"
 #include "nvs.h"
 #include "proto_cmd.h"
 #include "refresh.h"
@@ -85,10 +84,13 @@ static bool save_name(const char *name) {
     nvs_close(h);
     return e == ESP_OK;
 }
+/* The LCD's notices come from what happened (review-2 LCD wiring): the core reports a send's end; pairing outcomes come
+ * from the BLE glue (ble_link.c), which knows a wrong code from a cancel. */
+static void send_ended(bool ok) { lcd_ui_event(ok ? LE_DONE : LE_FAILED); }
 static const alc_env_t ENV = {
     .now_ms = now_ms, .random32 = esp_random, .fill_random = fill_random, .lock = mx_lock, .unlock = mx_unlock,
     .save_bonds = save_bonds, .save_name = save_name, .unpair = applink_dev_unpair, .unpair_all = applink_dev_unpair_all,
-    .close_link = applink_dev_close_link,
+    .close_link = applink_dev_close_link, .send_ended = send_ended,
 };
 
 /* ---- window and bonds, shared with the BLE glue ---- */
@@ -120,40 +122,26 @@ static void screen(uint32_t now) {
     last = now;
     alc_view_t a;
     alc_view(&a);
-    lcd_view_t v;
-    memset(&v, 0, sizeof v);
-    bool show = true;
-    snprintf(v.ip, sizeof v.ip, "ID %s", s_id);
-    v.bars = -1;
-    if (a.identify) {
-        snprintf(v.ssid, sizeof v.ssid, "%s", s_store.name && s_store.name[0] ? s_store.name : s_id);
-        snprintf(v.notice, sizeof v.notice, "Here");
-    } else if (a.win.st == PW_PASSKEY) {
-        snprintf(v.ssid, sizeof v.ssid, "%06lu", (unsigned long)a.win.passkey);
-        snprintf(v.notice, sizeof v.notice, "Code");
+    lcd_link_t l;
+    memset(&l, 0, sizeof l);
+    l.identify = a.identify;
+    l.apps = a.apps;
+    l.receiving = a.receiving;
+    l.percent = a.percent;
+    if (a.win.st == PW_PASSKEY) {
+        l.pair = LS_PAIR_CODE;
+        l.passkey = a.win.passkey;
+        uint32_t used = (now - a.win.since) / 1000u;
+        l.code_secs = used >= PAIR_PASSKEY_MS / 1000u ? 0 : (uint8_t)(PAIR_PASSKEY_MS / 1000u - used);
     } else if (a.win.st == PW_OPEN) {
-        uint32_t s = pw_seconds_left(&a.win, now);
-        snprintf(v.ssid, sizeof v.ssid, "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
-        snprintf(v.notice, sizeof v.notice, "Pairing");
-    } else if (a.receiving) {
-        snprintf(v.ssid, sizeof v.ssid, "%u%%", (unsigned)a.percent);
-        snprintf(v.notice, sizeof v.notice, "Receiving");   /* the disk is away from the machine (5.8) */
-    } else {
-        show = false;
+        l.pair = LS_PAIR_OPEN;
+        l.pair_secs = pw_seconds_left(&a.win, now);
     }
-    if (show) lcd_ui_publish(&v);
+    lcd_ui_set_link(&l);
+
     static bool was_open;
     bool open = pw_is_open(&a.win);
     if (open != was_open) { was_open = open; applink_dev_adv_refresh(); }
-    /* LED: the stick's own colour while IDENTIFY runs (protocol.md; review M6), blue for the other screens */
-    uint32_t rgb = a.identify ? stick_colour_rgb[s_colour % STICK_COLOURS] : 0x0000FFu;
-    static bool was;
-    static uint32_t was_rgb;
-    if (show != was || (show && rgb != was_rgb)) {
-        if (show) led_set((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb); else refresh_led_reset();
-        was = show;
-        was_rgb = rgb;
-    }
 }
 
 static void control(const ctl_t *c) {

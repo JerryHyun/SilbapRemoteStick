@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "driver/spi_master.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
@@ -40,6 +41,13 @@ static esp_lcd_panel_io_handle_t s_io;
 static SemaphoreHandle_t s_done;           /* given by on_color_trans_done */
 static SemaphoreHandle_t s_mux;            /* one drawing task at a time */
 static uint16_t *s_row;                    /* LCD_ROW_PX pixels, DMA-capable */
+static bool s_bl_pwm;                      /* the backlight runs on LEDC */
+static int s_bl_pct = -1;                  /* last level set */
+
+/* The panel takes RGB565 high byte first, the SPI master sends a uint16_t low byte first: swap while copying.  (The
+ * old text UI drew only black and white, which are the same either way; coloured scenes need the swap.  Verify the
+ * colours on a real stick: if red and blue come out exchanged, the panel's BGR order is the thing to flip, not this.) */
+#define LCD_SWAP_BYTES 1
 
 /* ISR context. */
 static bool on_color_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *edata, void *ctx) {
@@ -105,6 +113,18 @@ void lcd_init(void) {
     gpio_config(&cfg);
     gpio_set_level(BOARD_LCD_BL, 1);   /* off while the panel initialises */
 
+    /* The backlight is a PWM output so the idle screen can dim.  Active low: duty 255 = off, 0 = full. */
+    ledc_timer_config_t tc = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT, .timer_num = LEDC_TIMER_0,
+        .freq_hz = 4000, .clk_cfg = LEDC_AUTO_CLK,
+    };
+    ledc_channel_config_t cc = {
+        .gpio_num = BOARD_LCD_BL, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
+        .timer_sel = LEDC_TIMER_0, .duty = 255, .hpoint = 0,
+    };
+    if (ledc_timer_config(&tc) == ESP_OK && ledc_channel_config(&cc) == ESP_OK) s_bl_pwm = true;
+    else ESP_LOGW(TAG, "backlight PWM unavailable: on/off only");
+
     spi_bus_config_t bus = {
         .mosi_io_num = BOARD_LCD_MOSI,
         .miso_io_num = -1,
@@ -144,7 +164,7 @@ void lcd_init(void) {
 
     s_inited = true;
     lcd_fill_rect(0, 0, LCD_W, LCD_H, LCD_COLOR_BLACK);
-    gpio_set_level(BOARD_LCD_BL, 0);   /* on */
+    lcd_set_backlight(100);
     ESP_LOGI(TAG, "ST7735 ready, %dx%d", LCD_W, LCD_H);
 }
 
@@ -176,4 +196,40 @@ void lcd_blit(int x, int y, int w, int h, const uint16_t *px) {
         put_row(cx, cy + r, cw, src);
     }
     xSemaphoreGive(s_mux);
+}
+
+void lcd_present_band(int row0, int rows, const uint16_t *px) {
+    if (!px || !s_inited || rows <= 0) return;
+    xSemaphoreTake(s_mux, portMAX_DELAY);
+    clear_done();
+    for (int r = 0; r < rows; r++) {
+        int y = row0 + r;
+        if (y < 0 || y >= LCD_H) continue;
+        const uint16_t *src = px + (size_t)r * LCD_W;
+        for (int i = 0; i < LCD_W; i++) {
+#if LCD_SWAP_BYTES
+            s_row[i] = (uint16_t)((src[i] << 8) | (src[i] >> 8));
+#else
+            s_row[i] = src[i];
+#endif
+        }
+        esp_err_t e = esp_lcd_panel_draw_bitmap(s_panel, 0, y, LCD_W, y + 1, s_row);
+        if (e != ESP_OK) ESP_LOGE(TAG, "draw_bitmap(%d) failed: %s", y, esp_err_to_name(e));
+        wait_idle();
+    }
+    xSemaphoreGive(s_mux);
+}
+
+void lcd_set_backlight(int percent) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    if (percent == s_bl_pct) return;
+    s_bl_pct = percent;
+    if (s_bl_pwm) {
+        /* Active low: full brightness = duty 0. */
+        ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)(255 - percent * 255 / 100));
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    } else {
+        gpio_set_level(BOARD_LCD_BL, percent > 0 ? 0 : 1);
+    }
 }

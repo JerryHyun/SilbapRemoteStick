@@ -30,7 +30,7 @@ void app_main(void) {
     }
     led_init();
     lcd_init();                                 /* before the settings load and the mount: black, not garbage, while the SD comes up */
-    led_set(255, 160, 0);                       /* yellow: booting */
+    lcd_ui_start();                             /* the boot logo is up (and the LED yellow) while the SD card mounts; lcd_ui owns both */
     settings_load(&s_set);
     timekeep_start(&s_set);                     /* before the SD mount: FatFs stamps files with the guarded clock */
     fs_esp_init();                               /* before the mount: refresh_prepare_sd clears upload leftovers */
@@ -43,8 +43,12 @@ void app_main(void) {
         usb_msc_set_volume(sdcard_volume());
     }
     if (usb_msc_start() != ESP_OK) {
+        /* No disk can be presented, but the UI lives on: the error picture, and the button task so the stick can still
+         * be reset by hand (a plain `return` here used to leave a dark LCD and a red LED with nothing running). */
         ESP_LOGE(TAG, "USB start failed");
-        led_set(255, 0, 0);
+        lcd_ui_set_error(LS_ERR_USB);
+        button_start(&s_set);
+        lcd_ui_ready();
         return;
     }
     if (sd_ok) {
@@ -52,7 +56,6 @@ void app_main(void) {
         ESP_LOGI(TAG, "ready at %lld ms", esp_timer_get_time() / 1000);
     } else {
         usb_msc_set_state(MSC_NO_MEDIUM);        /* USB stays up reporting NO MEDIUM; refresh retries */
-        led_set(255, 0, 0);
         ESP_LOGW(TAG, "no SD card");
     }
 
@@ -62,5 +65,5 @@ void app_main(void) {
     ble_link_start();
     wifi_link_start();
     button_start(&s_set);                        /* only after boot: GPIO0 low at power-on means ROM download mode */
-    lcd_ui_start();                              /* after refresh_start() and net_start(): it samples both */
+    lcd_ui_ready();                              /* after refresh_start() and net_start(): the display samples both from here */
 }

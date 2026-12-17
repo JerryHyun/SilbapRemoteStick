@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "mdns.h"
+#include "lcd_ui.h"
 #include "nvs.h"
 #include "stick_id.h"
 
@@ -29,7 +30,8 @@ static esp_netif_t *s_sta;
 static volatile bool s_on, s_running, s_connected;
 static char s_ip[16], s_host[24];
 static esp_timer_handle_t s_retry, s_dhcp;
-static bool s_stack;                     /* the Wi-Fi driver, netif and mDNS are up (only once Wi-Fi is first on) */
+static bool s_stack;
+static bool s_fail_shown;                /* LE_WIFI_FAILED once per run of failures, not every 5 s retry */                     /* the Wi-Fi driver, netif and mDNS are up (only once Wi-Fi is first on) */
 static char s_id[STICK_ID_LEN + 1];
 
 void net_mac_hex(char out[13]) {
@@ -62,6 +64,7 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         esp_timer_start_once(s_dhcp, (uint64_t)DHCP_MS * 1000);   /* GOT_IP stops it */
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
         esp_timer_stop(s_dhcp);
+        if (s_on && !s_connected && !s_fail_shown) { s_fail_shown = true; lcd_ui_event(LE_WIFI_FAILED); }
         s_connected = false;
         s_ip[0] = 0;
         if (s_on) esp_timer_start_once(s_retry, (uint64_t)RETRY_MS * 1000);
@@ -75,6 +78,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
     snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&e->ip_info.ip));
     esp_timer_stop(s_dhcp);
     s_connected = true;
+    s_fail_shown = false;
     ESP_LOGI(TAG, "online: %s (%s.local)", s_ip, s_host);
 }
 
@@ -170,6 +174,7 @@ esp_err_t net_apply_credentials(const char *ssid, const char *pw) {
     if (e == ESP_OK) {
         memcpy(s_set->wifi_ssid, t.wifi_ssid, sizeof t.wifi_ssid);
         memcpy(s_set->wifi_pw, t.wifi_pw, sizeof t.wifi_pw);
+        s_fail_shown = false;                    /* new credentials: their first failure is shown */
         if (s_running) { wifi_run(false); wifi_run(true); }
         else if (s_on) wifi_run(true);
     }

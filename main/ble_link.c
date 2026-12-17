@@ -7,6 +7,7 @@
 #include "freertos/task.h"
 #include "host/ble_hs.h"
 #include "host/util/util.h"
+#include "lcd_ui.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "proto_cmd.h"
@@ -223,6 +224,9 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
             /* Wrong code, cancel or timeout: the window is OPEN again and the next attempt gets a new code. */
             applink_passkey_result(good, good ? c->peer : NULL, "BLE");
             c->pairing = false;
+            /* The LCD's notice: paired, or the pairing failed after the code was shown (a wrong code, in practice).
+             * A cancel ends in a disconnect instead and shows nothing. */
+            lcd_ui_event(good ? LE_CONNECTED : LE_WRONG_CODE);
         }
         c->authed = good && applink_bonded(c->peer);
         if (ev->enc_change.status == 0 && !c->authed) {

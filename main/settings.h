@@ -18,3 +18,8 @@ void      settings_factory_reset(void);
  * load: leaves *out untouched and returns ESP_ERR_NVS_NOT_FOUND when never saved. */
 esp_err_t settings_load_last_time(int64_t *out);
 esp_err_t settings_save_last_time(int64_t t);
+/* The LCD's rotation (0..3 quarter turns), in its own NVS key "rot" so a short press that turns the picture does not
+ * rewrite the other settings.  load: leaves *out untouched and returns ESP_ERR_NVS_NOT_FOUND when never saved (the
+ * caller's default stays); a stored value above 3 is ignored the same way.  settings_factory_reset erases it. */
+esp_err_t settings_load_rotation(uint8_t *out);
+esp_err_t settings_save_rotation(uint8_t rot);
