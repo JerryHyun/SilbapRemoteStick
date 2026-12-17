@@ -18,6 +18,13 @@ void      rd_revive(void);                    /* power back: I/O works again, no
 long      rd_writes(void);                    /* sector writes since the last rd_reset_count() */
 void      rd_reset_count(void);
 bool      rd_dead(void);
+/* The sector write the cut falls on is not lost but torn (review-3: the cut model's gap): RD_TEAR_HALF lands its
+ * first 256 bytes and keeps the old rest, RD_TEAR_FF / RD_TEAR_00 leave the sector all 0xFF / all 0x00 (an erased or
+ * zeroed page). RD_TEAR_NONE (default): the write is lost whole. Reset by rd_revive. */
+enum { RD_TEAR_NONE, RD_TEAR_HALF, RD_TEAR_FF, RD_TEAR_00 };
+void      rd_tear(int mode);
+/* A transient write error: the n-th sector write from now fails (RES_ERROR), the disk stays alive; -1: never. */
+void      rd_fail_once(long n);
 /* Raw sector access for the checker (bypasses the cut injector). */
 void      rd_read(const rd_img_t *img, uint64_t lba, uint8_t out[512]);
 void      rd_write(rd_img_t *img, uint64_t lba, const uint8_t in[512]);

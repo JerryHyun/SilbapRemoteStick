@@ -32,8 +32,8 @@ void fs_init(const char *root, const char *stick_rel, const fs_hooks_t *h);
  * Does not close catalog files (nothing the disk serves is touched) but does request a refresh. */
 int  fs_mkdir(const char *rel);
 /* Renames rel inside its folder. new_name passes wc_sd_safe_name first (FS_EINVAL if rejected). FS_EEXIST if the
- * name is taken by another entry. A case-only change ("rose.jef" -> "Rose.jef") is a single rename: FatFs
- * accepts a new name that resolves to the same object (see fsops.c), so no temp name is ever left behind. */
+ * name is taken by another entry, FS_EBUSY for the open upload's folder or one above it. Journaled (fcommit.h
+ * fc_relink): a case-only change ("rose.jef" -> "Rose.jef") goes through a reserved name that recovery finishes. */
 int  fs_rename(const char *rel, const char *new_name);
 /* Moves rel into dst_dir_rel under the same name. FS_EINTO_SELF if dst is rel or inside it, FS_EEXIST if the
  * name is taken there, FS_ENOENT if rel or the folder is missing (or dst is not a folder). Moving to the folder

@@ -15,7 +15,8 @@
  *           two entries share a cluster chain (fsio_forget, never unlink, drops the duplicate one).
  *
  * The caller (fsops.c) holds the SD lock for each call and the disk claim (host detached) from begin to the end.
- * One upload at a time. */
+ * One upload at a time. Records carry the identity (first cluster, size, date stamp) of every entry they act on;
+ * recovery acts only on entries that match, so a stale record never touches a file saved later. */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -41,7 +42,26 @@ void fc_abort(fc_up_t *u);                          /* removes the temp and R; N
 /* Finishes or rolls back whatever records say was in progress. Call with the volume mounted, before the host sees it.
  * FS_OK when nothing is left to do. Idempotent: a cut during recovery is recovered by the next call. */
 int  fc_recover(void);
-bool fc_reserved_name(const char *name);           /* ~HLxxxxx.NEW / .OLD: never listed, never addressable */
+bool fc_reserved_name(const char *name);           /* ~HLxxxxx.NEW/.OLD/.MOV, any case: never listed or addressable */
+
+/* Directory changes, each one journaled or ordered so that a cut at any sector (and a second cut inside the recovery)
+ * leaves no two entries on one chain, no folder grown over stale bytes, and the object under exactly one name:
+ *   fc_relink  rename and/or move a file or a folder (record M, the destination given room first; a case-only
+ *              change goes through ~HLxxxxx.MOV). FS_EEXIST when the destination name is another object.
+ *   fc_mkdir   a new folder (its parent given room first; f_mkdir zeroes the new cluster before linking it).
+ *   fc_remove  a file or an empty folder (f_unlink: entry first, chain second). FS_EBUSY for the open upload's folder
+ *              or one above it.
+ * Paths are volume-relative and FAT-safe; same lock and claim rules as the upload. */
+int  fc_relink(const char *src_dir, const char *src_name, const char *dst_dir, const char *dst_name);
+int  fc_mkdir(const char *parent, const char *name);
+int  fc_remove(const char *path);
+/* true when path is the open upload's folder or a folder above it (review-3 I5): it may not be moved or removed. */
+bool fc_path_in_use(const char *path);
+/* true when a record may be left on the card (a cut, or a failed step or drop) and no upload is open. */
+bool fc_records_left(void);
+/* fc_recover when fc_records_left(): called before the host is given the card back, so no record outlives the
+ * operation that wrote it into a time when the machine can change the card (review-3 I4). */
+int  fc_settle(void);
 /* At mount: creates and removes a file in the stick's folder. FS_EROFS when the card refuses (a locked or
  * write-protected card, or one that fails its writes: the card cannot tell us which). */
 int  fc_probe_writable(void);

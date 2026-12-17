@@ -90,21 +90,22 @@ static void p1_zero_byte_replace_n(int fill) {
 }
 static void p1_zero_byte_replace(void) { for (int f = 0; f <= 14; f++) p1_zero_byte_replace_n(f); }
 
-/* P2: a plain cross-folder move (fs_move -> rename -> f_rename), cut at every write; fc_recover runs (it has no
- * record of it). Two entries on one chain afterwards = a cross-link. */
+/* P2: a cross-folder move, cut at every write, then fc_recover. Two entries on one chain afterwards = a cross-link.
+ * On f016c88 MOVE was a plain f_rename with no record (the proof called f_rename); it now goes through fc_relink,
+ * the journaled primitive fs_move uses. */
 static void p2_move_crosslink(void) {
     rd_img_t *b = fresh();
     put("A/장미 Rose design long name.JEF", s_old, sizeof s_old);
     unmount();
     rd_img_t *img = rd_clone(b); rd_use(img); rd_revive(); mount(); rd_reset_count();
-    T_CHECK(f_rename("0:/A/장미 Rose design long name.JEF", "0:/B/장미 Rose design long name.JEF") == FR_OK);
+    T_EQ_INT(fc_relink("A", "장미 Rose design long name.JEF", "B", "장미 Rose design long name.JEF"), FS_OK);
     long total = rd_writes();
     unmount(); rd_free(img);
     int xl = 0;
     for (long k = 0; k <= total; k++) {
         img = rd_clone(b); rd_use(img); rd_revive(); mount(); rd_reset_count();
         rd_cut_after(k);
-        (void)f_rename("0:/A/장미 Rose design long name.JEF", "0:/B/장미 Rose design long name.JEF");
+        (void)fc_relink("A", "장미 Rose design long name.JEF", "B", "장미 Rose design long name.JEF");
         unmount(); rd_revive(); mount();
         (void)fc_recover();
         unmount();
@@ -117,7 +118,7 @@ static void p2_move_crosslink(void) {
 }
 
 /* P3: move a file into a folder whose cluster is exactly full (no free slot, no end mark): FatFs links a new cluster
- * (FAT written) before zeroing it. Cut at every write: garbage entries / cross-links? */
+ * (FAT written) before zeroing it. Cut at every write: garbage entries / cross-links? (fc_relink, as P2.) */
 static void p3_move_into_full_folder(void) {
     rd_img_t *b = fresh();
     /* B: "." ".." + 14 SFN files = 16 slots = one full 512 B cluster */
@@ -125,7 +126,7 @@ static void p3_move_into_full_folder(void) {
     put("A/ROSE.JEF", s_old, sizeof s_old);
     unmount();
     rd_img_t *img = rd_clone(b); rd_use(img); rd_revive(); mount(); rd_reset_count();
-    T_CHECK(f_rename("0:/A/ROSE.JEF", "0:/B/ROSE.JEF") == FR_OK);
+    T_EQ_INT(fc_relink("A", "ROSE.JEF", "B", "ROSE.JEF"), FS_OK);
     long total = rd_writes();
     int n_ok = count_entries("B");
     unmount(); rd_free(img);
@@ -133,7 +134,7 @@ static void p3_move_into_full_folder(void) {
     for (long k = 0; k <= total; k++) {
         img = rd_clone(b); rd_use(img); rd_revive(); mount(); rd_reset_count();
         rd_cut_after(k);
-        (void)f_rename("0:/A/ROSE.JEF", "0:/B/ROSE.JEF");
+        (void)fc_relink("A", "ROSE.JEF", "B", "ROSE.JEF");
         unmount(); rd_revive(); mount();
         (void)fc_recover();
         int n = count_entries("B"), g = count_prefix("B", "GARBAGE");

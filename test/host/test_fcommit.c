@@ -23,6 +23,7 @@ static FATFS s_fs;
 #define DIRP "EMB/Embf"
 static const char *TARGET = "장미 Rose design long name.JEF";
 static uint8_t s_old[1500], s_new[2600];
+static size_t s_nl = sizeof s_new, s_ol = sizeof s_old;               /* the new file's length: larger, smaller, or 0 (review-3 I1) */
 
 static void rdcb(void *ctx, uint64_t lba, uint8_t out[512]) { rd_read((const rd_img_t *)ctx, lba, out); }
 
@@ -101,7 +102,7 @@ static rd_img_t *base(bool fat32, int fill, bool with_old) {
         char p[64]; snprintf(p, sizeof p, DIRP "/SHORT%02d.JEF", i);
         put(p, s_fill_bytes[0], 10);
     }
-    if (with_old) put(DIRP "/장미 Rose design long name.JEF", s_old, sizeof s_old);
+    if (with_old) put(DIRP "/장미 Rose design long name.JEF", s_old, s_ol);
     unmount();
     return img;
 }
@@ -118,8 +119,8 @@ static int op(int kind) {
     fc_up_t *u;
     int rc = fc_begin(DIRP, TARGET, &u);
     if (rc) return rc;
-    for (size_t off = 0; off < sizeof s_new && !rc; off += 1000)
-        rc = fc_write(u, s_new + off, sizeof s_new - off < 1000 ? sizeof s_new - off : 1000);
+    for (size_t off = 0; off < s_nl && !rc; off += 1000)
+        rc = fc_write(u, s_new + off, s_nl - off < 1000 ? s_nl - off : 1000);
     if (!rc) rc = fc_close(u);
     if (!rc) {
         fsio_file_t *f;
@@ -128,8 +129,8 @@ static int op(int kind) {
             uint8_t b[512]; size_t got; uint32_t c = ~0u, want = ~0u; size_t total = 0;
             while (!(rc = fsio_read(f, b, sizeof b, &got)) && got) { crc_cb(&c, b, got); total += got; }
             fsio_close(f);
-            crc_cb(&want, s_new, sizeof s_new);
-            if (!rc && (c != want || total != sizeof s_new)) rc = FS_EIO;
+            crc_cb(&want, s_new, s_nl);
+            if (!rc && (c != want || total != s_nl)) rc = FS_EIO;
         }
     }
     if (rc || kind == OP_ABORT) { fc_abort(u); return rc ? rc : FS_OK; }
@@ -189,8 +190,8 @@ static void check(int kind, bool with_old, bool done, const char *where) {
     T_EQ_INT(fc.errors, 0);
     T_EQ_INT(fc.crosslinks, 0);
     mount();
-    int t = is(DIRP "/장미 Rose design long name.JEF", s_new, sizeof s_new);
-    int o = is(DIRP "/장미 Rose design long name.JEF", s_old, sizeof s_old);
+    int t = is(DIRP "/장미 Rose design long name.JEF", s_new, s_nl);
+    int o = is(DIRP "/장미 Rose design long name.JEF", s_old, s_ol);
     bool ok;
     if (kind == OP_ABORT) ok = with_old ? o == 1 : t == 0;
     else if (kind == OP_REPLACE && with_old) ok = done ? t == 1 : (t == 1 || o == 1);
@@ -257,8 +258,8 @@ static void sweep(bool fat32, int fill, int kind) {
         rd_free(img);
     }
     rd_free(b);
-    printf("  %s fill=%d+%d kind=%d: %ld writes, %d cut runs\n", fat32 ? "FAT32" : "FAT16", fill, s_nsfn, kind, total,
-           s_runs - runs0);
+    printf("  %s fill=%d+%d kind=%d new=%zu B: %ld writes, %d cut runs\n", fat32 ? "FAT32" : "FAT16", fill, s_nsfn, kind,
+           s_nl, total, s_runs - runs0);
 }
 
 static void test_sweeps(void) {
@@ -282,6 +283,23 @@ static void test_sweeps(void) {
                 s_nsfn = cfg[f32][ci][1];
                 sweep(f32, cfg[f32][ci][0], kind);
             }
+    /* Replace with a smaller file and with an empty one (and an empty new file over an empty old one), on layouts
+     * where the entries share a sector and where they do not. An empty file has no cluster: recovery must tell the
+     * new from the old by identity (review-3 I1: a ~HLxxxxx.OLD was left behind). */
+    static const int zcfg[][3] = { {1, 0, 0}, {1, 3, 0}, {1, 13, 0}, {1, 3, 2}, {0, 1, 0}, {0, 15, 1} };
+    static const size_t lens[] = { 700, 0 };
+    for (size_t z = 0; z < sizeof zcfg / sizeof zcfg[0]; z++)
+        for (size_t li = 0; li < 2; li++, idx++) {
+            if (idx % sn != si) continue;
+            s_nsfn = zcfg[z][2];
+            s_nl = lens[li];
+            sweep(zcfg[z][0], zcfg[z][1], OP_REPLACE);
+            sweep(zcfg[z][0], zcfg[z][1], OP_NEW);
+            s_ol = 0;                            /* an empty old file too */
+            sweep(zcfg[z][0], zcfg[z][1], OP_REPLACE);
+            s_ol = sizeof s_old;
+        }
+    s_nl = sizeof s_new;
     s_nsfn = 0;
     printf("  %d cut runs, %d left two entries on one chain before recovery; the folder grew a cluster in %d sweeps\n",
            s_runs, s_dual_states, s_grew);

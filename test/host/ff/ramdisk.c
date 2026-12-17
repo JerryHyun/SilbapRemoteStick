@@ -10,8 +10,9 @@ typedef struct { uint64_t lba; uint8_t d[512]; } sec_t;
 struct rd_img { uint64_t sectors; size_t n, cap; sec_t *s; size_t *h; size_t hcap; };   /* h: open-addressing index+1 */
 
 static rd_img_t *s_img;
-static long s_cut = -1, s_writes;
+static long s_cut = -1, s_writes, s_fail = -1;
 static bool s_dead;
+static int s_tear;
 
 static size_t slot(const rd_img_t *m, uint64_t lba) {
     size_t i = (size_t)((lba * 0x9E3779B97F4A7C15ull) >> 20) & (m->hcap - 1);
@@ -44,7 +45,9 @@ void rd_free(rd_img_t *m) { if (m) { free(m->s); free(m->h); free(m); } }
 void rd_use(rd_img_t *m) { s_img = m; }
 rd_img_t *rd_current(void) { return s_img; }
 void rd_cut_after(long n) { s_cut = n < 0 ? -1 : s_writes + n; }
-void rd_revive(void) { s_dead = false; s_cut = -1; }
+void rd_revive(void) { s_dead = false; s_cut = -1; s_tear = RD_TEAR_NONE; s_fail = -1; }
+void rd_tear(int mode) { s_tear = mode; }
+void rd_fail_once(long n) { s_fail = n < 0 ? -1 : s_writes + n; }
 long rd_writes(void) { return s_writes; }
 void rd_reset_count(void) { s_writes = 0; }
 bool rd_dead(void) { return s_dead; }
@@ -80,7 +83,18 @@ DRESULT ff_disk_write(BYTE pdrv, const BYTE *buf, LBA_t sector, UINT count) {
     if (pdrv || !s_img || s_dead) { if (getenv("FC_DEBUG")) fprintf(stderr, "rd: write while dead\n"); return RES_ERROR; }
     for (UINT i = 0; i < count; i++) {                  /* sector by sector: a cut can fall inside a multi-sector write */
         if (sector + i >= s_img->sectors) { if (getenv("FC_DEBUG")) fprintf(stderr, "rd: write past the end %llu\n", (unsigned long long)(sector + i)); return RES_PARERR; }
-        if (s_cut >= 0 && s_writes >= s_cut) { s_dead = true; return RES_ERROR; }
+        if (s_fail >= 0 && s_writes == s_fail) { s_fail = -1; s_writes++; return RES_ERROR; }   /* counted, not written */
+        if (s_cut >= 0 && s_writes >= s_cut) {
+            if (!s_dead && s_tear != RD_TEAR_NONE) {
+                uint8_t t[512];
+                rd_read(s_img, sector + i, t);
+                if (s_tear == RD_TEAR_HALF) memcpy(t, buf + 512 * i, 256);
+                else memset(t, s_tear == RD_TEAR_FF ? 0xFF : 0x00, 512);
+                rd_write(s_img, sector + i, t);
+            }
+            s_dead = true;
+            return RES_ERROR;
+        }
         rd_write(s_img, sector + i, buf + 512 * i);
         s_writes++;
     }

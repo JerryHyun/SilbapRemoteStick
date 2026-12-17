@@ -3,12 +3,12 @@
  * - rename never replaces: f_rename returns FR_EXIST when the new name is taken by another object (src/ff.c
  *   f_rename), mapped to EEXIST by vfs/vfs_fat.c fresult_to_errno; so every target is probed with stat first,
  *   under the lock, and conflicts are resolved here;
- * - name lookups are case-insensitive, so stat("Rose.jef") finds "rose.jef". A case-only rename is one rename():
- *   vfs/vfs_fat.c vfs_fat_rename (lines 873-886) passes it straight to f_rename, which treats a new name that
- *   resolves to the same object as free (src/ff.c f_rename, FAT branch lines 5233-5241: FR_NO_FILE -> register the
- *   new entry, drop the old one) and returns FR_EXIST only for another object. vfs_fat_stat leaves st_ino 0
- *   (update_stat_struct memsets the struct), so fs_rename lets f_rename decide on FAT and compares inodes on a
- *   POSIX host, where rename would replace the target;
+ * - name lookups are case-insensitive, so stat("Rose.jef") finds "rose.jef". vfs_fat_stat leaves st_ino 0
+ *   (update_stat_struct memsets the struct), so fs_rename lets fc_relink decide on FAT (a case-only change goes
+ *   through a reserved name, fcommit.c) and compares inodes on a POSIX host, where rename would replace the target;
+ * - every change of a directory entry (mkdir, rename, move, remove) goes through fcommit's journaled or ordered
+ *   primitives (fc_mkdir, fc_relink, fc_remove), never through the POSIX calls, so the folder that gains an entry is
+ *   given room first and a cut never leaves two entries on one chain (review-3 M2);
  * - utime() is implemented (vfs/vfs_fat.c vfs_fat_utime -> f_utime: local time, 2 s steps, 1980 or later);
  * - readdir fills d_type (vfs_fat_readdir_r: DT_DIR / DT_REG); opendir takes no file slot (ff_memalloc), and an
  *   upload keeps exactly one fd open (max_files is 6). */
@@ -120,7 +120,7 @@ static int mkdir_impl(const char *rel) {
     if (!wc_sd_safe_name(base, w->name, sizeof w->name) || !absp(w->a, w->rel, w->name)) goto out;
     activity();                                          /* the machine and the web share the volume */
     lock();
-    rc = mkdir(w->a, 0775) ? map_errno(errno) : FS_OK;   /* EEXIST (also a case variant on FAT), ENOENT without parent */
+    rc = fc_mkdir(w->rel, w->name);                      /* EEXIST (also a case variant on FAT), ENOENT without parent */
     unlock();
     if (rc == FS_OK) changed();                          /* the folder shows up on the disk; nothing served is touched */
 out:
@@ -156,7 +156,7 @@ static int rename_impl(const char *rel, const char *new_name) {
     else if (same) rc = FS_OK;                           /* nothing to do */
     else if (stat(w->b, &sb) == 0 && sa.st_ino != 0 && (sa.st_ino != sb.st_ino || sa.st_dev != sb.st_dev))
         rc = FS_EEXIST;                                  /* POSIX host: another entry, which rename would replace */
-    else { close_cat(); rc = rename(w->a, w->b) ? map_errno(errno) : FS_OK; }   /* FAT (st_ino 0): f_rename decides */
+    else { close_cat(); rc = fc_relink(w->rel, base, w->rel, w->name); }   /* journaled (fcommit.h) */
     unlock();
     if (rc == FS_OK && !same) changed();
 out:
@@ -194,7 +194,7 @@ static int move_impl(const char *rel, const char *dst_dir_rel) {
     if (stat(w->a, &st) || !is_dir(w->t)) rc = FS_ENOENT;
     else if (same) rc = FS_OK;
     else if (stat(w->b, &st) == 0) rc = FS_EEXIST;
-    else { close_cat(); rc = rename(w->a, w->b) ? map_errno(errno) : FS_OK; }
+    else { close_cat(); rc = fc_relink(w->rel, base, w->dst, base); }   /* journaled, destination given room first */
     unlock();
     if (rc == FS_OK && !same) changed();
 out:
@@ -239,9 +239,9 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
         size_t len = strlen(p);
         if (n == 0) {
             lock(); close_cat();
-            int r = rmdir(p), er = errno;
+            int r = fc_remove(p + strlen(s_root) + 1);
             unlock();
-            if (r) { rc = map_errno(er); if (rc == FS_ENOENT || rc == FS_EEXIST) rc = FS_EIO; break; }
+            if (r) { rc = r; if (rc == FS_ENOENT || rc == FS_EEXIST) rc = FS_EIO; break; }
             *any = true;
             if (len <= base_len) break;
             *strrchr(p, '/') = 0;                        /* climb back to the parent */
@@ -257,10 +257,10 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
             if (dir) { if (sub < 0) sub = i; }
             else {
                 lock(); close_cat();
-                int r = unlink(p), er = errno;
+                int r = fc_remove(p + strlen(s_root) + 1);
                 unlock();
                 if (!r) { (*files)++; progress = *any = true; }
-                else if (map_errno(er) == FS_EROFS) denied = true;
+                else if (r == FS_EROFS) denied = true;
             }
             p[len] = 0;
         }
@@ -287,7 +287,7 @@ static int delete_impl(const char *rel, uint32_t *removed_files) {
     if (stat(w->a, &st)) { rc = FS_ENOENT; unlock(); goto out; }
     if (!S_ISDIR(st.st_mode)) {
         close_cat();
-        rc = unlink(w->a) ? map_errno(errno) : FS_OK;
+        rc = fc_remove(w->rel);
         unlock();
         if (rc == FS_OK) { files = 1; any = true; }
         goto out;

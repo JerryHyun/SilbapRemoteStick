@@ -85,7 +85,8 @@ int fsio_stat(const char *path, fsio_stat_t *st) {
     st->is_dir = S_ISDIR(s.st_mode);
     st->size = (uint64_t)s.st_size;
     st->read_only = !(s.st_mode & S_IWUSR);
-    st->cluster = st->is_dir || !s.st_size ? 0 : (uint32_t)s.st_ino;
+    st->cluster = !st->is_dir && !s.st_size ? 0 : (uint32_t)s.st_ino;
+    st->stamp = (uint32_t)s.st_mtime;
     return FS_OK;
 }
 int fsio_rename(const char *from, const char *to) {
@@ -98,8 +99,11 @@ int fsio_rename(const char *from, const char *to) {
 int fsio_unlink(const char *path) {
     char p[1024];
     if (!mk(p, sizeof p, path)) return FS_EINVAL;
+    struct stat s;
+    if (stat(p, &s) == 0 && S_ISDIR(s.st_mode)) return rmdir(p) ? map(errno) : FS_OK;   /* f_unlink: empty folders too */
     return unlink(p) ? map(errno) : FS_OK;
 }
+/* POSIX rename is atomic: the two-entry state fsio_forget exists for never occurs here. */
 int fsio_forget(const char *path) { return fsio_unlink(path); }
 int fsio_set_hidden(const char *path, bool hidden) { (void)path; (void)hidden; return FS_OK; }
 int fsio_set_mtime(const char *path, int64_t t) {
@@ -144,5 +148,5 @@ int fsio_dir_layout(const char *dir, uint32_t *nclus, uint8_t **slots, size_t *n
     *nclus = 0; *slots = NULL; *nslots = 0;     /* a POSIX folder never needs room made */
     return FS_OK;
 }
-int fsio_dir_zero_after(const char *dir, uint32_t keep) { (void)dir; (void)keep; return FS_OK; }
-int fsio_dir_clusters(const char *dir, uint32_t *nclus) { (void)dir; *nclus = 0; return FS_OK; }
+int fsio_dir_extend(const char *dir) { (void)dir; return FS_OK; }
+int fsio_set_dotdot(const char *dir, const char *parent) { (void)dir; (void)parent; return FS_OK; }
