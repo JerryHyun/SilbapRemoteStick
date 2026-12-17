@@ -400,7 +400,9 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
     /* Re-read the FAT the host may have changed since the last coherency re-mount: the writer must allocate from
      * the volume as it is now, not from FatFs's cached view. Taken under sdcard_lock, so an in-flight READ10 or
      * WRITE10 has finished first. */
-    if (!prep && sdcard_remount() != ESP_OK) {
+    /* Card preparation re-mounts a usable volume too and counts it below: card_prep.c formats only a card with no
+     * user file (review-4 S5). */
+    if ((!prep || s_fs_ok) && sdcard_remount() != ESP_OK) {
         ESP_LOGW(TAG, "exclusive: re-mount failed; giving the disk back");
         if (rp_attach(false, sdcard_present()) == RP_ATTACH_GONE) sd_gone();   /* no medium, not a failing READY */
         else fs_broken();
@@ -414,6 +416,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
         return DG_BUSY_STICK;
     }
     s_last_remount_ms = now;
+    if (prep && s_fs_ok) count_volume();
     ESP_LOGI(TAG, "exclusive: host detached for a dongle-side change");
     return DG_GO;
 }

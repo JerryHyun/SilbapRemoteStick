@@ -96,6 +96,8 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) 
         if (g != DG_GO) return g == DG_BUSY_HOST ? PR_BUSY_MACHINE : g == DG_BUSY_WRITER ? PR_BUSY_OTHER_DEVICE
                                                                                          : PR_BUSY_STICK;
         claimed = true;
+        refresh_status(&st);                     /* counted just now, with the host away (review-4 S5) */
+        if (st.fs_ok && st.files) { refresh_exclusive_end(); return PR_EXISTS; }   /* never erase designs */
     }
     prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .why = ESP_FAIL };
     esp_err_t e = sdcard_raw_prepare(prep_fn, &p);

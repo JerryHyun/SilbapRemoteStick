@@ -323,7 +323,7 @@ static void test_attach_remount_fails(void) {
 static void test_prep(void) {
     reset();
     T_EQ_INT(refresh_exclusive_begin_prep(), DG_GO);
-    LOG_IS("st:BUSY vbus0 busy:2");                    /* no re-mount first: the card is about to be rewritten */
+    LOG_IS("st:BUSY vbus0 busy:2 remount");            /* re-mounted and counted: only a card without files is prepared (S5) */
     log_clear();
     g_serial = SERIAL_B;                               /* the section wrote a new volume */
     refresh_exclusive_end();
@@ -411,7 +411,29 @@ static void test_sd_gone(void) {
     check_vbus_back();
 }
 
+/* review-4 S5: card preparation formats only a card with no user file. Its claim re-mounts a usable volume and counts
+ * it with the host away (card_prep.c refuses on files > 0); a re-mount that fails (a card swapped a moment ago, not
+ * initialised yet) gives the disk back and refuses. A broken volume is not re-mounted (nothing readable to keep). */
+static void test_prep_counts_the_card(void) {
+    reset();
+    T_EQ_INT(refresh_exclusive_begin_prep(), DG_GO);
+    T_CHECK(strstr(g_log, "vbus0") && strstr(g_log, "remount"));
+    refresh_exclusive_end();
+    check_vbus_back();
+    reset();
+    fail_remounts(1);
+    T_EQ_INT(refresh_exclusive_begin_prep(), DG_BUSY_STICK);
+    check_vbus_back();
+    reset();
+    s_fs_ok = false;
+    T_EQ_INT(refresh_exclusive_begin_prep(), DG_GO);
+    T_CHECK(!strstr(g_log, "remount"));
+    refresh_exclusive_end();
+    check_vbus_back();
+}
+
 int main(void) {
+    T_RUN(test_prep_counts_the_card);
     T_RUN(test_begin_host_busy);
     T_RUN(test_begin_end_quiet);
     T_RUN(test_nested);
