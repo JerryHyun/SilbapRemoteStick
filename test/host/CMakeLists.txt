@@ -22,7 +22,9 @@ add_test(NAME test_timekeep COMMAND test_timekeep)
 add_test(NAME stack_budget COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/test_stack_budget.py ${CMAKE_SOURCE_DIR}/../..)
 # The real stack gate (review-3 M1): frame sizes and the call graph of the firmware build in ../../build (skipped when
 # there is no firmware build). Needs xtensa-esp32s3-elf-objdump on PATH for the libc frames (export.sh).
-add_test(NAME stack_gate COMMAND sh -c "if [ -d ${CMAKE_SOURCE_DIR}/../../build/esp-idf/main ]; then python3 -I ${CMAKE_SOURCE_DIR}/../../tools/stack_gate.py ${CMAKE_SOURCE_DIR}/../../build; else exit 77; fi")
+# Skipped (not passed) without a firmware build or without the toolchain's objdump: the gate itself refuses to run
+# without the ELF frames.
+add_test(NAME stack_gate COMMAND sh -c "if [ -d ${CMAKE_SOURCE_DIR}/../../build/esp-idf/main ] && command -v xtensa-esp32s3-elf-objdump >/dev/null; then python3 -I ${CMAKE_SOURCE_DIR}/../../tools/stack_gate.py ${CMAKE_SOURCE_DIR}/../../build; else exit 77; fi")
 set_tests_properties(stack_gate PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_fsops test_fsops.c ../../main/fsops.c ../../main/fcommit.c fsio_posix.c)
 target_include_directories(test_fsops PRIVATE ../../main)
