@@ -42,6 +42,13 @@ static int is(const char *path, const uint8_t *p, size_t n) {
     return ok ? 1 : -1;
 }
 static bool isdir(const char *path) { FILINFO fi; char a[300]; snprintf(a, sizeof a, "0:/%s", path); return f_stat(a, &fi) == FR_OK && (fi.fattrib & AM_DIR); }
+/* Diagnostics for a failed check: every entry of a folder with its short name, size and first cluster. */
+static void dump(const char *dir) {
+    FF_DIR d; FILINFO fi; char a[300]; snprintf(a, sizeof a, "0:/%s", dir);
+    if (f_opendir(&d, a) != FR_OK) { printf("    /%s: cannot open\n", dir); return; }
+    while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) printf("    /%s: '%s' (%s) %lu B\n", dir, fi.fname, fi.altname, (unsigned long)fi.fsize);
+    f_closedir(&d);
+}
 static int count(const char *dir, const char *pre) {
     FF_DIR d; FILINFO fi; int n = 0; char a[300]; snprintf(a, sizeof a, "0:/%s", dir);
     if (f_opendir(&d, a) != FR_OK) return 0;
@@ -193,7 +200,10 @@ static int verify(const case_t *c, bool done, const char *where, bool quiet) {
     }
     int recs = count(".hooploop", "RECV") + count(".hooploop", "COMMIT") + count(".hooploop", "MOVE");
     if (recs) { bad++; if (!quiet) printf("  %s: %d record(s) left\n", where, recs); }
-    if (!c->ok(done)) { bad++; if (!quiet) printf("  %s: the object is not under exactly one name (done=%d)\n", where, (int)done); }
+    if (!c->ok(done)) {
+        bad++;
+        if (!quiet) { printf("  %s: the object is not under exactly one name (done=%d)\n", where, (int)done); dump("A"); }
+    }
     if (!others_ok()) { bad++; if (!quiet) printf("  %s: another file changed\n", where); }
     unmount();
     return bad;
@@ -244,10 +254,11 @@ static int sweep(const case_t *c, int tear, bool quiet) {
         if (rr != FS_OK && !quiet) printf("  %s: recovery %d\n", where, rr);
         bad += v ? 1 : 0;
         s_runs++;
-        for (long j = 0; j < rw && !tear; j++) {      /* the second cut, inside the recovery */
+        for (long j = 0; j < rw; j++) {               /* the second cut (torn the same way), inside the recovery */
             rd_img_t *r2 = rd_clone(after);
             rd_use(r2); rd_revive(); mount(); rd_reset_count();
             fc_init(".hooploop");
+            rd_tear(tear);
             rd_cut_after(j);
             (void)fc_recover();
             unmount(); rd_revive(); mount();
@@ -279,7 +290,10 @@ static void test_cut_every_sector(void) {
         }
     }
     printf("  %ld cut runs; %d cuts left two entries on one chain before recovery\n", s_runs, s_dual);
-    T_CHECK(s_dual > 0);                         /* the sweep reached the rename window the record exists for */
+    /* Without the metadata journal the sweep must reach the rename window the record exists for. With it, f_rename's
+     * one sync is one atomic group and the window cannot be seen: the record logic is then proved by the
+     * RD_NOJOURNAL=1 run of this test (ctest test_dirops_nojournal), which is also the internal-flash variant. */
+    if (getenv("RD_NOJOURNAL")) T_CHECK(s_dual > 0);
 }
 
 /* Torn sectors: not part of the guarantee (a torn FAT or directory sector can destroy entries no software can bring
@@ -291,11 +305,12 @@ static void test_torn_sectors(void) {
     for (int m = 0; m < 3; m++) {
         int tot = 0;
         for (int i = 0; i < NCASES; i++) {
-            int bad = sweep(&CASES[i], modes[m], true);
+            int bad = sweep(&CASES[i], modes[m], !getenv("DIROPS_TORN_V"));
             if (bad) printf("  torn %-4s %-32s %d bad cut point(s)\n", mn[m], CASES[i].name, bad);
             tot += bad;
         }
         printf("  torn %s: %d bad cut point(s) over all cases\n", mn[m], tot);
+        if (!getenv("RD_NOJOURNAL")) T_EQ_INT(tot, 0);   /* the metadata journal makes a torn sector a whole one */
     }
 }
 
@@ -453,6 +468,6 @@ int main(void) {
     T_RUN(test_cut_every_sector);
     T_RUN(test_transient_errors);
     T_RUN(test_record_folder_gone);
-    if (getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);
+    if (!getenv("RD_NOJOURNAL") || getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);   /* measured only, without the journal */
     T_DONE();
 }

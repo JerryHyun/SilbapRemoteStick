@@ -351,6 +351,7 @@ checks again (a second cut inside recovery: it must be idempotent):
 | `test_fcommit` | send, replace with larger / smaller / 0-byte, 0-byte over 0-byte, abort; folders with free slots and folders whose last cluster is full; long and 8.3 names; data area pre-filled with old directory entries (~8.6k cut runs) |
 | `test_dirops` | rename in a folder, case-only rename, move to another folder, move into a folder whose last cluster is full (long and 8.3 names), folder move (its ".." rewritten), folder move to the root, mkdir, mkdir into a full folder, delete file, delete empty folder (499 cut runs + every recovery write cut again); a single failed write at every position of a replace and a move (transient error, not a cut), with the host given the card back before and after `fc_settle` |
 | `test_review3` | the reviewer's five proofs P1-P5 (stale records, cross-folder move, full destination, reserved-name aliases, stack) |
+| `test_mjournal` | the metadata journal alone: a group cut and torn (half, 0xFF, 0x00) at every write and its replay cut again; order against data writes; a failed replay finished before a host write |
 
 **Names the stick creates.** All are 8.3 names without a long-name entry, starting with `~HL`. They are refused as
 app paths in any case and with trailing dots or spaces (`~hl0001a.new. ` is the same entry to FAT; review-3 I6),
@@ -470,22 +471,51 @@ moved or deleted while the send is open: the protocol answers IN_USE (35; review
 `f_chmod`/`f_utime` (`sync_fs`, then `disk_ioctl(CTRL_SYNC)`). `fsio_forget`, `fsio_set_dotdot` and
 `fsio_dir_extend` write through FatFs's window (or around it, invalidating it) and sync the same way.
 
-**What the cut model covers, and what it does not.** The RAM disk cuts between whole 512-byte sector writes, in
-the order FatFs issues them. Claimed safe, and swept: any cut between sector writes, a second cut at any write of
-the recovery, a single failed write at any point (transient error). Not covered, stated honestly:
+**Torn sectors: the metadata journal (`main/mjournal.c`).** The file-level design above is proved against a cut
+between whole sector writes. A card that loses power inside a sector write can leave that sector half old and half
+new, or all 0xFF or 0x00; a torn FAT or directory sector destroys entries no file-level recovery can bring back, and
+a sector holds the entries and FAT links of other files too. Measured without the journal (`RD_NOJOURNAL=1
+DIROPS_TORN=1 test_dirops`): of the 499 cut points of the operations, a half-torn sector broke the invariant at 1 (a
+rename inside one folder: FatFs writes the new entry and the removal of the old one in the same sector, and the tear
+kept neither), an all-0xFF sector at 55 and an all-0x00 sector at 55; counting the recovery's own writes torn as well,
+5, 121 and 121 runs went bad.
 
-- *Torn sectors.* A card that loses power inside a sector write may leave that sector half old, half new, or (on
-  cards that erase first) all 0xFF or all 0x00. `test_dirops` with `DIROPS_TORN=1` measures it: of the 499 cut
-  points, a sector torn half-and-half broke the invariant at 1 (a rename in one folder: the directory sector held
-  half of the new entry), all-0xFF at 55 and all-0x00 at 55, all of them a torn FAT or directory sector. No FAT
-  design without a second copy of each directory sector survives that, and FatFs has none; the records themselves
-  survive tears (CRC). The protection against it is the card's own power-fail handling, which SD cards do not
-  promise.
-- *Reordered writes.* The model assumes the card commits sector writes in the order they were issued. FatFs issues
-  CTRL_SYNC (CMD13 busy wait) at the end of every operation, so reordering inside one operation is the card
-  controller's business; most cards keep order, none promise it.
-- *Neighbour corruption.* A cut during a flash-page program can damage other sectors of the same erase block
-  (pages written earlier). Not modelled.
+So every single-sector write of FatFs (FAT, directory, FSINFO, boot sector: FatFs writes metadata only through its
+one-sector window) goes through a redo journal between FatFs and the card. The writes of one FatFs operation are held
+in RAM (a group of at most 24 sectors, served to reads from there) and committed at its CTRL_SYNC, when the group is
+full, and before any multi-sector write (file data must not overtake the metadata issued before it):
+
+| # | Commit step | A cut or tear here leaves | Next mount |
+|---|---|---|---|
+| 1 | the images to card sectors 1025.. (the gap before the partition, never seen by the host) | home sectors untouched, no valid header | nothing: the group never happened |
+| 2 | header at card sector 1024: `"HLMJ"`, version, count, sequence, home LBAs, CRC-32 over header and images; sync | torn header: CRC fails | nothing |
+| 3 | the images to their home sectors; sync | some home sectors new, one maybe torn | replay: all images written home again |
+| 4 | the header cleared (one zeroed sector); sync | torn header: CRC fails | nothing (step 3 had finished) |
+
+The replay runs in the diskio's `disk_initialize`, i.e. at every FatFs mount, before FatFs reads a sector, and is
+itself idempotent (a cut inside it is replayed again). A replay whose writes fail is kept and finished before any
+other write, including the host's raw writes over USB (`sdcard_write` commits or finishes the journal first), so no
+replay can later undo a host write. The effect: each group is all-or-nothing and groups land in order, so a torn
+metadata sector is never seen, and the whole-sector cut model the recovery is proved against holds on a card that
+tears. With the journal the same sweep has 0 bad cut points in all three tear modes (`test_dirops` runs them on every
+build, the recovery's own writes torn too), and `test_fcommit` runs whole under `RD_TEAR=half|ff|00`. The record
+logic is still proved without the journal (`RD_NOJOURNAL=1` runs of `test_dirops` and `test_fcommit`), which is what
+the internal-flash variant and a card whose partition starts below LBA 1049 get.
+
+Cost: each FatFs operation writes its metadata twice plus two header writes; a 300 KB send adds about 40 sector
+writes. RAM: 12.5 KiB static.
+
+**What the model still does not cover, stated honestly.**
+
+- *Multi-sector writes torn.* File data and FatFs zeroing a new folder's cluster are written directly. Both are
+  written before anything points at them (the temp is unlinked if the send did not finish; the folder entry comes
+  after the zeroing), so a tear there is a cut before that step.
+- *Reordered writes.* The model assumes the card commits writes in the order issued across a completed busy wait
+  (each sync is a CMD13 after the card left busy). Most cards keep that order; none promise it.
+- *Neighbour corruption.* A cut during a flash-page program can damage other sectors of the same erase block (pages
+  written earlier, possibly long ago). Not modelled; no FAT-level design can defend against it.
+- *A card moved elsewhere between a cut and the next mount on the stick* and changed there can have a few metadata
+  sectors rewritten by the replay; the window is the milliseconds of one commit.
 - *The machine writing at the same time.* Excluded by the disk gate: the host is detached for every change (7.1).
 
 **Conflict policy (M3).** "Do not replace" (onc 0) is decided at step 4, on the volume as it is after the drive was
@@ -513,11 +543,15 @@ no recursion; paths, records and FatFs scratch (`FILINFO`, directory objects) ar
 of the storage paths (fsops hooks, the store table, FatFs diskio, the SD host table), and fails when a task's
 deepest chain into storage, plus 512 B for the context frame, exceeds 60 % of its stack, or when a storage chain has
 recursion, a dynamic frame or an unresolved indirect call. It runs as the host test `stack_gate` when `build/`
-exists. Last run: main 3392 B of 8192 (41 %), refresh 3488 B of 8192 (43 %), applink 4128 B of 8192 (50 %), wifilink
-2608 B of 6144 (42 %); the worst chains include the assert/abort tail of the FreeRTOS port, which is conservative.
+exists. Only objects the linker used are read (a library's unused copy of a callback must not lend its edges), and
+an indirect-call target that is not in the build fails the gate. Last run: main 3648 B of 8192 (45 %), refresh 3616
+B of 8192 (44 %), applink 4304 B of 8192 (53 %), wifilink 2608 B of 6144 (42 %), TinyUSB 3520 B of 6144 (57 %; it
+runs READ10/WRITE10 on the card and was at 86 % of the default 4 KiB); the worst chains include the assert/abort
+tail of the FreeRTOS port, which is conservative.
 On the device, `stack_mark()` logs a task's stack high-water mark whenever it reaches a new low, at the end of boot
 (main task, after the mount's recovery), after every mount-time recovery on a card insert (refresh task) and after
-each app command (applink task): `I (..) stack: applink after a command: 3312 B never used (lowest so far)`.
+each app command (applink task) and after each host WRITE10 (TinyUSB task): `I (..) stack: applink after a command:
+3312 B never used (lowest so far)`.
 
 ## 6. Pairing, bonds and identity
 
@@ -873,7 +907,10 @@ Serial log at 115200 (`idf.py monitor`, or any terminal on the USB-serial port o
 1. **Stack marks.** Boot with a card: look for `stack: main at the end of boot: N B never used` and `stack: main after
    recovery: …`. Send ten designs (one replace, one 0-byte file, one move into another folder): look for
    `stack: applink after a command: N B never used (lowest so far)`. Pass: every N >= 2048 (the gate predicts about
-   4000 for applink, 4700 for main). Pull and re-insert the card: `stack: refresh after recovery: N` >= 2048.
+   3900 for applink, 4500 for main). Pull and re-insert the card: `stack: refresh after recovery: N` >= 2048. Copy
+   a large folder to the stick from a PC: `stack: TinyUSB after a WRITE10: N` >= 2048.
+7. **Metadata journal.** After any power cut, the log line `metadata journal: a group cut by power loss was written
+   home` may appear once at the next boot; `metadata journal: replay failed` must never appear with a good card.
 2. **Card swap without unplug.** With the stick plugged into a PC: open the drive, swap the card for another one,
    wait 6 s. Pass: the log shows `SD card removed`, `SD card inserted`, `replug (another card)`; the PC shows the new
    card's files (not the old card's) without unplugging; copy a file to it and check it on another reader. Repeat on

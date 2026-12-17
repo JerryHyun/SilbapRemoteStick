@@ -1,6 +1,7 @@
 #include "sdcard.h"
 #include "board.h"
 #include "partition_card.h"
+#include "mjournal.h"
 #include "driver/sdmmc_host.h"
 #include "esp_vfs_fat.h"
 #include "diskio_impl.h"
@@ -57,14 +58,31 @@ static esp_err_t med_write(const void *buf, uint32_t lba, uint32_t n) {
 #endif
     return s_card ? sdmmc_write_sectors(s_card, buf, (size_t)lba + s_vol.first_lba, n) : ESP_ERR_INVALID_STATE;
 }
+/* The host's raw sector access (USB MSC). FatFs's metadata journal (mjournal.h) has normally committed everything
+ * at the end of the last FatFs call; a group left by a call that failed half-way is committed first, so the host
+ * reads what FatFs believes is on the card and no later commit or replay can overwrite a host write. */
 esp_err_t sdcard_read(void *buf, uint32_t lba, uint32_t n) {
     if (!mounted() || (uint64_t)lba + n > s_vol.sectors) return ESP_ERR_INVALID_ARG;
+    if (s_card && mj_attached() && mj_flush() != 0) return ESP_FAIL;
     return med_read(buf, lba, n);
 }
 esp_err_t sdcard_write(const void *buf, uint32_t lba, uint32_t n) {
     if (!mounted() || (uint64_t)lba + n > s_vol.sectors) return ESP_ERR_INVALID_ARG;
+    if (s_card && mj_attached() && mj_flush() != 0) return ESP_FAIL;
     return med_write(buf, lba, n);
 }
+
+/* The journal's device: absolute card sectors (the journal area lies outside the volume window). */
+static int mj_dev_read(void *ctx, uint32_t lba, void *b, uint32_t n) {
+    (void)ctx;
+    return s_card && sdmmc_read_sectors(s_card, b, lba, n) == ESP_OK ? 0 : -1;
+}
+static int mj_dev_write(void *ctx, uint32_t lba, const void *b, uint32_t n) {
+    (void)ctx;
+    return s_card && sdmmc_write_sectors(s_card, b, lba, n) == ESP_OK ? 0 : -1;
+}
+/* sdmmc_write_sectors returns once the card left its busy state; CMD13 confirms it is in transfer state again. */
+static int mj_dev_sync(void *ctx) { (void)ctx; return s_card && sdmmc_get_status(s_card) == ESP_OK ? 0 : -1; }
 bool sdcard_internal(void) { return s_internal; }
 
 /* ---- ff_diskio implementation over a window of the card ----
@@ -76,7 +94,13 @@ bool sdcard_internal(void) { return s_internal; }
 static DSTATUS vol_initialize(BYTE pdrv) {
     (void)pdrv;
     if (s_internal) return 0;
-    return (s_card && sdmmc_get_status(s_card) == ESP_OK) ? 0 : STA_NOINIT;
+    if (!s_card || sdmmc_get_status(s_card) != ESP_OK) return STA_NOINIT;
+    /* Every mount: a journal group a power cut left on the card is written home before FatFs reads anything. */
+    int r = mj_attached() ? mj_mount() : 0;
+    if (r < 0) { ESP_LOGE(TAG, "metadata journal: replay failed; the volume is not mounted"); return STA_NOINIT; }
+    if (r == 1) ESP_LOGW(TAG, "metadata journal: a group cut by power loss was written home");
+    if (r == 2) ESP_LOGW(TAG, "metadata journal: left by a volume that was re-formatted since; discarded");
+    return 0;
 }
 
 static DSTATUS vol_status(BYTE pdrv) {
@@ -103,7 +127,8 @@ static DRESULT vol_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count) {
     (void)pdrv;
     if (!mounted()) return RES_NOTRDY;
     if (!vol_in_range(sector, count)) return RES_PARERR;
-    esp_err_t err = med_read(buff, sector, count);
+    esp_err_t err = s_card && mj_attached() ? (mj_read(sector, buff, count) ? ESP_FAIL : ESP_OK)
+                                            : med_read(buff, sector, count);
     if (err != ESP_OK) { ESP_LOGE(TAG, "read lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
@@ -112,7 +137,8 @@ static DRESULT vol_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count) 
     (void)pdrv;
     if (!mounted()) return RES_NOTRDY;
     if (!vol_in_range(sector, count)) return RES_PARERR;
-    esp_err_t err = med_write(buff, sector, count);
+    esp_err_t err = s_card && mj_attached() ? (mj_write(sector, buff, count) ? ESP_FAIL : ESP_OK)
+                                            : med_write(buff, sector, count);
     if (err != ESP_OK) { ESP_LOGE(TAG, "write lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
@@ -120,8 +146,8 @@ static DRESULT vol_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count) 
 static DRESULT vol_ioctl(BYTE pdrv, BYTE cmd, void *buff) {
     (void)pdrv;
     switch (cmd) {
-        case CTRL_SYNC:
-            return RES_OK;
+        case CTRL_SYNC:                  /* the end of a FatFs operation: its metadata group is committed */
+            return s_card && mj_attached() && mj_flush() != 0 ? RES_ERROR : RES_OK;
         case GET_SECTOR_COUNT:
             *(DWORD *)buff = s_vol.sectors;
             return RES_OK;
@@ -307,6 +333,13 @@ static esp_err_t card_mount(void) {
     e = ff_diskio_get_drive(&pdrv);
     if (e != ESP_OK) { ESP_LOGE(TAG, "no free FatFs drive"); goto fail; }
     s_pdrv = pdrv;
+    if (s_vol.first_lba > MJ_LBA + MJ_CAP) {    /* the gap before the partition holds the metadata journal */
+        mj_dev_t jd = { mj_dev_read, mj_dev_write, mj_dev_sync, NULL, s_vol.first_lba, MJ_LBA };
+        mj_attach(&jd);
+    } else {
+        ESP_LOGW(TAG, "partition at lba %lu leaves no room for the metadata journal: torn sectors are not covered",
+                 (unsigned long)s_vol.first_lba);
+    }
     ff_diskio_register(pdrv, &s_vol_impl);
     diskio_up = true;
     s_card = card;                       /* the diskio callbacks need it from here on */
@@ -356,6 +389,7 @@ fail:
      * card->host is copied in by sdmmc_card_init and is zero before that. */
     if (vfs_up) esp_vfs_fat_unregister_path(SD_MOUNT);
     if (diskio_up) ff_diskio_unregister(s_pdrv);
+    mj_detach();
     s_pdrv = FF_DRV_NOT_USED;
     s_fs = NULL;
     s_card = NULL;
@@ -426,6 +460,8 @@ void sdcard_unmount(void) {
 #endif
     if (s_card) {
         char drv[3] = { (char)('0' + s_pdrv), ':', 0 };
+        if (mj_attached() && mj_flush() != 0) ESP_LOGW(TAG, "metadata journal: last group not committed (card gone?)");
+        mj_detach();
         f_mount(NULL, drv, 0);                 /* flush and detach the FATFS object */
         ff_diskio_unregister(s_pdrv);
         esp_vfs_fat_unregister_path(SD_MOUNT);
