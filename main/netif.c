@@ -107,7 +107,7 @@ void net_start(settings_t *s, bool forced_setup) {
     esp_timer_create(&ta, &s_retry);
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(s_host);
-        mdns_txt_item_t txt[] = { { "id", NULL }, { "v", "1" } };
+        mdns_txt_item_t txt[] = { { "id", NULL }, { "v", "2" } };   /* PROTO_VERSION (protocol.md 3.2) */
         static char idt[STICK_ID_LEN + 1];
         memcpy(idt, id, sizeof idt);
         txt[0].value = idt;

@@ -1,6 +1,8 @@
 # App link: design
 
-Status: design for review, written 2026-12-17 on branch `app-link`. Stages 1 and 2 are implemented on that branch
+Status: design for review, written 2026-12-17 on branch `app-link`; review fixes (protocol version 2) applied the
+same day, see section 13. Product name: HoopLoop Remote Stick (리모트 스틱). Words: **pairing** (페어링) and
+**connection code** (연결 코드, the 6-digit passkey on the LCD). Stages 1 and 2 are implemented on that branch
 and build with ESP-IDF v5.5.2 (section 11 has the status table); every later stage is a plan. Nothing in this
 document was run on hardware. Statements about today's code cite
 `file:line` as of commit `f2e7888`; claims that need a device are collected in section 12.
@@ -40,7 +42,7 @@ setup access point.
 | D2 | Settings live only in on-board NVS. The card holds designs only: no setup file, help file or logs on it. |
 | D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, offered only after a failed machine-read test. The rest of a large card is left unused. Later: with no card, internal flash is a small FAT16 disk; a prepared card takes priority. |
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
-| D5 | Pairing: 6-digit passkey shown on the LCD. Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
+| D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
 | D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only; a stick with no bonds starts in this state). 15 s = factory reset (exists, stays 15 s). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
 | D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
@@ -59,7 +61,7 @@ setup access point.
 | Disk to the host | `main/usb_msc.c`, `main/usb_msc.h` | TinyUSB MSC callbacks; READ10/WRITE10 straight to the card through a partition window; stamps the last READ10/WRITE10 time; VBUS forcing for replug |
 | Card | `main/sdcard.c`, `main/partition_card.c` | SDMMC init, MBR check (partition 1 type 0x0C), FatFs mount through a window, remount, volume serial, recursive `sdcard_lock` |
 | Refresh/replug | `main/refresh.c`, `main/refresh_policy.c/.h` | Presence poll, coherency remount after a quiet bus, VBUS replug so the host re-reads the directory, counting, LED. **Works on the owner's machine; untouched by this design except one addition in stage 2 (section 4).** |
-| Web file writes | `main/fsops.c`, `main/fsops_esp.c`, `main/api_files.c`, `main/webdav.c` | Every web/WebDAV mutation: mkdir, rename, move, delete, upload (temp file in `.silbap/tmp`, then rename) |
+| Web file writes | `main/fsops.c`, `main/fsops_esp.c`, `main/api_files.c`, `main/webdav.c` | Every web/WebDAV mutation: mkdir, rename, move, delete, upload (temp file in `.hooploop/tmp`, then rename; `.silbap/tmp` before version 2) |
 | Web settings | `main/api_settings.c`, `main/settings*.c`, `main/web*.c`, `main/provision.c`, `main/netif.c`, `main/dns_reply.c`, `main/ssid_list.c`, `web/` | Status, settings, password, Wi-Fi, time, help; setup AP + captive portal; SPA |
 | Button | `main/button.c`, `main/button_policy.c/.h` | Poll + pure decisions: short = forced refresh, 5 s = clear web password, 15 s = factory reset |
 | Display | `main/lcd*.c`, `main/lcd_view.c/.h`, `main/font_*` | 160x80 ST7735; pure view model + painter task |
@@ -153,7 +155,8 @@ quiet-window, floor and in-flight rules are not changed.
 | `main/xfer.*` | pure state machine | Send: begin (takes the disk), chunk bookkeeping, inactivity abort, CRC, commit, abort (section 7.3). One implementation for the web upload and every app transport |
 | `main/listing.*` | pure core | Paged directory listing with opaque cursor and generation |
 | `main/stick_id.*` | pure | ID and colour from the eFuse MAC (section 6.1) |
-| `main/pairing.*` | pure window/lockout logic | Pairing window, passkey attempts, bond LRU table (section 7.2) |
+| `main/pairing.*` | pure window logic | Pairing window, connection codes, bond LRU table (section 7.2) |
+| `main/applink_core.*` | OS-free | Links with generations, bonds, window, services; driven by `applink.c` on the device and by `test/host/test_applink.c` and `applink_host` on the host |
 | `main/ble_link.c` | NimBLE glue | GATT service carrying frames |
 | `main/usb_setup.c` | TinyUSB glue | CDC channel carrying frames during the window |
 | `main/wifi_link.c` | glue | TCP carrying frames, authenticated by a paired device's key (stage 6) |
@@ -170,7 +173,7 @@ Dependencies point one way: transports (web, BLE, CDC, TCP) -> `proto_cmd` -> {`
 - Little-endian integers. Strings are `u8 length + UTF-8 bytes`, no NUL. Paths are relative to the disk root,
   `/`-separated, at most 64 bytes, no `.`/`..` segments, no leading `/`; the stick rejects anything else with
   `BAD_PATH`. Names starting with `.` are never listed and cannot be addressed (they are the stick's own, e.g.
-  `.silbap/tmp`).
+  `.hooploop/tmp`).
 - Every request gets exactly one response with the same `seq`. Notifications (progress, acks) carry `seq = 0`.
 - Version: `PROTO_VERSION` byte in every frame. Capabilities: a 32-bit set in `HELLO`. The app speaks the stick's
   version or refuses with a clear message; the stick never guesses. Rules for change: a new command or a new
@@ -237,7 +240,8 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 | 3 | VERSION | No common protocol version |
 | 4 | NOT_PAIRED | Command needs a bonded/authenticated link |
 | 5 | PAIRING_CLOSED | IDENTIFY/pairing outside the window |
-| 6 | LOCKED_OUT | Too many wrong passkeys; window closed for 30 s |
+| 6 | – | Retired in version 2 (was LOCKED_OUT; no lockout) |
+| 7 | WRONG_LINK | Not allowed on this link (key, Wi-Fi password, pairing, forget-all and card preparation on Wi-Fi) |
 | 10 | BUSY_MACHINE | The machine wrote within the quiet window (3 s) and has not ejected. App shows a manual "다시" (never automatic) |
 | 11 | BUSY_OTHER_DEVICE | Another device holds the writer lock; body carries its platform word |
 | 12 | BUSY_STICK | The stick itself is busy (card preparation, remount, replug) |
@@ -320,15 +324,15 @@ Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web uplo
 3. Free space is checked at SEND_BEGIN (size + 1 MiB headroom, `FS_HEADROOM`) and answered with `NO_SPACE` before anything is
    written.
 4. The file is written under a temporary name and renamed to its real name only after size and whole-file CRC
-   match. Today (stage 2) the temp file is `.silbap/tmp/up-XXXXXXXX` (8 hex digits; a replaced file is parked as
+   match. Today the temp file is `.hooploop/tmp/up-XXXXXXXX` (8 hex digits; a replaced file is parked as
    `up-XXXXXXXX-old`) and the rename moves it into the target folder; `refresh_prepare_sd()` / `fs_cleanup_tmp()`
-   remove every `up-*` entry in `.silbap/tmp` at the next mount, so a power cut leaves nothing behind. The owner's
-   brief asks for the temp file in the target folder; `.silbap/tmp` is on the same FAT volume (the rename moves
+   remove every `up-*` entry in `.hooploop/tmp` at the next mount, so a power cut leaves nothing behind. The owner's
+   brief asks for the temp file in the target folder; `.hooploop/tmp` is on the same FAT volume (the rename moves
    only the directory entry, no data is copied), the machine never sees it (the host is detached during the
-   reception, and `.silbap` is hidden from listings), and the cleanup is one folder with one exact pattern, never a
+   reception, and `.hooploop` is hidden from listings), and the cleanup is one folder with one exact pattern, never a
    scan that could match a user's file. Stage 3 keeps it unless the owner prefers the target folder (then:
    `~stk-XXXXXXXX.tmp` in the folder, its path journalled in NVS at SEND_BEGIN and removed at the next mount only
-   if it still matches that pattern). **Open (owner, 2026-12-17):** `.silbap/tmp/` stays for now; the in-folder
+   if it still matches that pattern). **Open (owner, 2026-12-17):** the hidden temp folder (`.hooploop/tmp/` since version 2; an old `.silbap` is never deleted or migrated) stays for now; the in-folder
    variant remains possible if the owner prefers it after testing.
 5. FatFs writes are flushed before the re-attach: every step ends in close/rename/unlink, which run FatFs's
    `sync_fs`, and the re-attach re-mounts (dropping a now clean cache) before VBUS comes back.
@@ -368,8 +372,10 @@ Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web uplo
   device (5 minutes), FORGET_ALL.
 - While open: advertising carries the "pairing open" flag; unbonded devices may HELLO and IDENTIFY; the USB setup
   channel is enumerated (D7).
-- Passkey: generated per attempt by the stick (random 000000-999999), shown big on the LCD until success, failure
-  or 60 s. 3 wrong passkeys close the window and lock pairing for 30 s.
+- Connection code: generated per attempt by the stick (random 000000-999999, never the same as the last one), shown
+  big on the LCD until success, failure or 60 s. A wrong code, a cancel or a timeout stores nothing and the window
+  stays open; there is no lockout (owner, 2026-12-17). A ninth device's pairing evicts the least recently used BLE
+  bond only when its keys are stored (NimBLE's store-full callback, `ble_link.c` `store_status`).
 - Closed: new bonds are refused; existing bonds reconnect silently. The USB setup channel is removed (re-enumerate
   as MSC only), after the current setup session ends.
 
@@ -424,14 +430,12 @@ after every remount that followed a host write; `DISK_CHANGED` is notified.
 | CLOSED | BOOT 2 s / OPEN_PAIRING / FORGET_ALL / boot with no bonds | OPEN (5 min) | chain + ID + ring |
 | OPEN | central starts pairing | PASSKEY | lock + 6 digits |
 | PASSKEY | correct | CLOSED (bond stored) | check + ID, 3 s |
-| PASSKEY | wrong (1st, 2nd) | OPEN | X, 2 s |
-| PASSKEY | wrong 3rd | LOCKED (30 s) | X + ring |
+| PASSKEY | wrong code, cancel | OPEN | X, 2 s |
 | PASSKEY | 60 s, no answer | OPEN | |
 | OPEN | 5 min elapsed | CLOSED | idle |
-| LOCKED | 30 s elapsed | CLOSED | idle |
 | any | factory reset | (restart) | release prompt |
 
-The USB setup channel follows OPEN/PASSKEY/LOCKED = enumerated, CLOSED = not enumerated (with the session rule in
+The USB setup channel follows OPEN/PASSKEY = enumerated, CLOSED = not enumerated (with the session rule in
 6.3).
 
 ### 7.3 Send (stick side, per transfer)
@@ -514,8 +518,8 @@ Variants: default `idf.py build`; USB setup `-D "SDKCONFIG_DEFAULTS=sdkconfig.de
 internal disk `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.internal"` (use a separate `-B` folder
 and `-D SDKCONFIG=<folder>/sdkconfig` for each). The wire spec is `protocol.md`.
 
-Differences from the plan below, decided while building: READ_TEST reports any host read after the start (not the
-highest LBA); stream transports carry plain frames (the header's `len` delimits them, no extra length prefix) and
+Differences from the plan below, decided while building: READ_TEST counts a host read past the root folder's first
+cluster at least 3 s after the start (version 2; it counted any read before, which the re-attach itself caused); stream transports carry plain frames (the header's `len` delimits them, no extra length prefix) and
 SEND_CHUNK carries at most 1019 bytes; the USB setup channel's CDC interface is always present when built in (the
 protocol answers only inside the window) instead of being added and removed with the window, because re-enumerating
 in front of the machine is the bigger risk; TEST.TXT is 36 bytes.
@@ -556,7 +560,7 @@ gets the disk back within about 10 s and shows no partial file.
 ### Stage 4: BLE
 
 Content: NimBLE GATT service, LE Secure Connections with passkey on the LCD, bond table with LRU, 2 connections,
-writer lock, pairing window and lockout, 2 s button, LCD screens, IDENTIFY. Size: 5 days. Risks: BLE throughput
+writer lock, pairing window (no lockout since version 2), 2 s button, LCD screens, IDENTIFY. Size: 5 days. Risks: BLE throughput
 (10-40 KB/s expected on iOS, unmeasured), BLE + Wi-Fi coexistence while the web still exists, RAM. Owner checklist:
 pair an iPad and a phone (passkey from the LCD), a third device while both are bonded, send from each, try sending
 from both at once (second sees busy), FORGET_ME, factory reset then reconnect (app shows the "forget in Bluetooth
@@ -608,6 +612,29 @@ As in the earlier design note (FAT16 on a wear-levelled partition, prepared card
    the length of a BLE reception (seconds) instead of a 500 ms replug.
 10. The 30-symbol ID alphabet's legibility at the LCD size; the 8 colours on the ST7735 panel.
 11. Everything in the card preparation stage that depends on the card (counterfeit capacity, SDXC handling).
-12. The firmware runs: stages 1 and 2 build with ESP-IDF v5.5.2 without warnings, but nothing was flashed.
+12. The firmware runs: all stages build with ESP-IDF v5.5.2 without warnings (default, USB setup and internal-disk
+    variants), but nothing was flashed.
 13. Whether TinyUSB/the host tolerates our VBUS-off while a WRITE10 is queued: the gate's 3 s quiet window makes it
     unlikely but does not exclude it.
+14. Version 2 additions that only a device can show: the store-full eviction path for a ninth bond
+    (`ble_link.c` `store_status`), security re-established by the stick on reconnect, the Wi-Fi 2 s send timeout,
+    card preparation detaching a broken volume, READ_TEST's LBA rule on the MC100E (does opening its USB list read
+    past the root's first cluster?), the heap watermark with BLE and Wi-Fi up.
+
+## 13. Review fixes (protocol version 2, 2026-12-17)
+
+What changed after the first review, by area. The finding-by-finding list with commits and tests is in the fix
+report; the wire changes are in `protocol.md` section 9.
+
+| Area | Change |
+|---|---|
+| Disk | Raw card access refuses a mounted card unless it unmounts first; space queries hold the card lock; card preparation detaches whenever a card is in the slot; LIST holds off the coherency re-mount while its directory is open |
+| Receiving | The name is made FAT-safe before the EXISTS check; `EMB/Embf` is created on demand inside the detach; the file is closed, read back and CRC-checked before the rename; the receipt says folder, stored name, asked name, whether and why it changed, size, CRC; only new bytes keep a transfer alive |
+| Pairing | No lockout; a fresh code per attempt; LRU eviction only after success; SC only, MITM required; the stick starts encryption for known peers |
+| Links | Link events carry a generation so a late event from an old connection cannot touch a new one; FORGET_ME runs after its response is sent; BLE chunks respect the 512-byte attribute limit; unencrypted frames over 96 bytes are dropped |
+| Wi-Fi | Key, Wi-Fi password, pairing, forget-all and card preparation are refused (`WRONG_LINK`); 2 s send timeout; smaller buffers; frames are authenticated, not encrypted (`protocol.md` 3.2 says what that exposes and why there is no AEAD) |
+| Card errors | A write-protected card answers `READ_ONLY`; DELETE and MOVE give a code per item; MOVE never overwrites |
+| READ_TEST | Counts only reads past the root's first cluster, 3 s after the start |
+| Settings | The old web build's NVS keys (a plain-text Wi-Fi password among them) are erased at boot |
+| Names | BLE name `HoopLoop Stick XXXX`; stick folder `.hooploop` |
+| Tests | 25 host tests in ctest (one skipped without dosfstools/mtools): an end-to-end harness over the OS-free core (`test_applink`), a stdin/stdout host binary (`applink_host`) and the Python CLI's loopback tests (`tools/applink-cli`) |

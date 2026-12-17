@@ -1,10 +1,13 @@
-# App link: wire protocol, version 1
+# App link: wire protocol, version 2
 
-This is everything the app needs to talk to a stick. It describes what the firmware on branch `app-link` does,
+This is everything the app needs to talk to a HoopLoop Remote Stick (리모트 스틱).
+Words used here: **pairing** (페어링) is the one-time Bluetooth introduction of a phone or computer; the
+**connection code** (연결 코드) is the 6-digit number the stick shows on its screen during pairing (Bluetooth calls it
+the passkey). Section 9 lists what changed from version 1. It describes what the firmware on branch `app-link` does,
 not what it might do later. Where it differs from `design.md`, this file is right; a mismatch with the code is a
 bug in one of the two. Code: `main/proto_frame.*` (frame), `main/proto_cmd.*` (commands), `main/listing.c`,
 `main/xfer.*` (transfers), `main/ble_link.c`, `main/wifi_link.c`, `main/usb_setup.c` (transports),
-`main/applink.c` (pairing window, bonds, acks).
+`main/applink_core.c` (pairing window, bonds, acks; OS-free), `main/applink.c` (the task around it).
 
 ## 1. Conventions
 
@@ -17,19 +20,19 @@ bug in one of the two. Code: `main/proto_frame.*` (frame), `main/proto_cmd.*` (c
   - a `.` or `..` segment, or any segment that starts with `.`;
   - a backslash or a control byte.
 
-  Names starting with `.` belong to the stick (`.silbap/tmp`): they are never listed and cannot be addressed.
+  Names starting with `.` belong to the stick (`.hooploop/tmp`; an old `.silbap` folder is left as it is): they are
+  never listed and cannot be addressed.
 - CRC-32 is zlib's `crc32()`: reflected polynomial 0xEDB88320, init and final xor 0xFFFFFFFF.
-- A FAT time is a u32 holding `FAT date << 16 | FAT time`, in the stick's local time. 0 means unknown.
 
 ## 2. Frame
 
 ```
 offset size field
-0      1    ver      1 (PROTO_VERSION)
+0      1    ver      2 (PROTO_VERSION)
 1      1    op       request: the command; response: op | 0x80; notification: 0x7F
 2      2    seq      request id chosen by the app, echoed in the response; 0 in notifications
 4      1    status   0 in requests; the result code (section 5) in responses
-5      1    flags    0 (bit0 is reserved for multi-frame responses, never set in version 1)
+5      1    flags    0 (bit0 is reserved for multi-frame responses, never set in version 2)
 6      2    len      body length, at most 1024
 8      len  body
 ```
@@ -39,11 +42,11 @@ Rules:
 - Every request gets exactly one response frame with the same `seq`. Responses are always a single frame.
 - A request with `op` ≥ 0x80, `op` = 0x7F, a nonzero `status`, unknown flag bits, or `len` > 1024 is answered
   `BAD_FRAME` with an empty body.
-- A frame whose `ver` is not 1 is answered `VERSION` (section 4, HELLO).
+- A frame whose `ver` is not 2 is answered `VERSION` (section 4, HELLO).
 - An error response has an empty body. There are two exceptions:
   - `VERSION` carries the stick's version (u8).
   - `XFER_INCOMPLETE` carries the contiguous byte count (u32).
-- Notifications use op 0x7F and seq 0. The first body byte is the kind. Version 1 sends one kind:
+- Notifications use op 0x7F and seq 0. The first body byte is the kind. Version 2 sends one kind:
 
   | Kind | Name | Body after the kind byte | When |
   |---|---|---|---|
@@ -80,24 +83,31 @@ All three transports carry the same frames.
 
 - A request frame may be split over several Command writes of any size. The stick joins them by the header's
   `len`.
-- A response or notification frame goes out as notifications of at most MTU-3 bytes. Join them by the header's
-  `len`.
+- A response or notification frame goes out as notifications of at most min(MTU-3, 512) bytes. Join them by the
+  header's `len`.
+- Before the link is encrypted, a request frame longer than 96 bytes is dropped (only HELLO and IDENTIFY are
+  allowed then, and both are short).
 - Frames on one connection never interleave.
 - The stick offers MTU 517. Negotiate the MTU before sending files: the data chunk size follows it.
 
 **Security**
 
-LE Secure Connections with passkey entry:
+LE Secure Connections only, with passkey entry (the connection code):
 
-- The stick's IO capability is DisplayOnly, with MITM protection and bonding.
-- The stick shows the 6-digit passkey on its LCD; the user types it on the phone or computer.
+- The stick's IO capability is DisplayOnly, with MITM protection and bonding. Legacy pairing and Just Works are
+  refused at the pairing request (security level 4).
+- The stick shows a fresh random 6-digit connection code on its LCD for every attempt; the user types it on the
+  phone or computer. A code is never shown twice in a row.
+- When a bonded device reconnects, the stick asks for encryption itself.
 
 To pair, read the Pair characteristic:
 
 - iOS starts pairing by itself when that read fails with Insufficient Authentication.
 - Android may call `createBond()` first.
 
-The stick refuses pairing outside the pairing window (section 6.2): it disconnects at the passkey step.
+The stick refuses pairing outside the pairing window (section 6): it disconnects at the passkey step. A wrong
+code, a cancel or a timeout changes nothing on the stick: there is no lockout, the window stays open, and the
+next attempt gets a new code.
 
 An encrypted link that is not an authenticated bond of this stick is dropped and the stick deletes the bond. This
 covers Just Works pairing and bonds the stick has evicted.
@@ -107,8 +117,8 @@ window is open.
 
 **Data writes**
 
-Each Data write is `xfer id (u8), offset (u32), bytes`. Bytes per write: at most MTU-3-5. The SEND_BEGIN answer
-gives this as `max chunk`.
+Each Data write is `xfer id (u8), offset (u32), bytes`. Bytes per write: at most min(MTU-3, 512) - 5 (an
+attribute value is at most 512 bytes). The SEND_BEGIN answer gives this as `max chunk`.
 
 A write is dropped silently in these cases:
 
@@ -126,7 +136,7 @@ acknowledged offset when the acks stop (section 4.3).
 - Wi-Fi runs only after a bonded device sends `WIFI_SET` and then `WIFI_ENABLE on`. Both settings survive a restart.
 - The stick runs in station mode only.
 - It listens on TCP port **7301** and announces mDNS host `stick-xxxx.local` (lower-case ID) with service
-  `_hooploop._tcp`, TXT `id=XXXX`, `v=1`.
+  `_hooploop._tcp`, TXT `id=XXXX`, `v=2`.
 - It accepts only peers on its own subnet, and only while Wi-Fi is enabled. It serves one connection at a time.
 
 **Handshake**
@@ -155,8 +165,23 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 - The link is authenticated as the bond the key belongs to.
 - File data travels as SEND_CHUNK frames (op 0x25).
 - 60 s without a frame closes the connection.
-- The tag proves integrity and origin; frames are not encrypted. Keep Wi-Fi to the home network. Names and design
-  files are the only content.
+- The tag proves integrity and origin; frames are **not encrypted**.
+
+**What someone on the same Wi-Fi network can and cannot do**
+
+- They can read everything after the handshake: file names, folder names, file contents, sizes and CRCs, the
+  stick's name, card state and free space. Use Wi-Fi on a home network only.
+- They cannot read the app key or the Wi-Fi password: both are set only over BLE (encrypted) or the USB cable,
+  never over Wi-Fi (`WRONG_LINK`, below).
+- They cannot forge or change a frame (the HMAC tag), replay one (the per-direction counter, and a fresh session
+  key from both nonces for every connection), or open a session without a bond's key.
+- They can stop the traffic (drop packets, reset the connection). The app then sees a dropped link.
+- Commands refused on Wi-Fi with `WRONG_LINK`: `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL` and
+  `CARD_PREPARE`. They need BLE or the USB cable.
+- Why there is no encryption: an AEAD cipher (AES-GCM or ChaCha20-Poly1305) is small on the stick (mbedTLS is
+  already linked), but the stdlib-only test client has no AES or ChaCha, and the host test harness would need
+  mbedTLS built for the host. Encryption can come as a new protocol version without changing the handshake.
+- A peer that stops reading gets its connection closed after 2 s of blocked sending.
 
 ### 3.3 USB setup channel (not in the default build)
 
@@ -167,7 +192,8 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 - File data uses SEND_CHUNK.
 - Every command is answered `PAIRING_CLOSED` unless the pairing window is open. Inside the window the link counts
   as authenticated: physical access is the proof.
-- Use it to send `APP_KEY_SET`, which creates a bond of its own named "USB". After that, use Wi-Fi.
+- Use it to send `APP_KEY_SET` and `WIFI_SET`. `APP_KEY_SET` on USB creates a bond of its own named "USB". After
+  that, use Wi-Fi.
 - Dropping DTR ends the link.
 
 ## 4. Commands
@@ -189,31 +215,32 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 
 | op | Name | Auth | Request body | Response body |
 |---|---|---|---|---|
-| 0x01 | HELLO | open | min version (u8), max version (u8), app caps (u32), platform word (str ≤32, e.g. "iPad"; never a person's name) | version (u8), stick caps (u32, bit0 = this document), firmware version (str), stick ID (str, 4), colour (u8), name (str ≤16), window open (u8) |
-| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty in v1), Wi-Fi state (u8: 0 off, 1 connecting, 2 online) |
+| 0x01 | HELLO | open | min version (u8), max version (u8), app caps (u32), platform word (str ≤32, e.g. "iPad"; never a person's name). No common version: `VERSION` with the stick's version (u8) | version (u8), stick caps (u32, bit0 = this document), firmware version (str), stick ID (str, 4), colour (u8), name (str ≤16), window open (u8) |
+| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online) |
 | 0x03 | IDENTIFY | window | – | – (3 s: LCD in the stick's colour with its ID, LED in the colour) |
 | 0x04 | RENAME | bonded | name (str ≤16) | – |
-| 0x05 | OPEN_PAIRING | bonded | – | seconds left (u16) |
-| 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response) |
-| 0x07 | FORGET_ALL | bonded | – | – (all bonds deleted, window opened; files and name kept) |
-| 0x10 | LIST | bonded, card | folder (path or ""), cursor (8 bytes, zeros = start), flags (u8, 0) | generation (u32), entries in folder (u32), next cursor (8 bytes, zeros = end), count (u8 ≤16), count × {name (str), size (u32), kind (u8: 0 file, 1 folder), FAT time (u32)} |
-| 0x11 | STAT | bonded, card | path | exists (u8), size (u32), FAT time (u32), generation (u32). Read only: never detaches the disk |
-| 0x12 | DELETE | bonded, card | count (u8, 1..32), count × path | generation (u32), free bytes (u64), count × result (u8) |
-| 0x13 | MOVE | bonded, card | count (u8, 1..32), count × {from (path), to folder (path or "")} | generation (u32), count × result (u8) |
+| 0x05 | OPEN_PAIRING | bonded, not Wi-Fi | – | seconds left (u16) |
+| 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response is sent) |
+| 0x07 | FORGET_ALL | bonded, not Wi-Fi | – | – (all bonds deleted, window opened; files and name kept) |
+| 0x10 | LIST | bonded, card | folder (path or ""), cursor (8 bytes, zeros = start), flags (u8, 0) | generation (u32), entries in folder (u32), next cursor (8 bytes, zeros = end), count (u8 ≤16), count × {name (str), size (u32), kind (u8: 0 file, 1 folder)}. Flags other than 0, or a bad cursor length: `BAD_FRAME` |
+| 0x11 | STAT | bonded, card | path | exists (u8), size (u32), generation (u32). Read only: never detaches the disk |
+| 0x12 | DELETE | bonded, card | count (u8, 1..32), count × path | generation (u32), free bytes (u64), count × result (u8, section 4.5) |
+| 0x13 | MOVE | bonded, card | count (u8, 1..32), count × {from (path), to folder (path or "")} | generation (u32), count × result (u8, section 4.5). Never overwrites |
 | 0x20 | SEND_BEGIN | bonded, card | path, size (u32), crc32 (u32), on conflict (u8: 0 fail with EXISTS, 1 replace, 2 add " (n)") | xfer id (u8), max chunk (u16), window (u16, 8192), resume offset (u32, always 0) |
 | 0x21 | SEND_STATUS | bonded | xfer id (u8) | contiguous bytes (u32), state (u8: 1 receiving, 2 all bytes in) |
-| 0x22 | SEND_COMMIT | bonded, card | xfer id (u8) | stored path (str), bytes (u32), crc32 (u32), generation (u32) |
+| 0x22 | SEND_COMMIT | bonded, card | xfer id (u8) | receipt (section 4.3) |
 | 0x23 | SEND_ABORT | bonded | xfer id (u8) | – |
 | 0x24 | TEST_FILE | bonded, card | folder (path or "") | as SEND_COMMIT, for `TEST.TXT` (36 bytes, `HoopLoop Stitch: this stick works.\r\n`, replaced if present) |
 | 0x25 | SEND_CHUNK | bonded, card | xfer id (u8), offset (u32), bytes (at most 1019) | contiguous bytes (u32). For Wi-Fi and USB; BLE uses the Data characteristic |
-| 0x30 | WIFI_SET | bonded | SSID (str 1..32), password (str: empty for an open network, else 8..64) | – (never echoed anywhere) |
+| 0x30 | WIFI_SET | bonded, not Wi-Fi | SSID (str 1..32), password (str: empty for an open network, else 8..64) | – (never echoed anywhere) |
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | Wi-Fi state (u8) |
-| 0x32 | APP_KEY_SET | bonded | key (32 random bytes) | – (stored with this link's bond; on USB a new bond "USB") |
+| 0x32 | APP_KEY_SET | bonded, not Wi-Fi | key (32 random bytes) | – (stored with this link's bond; on USB a new bond "USB") |
 | 0x40 | CARD_STATE | bonded | – | card state (u8), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE) | card state (u8) |
-| 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 ask) | result (u8: 0 waiting, 1 the machine read the disk, 2 not read within 60 s) |
+| 0x41 | CARD_PREPARE | bonded, not Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE) | card state (u8) |
+| 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 ask) | result (u8: 0 waiting, 1 the machine read past the root folder, 2 not read within 60 s) |
 
-An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks.
+An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks. A request body with bytes left over
+after its fields is `BAD_FRAME`.
 
 ### 4.1 Lists
 
@@ -236,7 +263,7 @@ An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks.
    - The stick takes the disk from the machine (section 7). If the machine wrote in the last 3 s and did not
      eject, the answer is `BUSY_MACHINE`. Ask the person to try again; never retry automatically.
    - Free space must be size + 1 MiB, otherwise `NO_SPACE`.
-   - The folder must exist. `EMB/Embf` always does: the stick creates it whenever it mounts a disk.
+   - The folder must exist, except `EMB/Embf`, which the stick creates when a send goes there.
    - A new SEND_BEGIN on the same link ends that link's earlier transfer.
 2. Send the bytes from offset 0:
    - BLE: Data characteristic.
@@ -248,16 +275,29 @@ An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks.
      that offset.
    - Duplicates and out-of-order bytes are dropped.
    - SEND_CHUNK answers every frame with the contiguous offset.
-3. `SEND_COMMIT`. The stick checks size and CRC on the temporary file, then gives it its name. The response is the
-   receipt; show the stored path, since rule 2 above may have added " (n)".
+3. `SEND_COMMIT`. The stick closes the temporary file, reads it back from the card, checks size and CRC on what is
+   really on the card, then gives it its name. The response is the receipt:
+
+   | Field | Type | Meaning |
+   |---|---|---|
+   | folder | str | the folder it was stored in (`""` = root) |
+   | name | str | the stored name |
+   | original | str | the name the app asked for |
+   | name changed | u8 | 1 when name ≠ original |
+   | reason | u8 | bits: 1 the name existed and " (n)" was added; 2 characters FAT cannot hold were replaced or trailing dots and spaces removed; 4 reserved (shortened; never set by this firmware) |
+   | bytes | u32 | size on the card |
+   | crc32 | u32 | CRC of the bytes read back |
+
+   Show the stored name when `name changed` is 1, with the reason. The EXISTS check for on-conflict 0 uses the
+   stored (FAT-safe) name.
    - `XFER_INCOMPLETE` (body: the contiguous offset): bytes are missing. Send them and commit again.
-   - `CRC_MISMATCH`: nothing was stored. Start again.
+   - `CRC_MISMATCH`: nothing was stored (also when the bytes read back from the card differ). Start again.
 4. The disk goes back to the machine on every ending:
    - commit;
    - abort;
    - CRC failure;
    - card error;
-   - 10 s without a chunk;
+   - 10 s without new bytes (repeated or out-of-range chunks do not count);
    - the link dropping.
 
    A dropped link always ends the transfer: there is no resume, so start that file again.
@@ -265,7 +305,7 @@ An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks.
 Only one device sends at a time. Another link gets `BUSY_OTHER_DEVICE` for SEND_BEGIN, DELETE, MOVE, TEST_FILE
 and CARD_PREPARE until the first one commits or aborts.
 
-To check a file later, use `STAT` (read only): exists, size and time. A machine that renamed or deleted it shows
+To check a file later, use `STAT` (read only): exists and size. A machine that renamed or deleted it shows
 up here.
 
 ### 4.4 Card preparation
@@ -298,6 +338,20 @@ up here.
 
   If the result is 2 on the FAT32 profile, offer profile 1 (older machines).
 
+### 4.5 DELETE and MOVE results
+
+Each item gets its own code; one failing item does not stop the others. All paths are checked first: one bad path
+refuses the whole batch with `BAD_PATH` and nothing is touched.
+
+| Code | DELETE | MOVE |
+|---|---|---|
+| OK | deleted (a folder with everything in it) | moved |
+| NOT_FOUND | no such file or folder | no such source, or the target folder does not exist |
+| EXISTS | – | a file or folder with the same name is already in the target folder; nothing is overwritten |
+| BAD_PATH | – | moving a folder into itself |
+| READ_ONLY | the card refused the write (lock switch, write-protected card) | same |
+| CARD_ERROR | I/O error | same |
+
 ## 5. Result codes
 
 | Code | Name | Meaning, and what the app does |
@@ -308,7 +362,8 @@ up here.
 | 3 | VERSION | No common version; body = the stick's version |
 | 4 | NOT_PAIRED | Needs an authenticated link |
 | 5 | PAIRING_CLOSED | IDENTIFY unbonded, or the USB channel, outside the window |
-| 6 | LOCKED_OUT | Reserved in v1: after 3 wrong passkeys the stick refuses pairing for 30 s at the BLE level |
+| 6 | – | Retired (was LOCKED_OUT in version 1; there is no lockout). Never sent |
+| 7 | WRONG_LINK | This command is not allowed on this link (on Wi-Fi: section 3.2). Use BLE or the USB cable |
 | 10 | BUSY_MACHINE | The machine wrote within 3 s and has not ejected. Offer a manual retry |
 | 11 | BUSY_OTHER_DEVICE | Another device is sending or changing files |
 | 12 | BUSY_STICK | The stick is busy (preparing, re-mounting) |
@@ -320,12 +375,13 @@ up here.
 | 31 | NOT_FOUND | |
 | 32 | EXISTS | Target exists and on conflict = 0 |
 | 33 | BAD_CURSOR | Restart the list |
+| 34 | READ_ONLY | The card refuses writes (lock switch or a write-protected card) |
 | 40 | XFER_UNKNOWN | No such live transfer (ended, timed out, or another link's) |
 | 41 | XFER_INCOMPLETE | Body = contiguous bytes |
 | 42 | CRC_MISMATCH | Nothing stored |
 | 50 | INTERNAL | Firmware bug, logged on the stick's console |
 
-DELETE and MOVE results per item use the same codes.
+DELETE and MOVE results per item use the same codes (section 4.5).
 
 ## 6. Identity and pairing
 
@@ -358,15 +414,20 @@ DELETE and MOVE results per item use the same codes.
   - `OPEN_PAIRING` from a bonded device;
   - `FORGET_ALL`.
 - A stick with no bonds opens it at every boot.
-- It lasts 5 minutes. A passkey prompt lasts 60 s.
-- 3 wrong passkeys lock pairing for 30 s.
+- It lasts 5 minutes. A connection code is shown for at most 60 s.
+- Every pairing attempt gets a new random code. A wrong code, a cancel or a timeout stores nothing and leaves the
+  window open; there is no lockout. (A 6-digit code guessed at random has a one-in-a-million chance per attempt,
+  and each attempt needs a new BLE pairing, a few seconds each, inside a 5-minute window someone opened at the
+  stick.)
 - While the window is open:
   - the LCD shows the ID and a countdown, and during pairing the passkey;
   - the advertising flag bit0 is set.
 
 **Bonds**
 
-- At most 8. When a ninth device pairs, the bond used least recently is dropped.
+- At most 8. When a ninth device pairs, the BLE bond used least recently is dropped, but only after the ninth
+  device's pairing succeeded and its keys are being stored. A failed ninth pairing drops nothing.
+- The USB bond (from `APP_KEY_SET` on the cable) is not dropped for a BLE newcomer.
 - A Wi-Fi app key belongs to its bond and goes with it.
 
 ## 7. The machine and the disk
@@ -389,12 +450,27 @@ DELETE and MOVE results per item use the same codes.
 | Transfer idle timeout | 10 s |
 | SEND_ACK interval | every 4096 contiguous bytes, and on a gap |
 | Flow window | 8192 bytes |
-| BLE data per write | MTU − 3 − 5 |
+| BLE data per write | min(MTU − 3, 512) − 5 |
+| Wi-Fi send blocked | 2 s, then the connection closes |
 | SEND_CHUNK data | ≤ 1019 bytes |
 | Machine quiet window | 3 s |
-| Pairing window / passkey / lockout | 5 min / 60 s / 30 s after 3 wrong |
+| Pairing window / connection code | 5 min / 60 s (no lockout) |
 | IDENTIFY | 3 s |
 | READ_TEST | 60 s |
 | Wi-Fi handshake read / idle | 10 s / 60 s |
 | Bonds | 8, LRU |
 | BLE connections | 2, one sender at a time |
+| READ_TEST counts | a read past the root folder's first cluster, ≥ 3 s after the start |
+
+## 9. Changes from version 1
+
+- Frame `ver` is 2; HELLO version range must include 2.
+- LIST entries and STAT have no FAT time.
+- SEND_COMMIT and TEST_FILE answer the receipt (folder, name, original, name changed, reason, bytes, crc32) instead
+  of stored path, bytes, crc32, generation. The CRC is of the bytes read back from the card.
+- New codes 7 `WRONG_LINK` and 34 `READ_ONLY`; code 6 `LOCKED_OUT` is retired. No pairing lockout.
+- Wi-Fi refuses `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL`, `CARD_PREPARE`.
+- MOVE never overwrites (`EXISTS` per item).
+- BLE chunks and notifications are capped by the 512-byte attribute limit.
+- `VERSION` answers carry the stick's version; nonzero request or LIST flags are `BAD_FRAME`.
+- mDNS TXT `v=2`; BLE name `HoopLoop Stick XXXX`.

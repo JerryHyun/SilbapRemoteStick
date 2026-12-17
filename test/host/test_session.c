@@ -409,7 +409,7 @@ static void j_second_device(void) {
 
 /* Bonds: the 9th device evicts the least recently used; wrong codes never lock (owner, 2026-12-17): the window stays
  * open and the next attempt pairs. (applink_core's own pairing rules: test_applink.c.) */
-static void j_bonds_and_lockout(void) {
+static void j_bonds_no_lockout(void) {
     boot();
     dev_t_ d[9];
     for (int i = 0; i < 8; i++) { connect(&d[i], (uint8_t)(10 + i)); pw_open(&window, now_ms); T_CHECK(pair(&d[i], true)); now_ms += 1000; }
@@ -453,7 +453,7 @@ static void j_identity(void) {
 
 int main(void) {
     T_RUN(j_first_pairing); T_RUN(j_send); T_RUN(j_host_busy); T_RUN(j_link_loss); T_RUN(j_power_cut);
-    T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_and_lockout);
+    T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_no_lockout);
     T_RUN(j_forget_and_reset); T_RUN(j_identity);
     T_RUN(j_receipt_names); T_RUN(j_crc_readback); T_RUN(j_embf_on_demand); T_RUN(j_batch_reasons);
     rm_rf(root);
