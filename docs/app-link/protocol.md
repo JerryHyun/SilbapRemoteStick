@@ -243,7 +243,7 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | 0x03 | IDENTIFY | window | – | – (3 s: LCD alternating every 0.5 s between the stick's colour with its ID and the ID on black, LED blinking 2 Hz in the colour) |
 | 0x04 | RENAME | bonded | name (str ≤16) | – |
 | 0x05 | OPEN_PAIRING | bonded, not Wi-Fi | – | seconds left (u16) |
-| 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response is sent) |
+| 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response is sent; every other open session of that bond, such as Wi-Fi, stops being authenticated then, and so does one whose bond a new pairing evicts) |
 | 0x07 | FORGET_ALL | bonded, not Wi-Fi | – | – (all bonds deleted, window opened; files and name kept) |
 | 0x10 | LIST | bonded, card | folder (path or ""), cursor (8 bytes, zeros = start), flags (u8, 0) | generation (u32), entries in folder (u32), next cursor (8 bytes, zeros = end), count (u8 ≤16), count × {name (str), size (u32), kind (u8: 0 file, 1 folder)}. Flags other than 0, or a bad cursor length: `BAD_FRAME` |
 | 0x11 | STAT | bonded, card | path | exists (u8), size (u32), generation (u32). Read only: never detaches the disk |
