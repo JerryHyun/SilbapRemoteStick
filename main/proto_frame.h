@@ -21,6 +21,7 @@ typedef enum {
     PR_BUSY_MACHINE = 10, PR_BUSY_OTHER_DEVICE = 11, PR_BUSY_STICK = 12,
     PR_NO_CARD = 20, PR_CARD_NEEDS_PREP = 21, PR_CARD_ERROR = 22, PR_NO_SPACE = 23,
     PR_BAD_PATH = 30, PR_NOT_FOUND = 31, PR_EXISTS = 32, PR_BAD_CURSOR = 33, PR_READ_ONLY = 34,
+    PR_IN_USE = 35,                 /* the folder of a send in progress (or one above it): not moved or deleted */
     PR_XFER_UNKNOWN = 40, PR_XFER_INCOMPLETE = 41, PR_CRC_MISMATCH = 42,
     PR_INTERNAL = 50,
 } proto_result_t;

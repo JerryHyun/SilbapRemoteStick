@@ -563,7 +563,8 @@ int fc_remove(const char *path) {
     /* f_unlink removes the entry first and frees the chain second: a cut leaves lost clusters at most, never an entry
      * on freed clusters. A folder must be empty (FatFs refuses otherwise). The open upload's folder and its temp are
      * never removed by anyone but the upload itself (review-3 I5). */
-    if (!path || fc_path_in_use(path)) return FS_EBUSY;
+    if (!path) return FS_EINVAL;
+    if (fc_path_in_use(path)) return FS_EINUSE;
     const char *leaf = strrchr(path, '/');
     if (fc_reserved_name(leaf ? leaf + 1 : path)) return FS_EINVAL;
     return fsio_unlink(path);

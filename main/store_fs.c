@@ -37,6 +37,7 @@ proto_result_t store_fs_result(int rc) {
     case FS_EBUSY:       return PR_BUSY_STICK;
     case FS_EBUSY_WRITER:return PR_BUSY_OTHER_DEVICE;
     case FS_EROFS:       return PR_READ_ONLY;
+    case FS_EINUSE:      return PR_IN_USE;
     default:             return PR_CARD_ERROR;
     }
 }

@@ -322,6 +322,34 @@ static void j_batch_reasons(void) {
     T_EQ_INT(detaches, attaches); T_CHECK(attached);
 }
 
+/* review-3 I5: the sending link deletes or moves the folder its own send writes into. Refused per item with IN_USE;
+ * the send then finishes normally, an unrelated file in that folder can still be deleted, and nothing of the
+ * stick's (temp, record) is reachable. TEST_FILE during the link's own send is BUSY_STICK. */
+static void j_own_send_folder(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    char stored[80];
+    T_EQ_INT(send_file(&d, "EMB/Embf/OTHER.PES", design, 10, stored), PR_OK);
+    uint8_t id;
+    uint32_t crc = pf_crc32(0, design, 300);
+    T_EQ_INT(begin(&d, "EMB/Embf/ROSE.PES", 300, crc, 2, &id), PR_OK);
+    T_EQ_INT(chunk(&d, id, 0, design, 100), PR_OK);
+    start(); pf_put_u8(&W, 3); pf_put_str(&W, "EMB"); pf_put_str(&W, "EMB/Embf"); pf_put_str(&W, "EMB/Embf/OTHER.PES");
+    T_EQ_INT(send(&d, PC_DELETE), PR_OK);
+    uint32_t g; uint64_t fr; uint8_t r[3];
+    pf_get_u32(&d.rd, &g); pf_get_u64(&d.rd, &fr); for (int i = 0; i < 3; i++) pf_get_u8(&d.rd, &r[i]);
+    T_EQ_INT(r[0], PR_IN_USE); T_EQ_INT(r[1], PR_IN_USE); T_EQ_INT(r[2], PR_OK);
+    start(); pf_put_u8(&W, 2); pf_put_str(&W, "EMB/Embf"); pf_put_str(&W, ""); pf_put_str(&W, "EMB"); pf_put_str(&W, "A");
+    T_EQ_INT(send(&d, PC_MOVE), PR_OK);
+    pf_get_u32(&d.rd, &g); pf_get_u8(&d.rd, &r[0]); pf_get_u8(&d.rd, &r[1]);
+    T_EQ_INT(r[0], PR_IN_USE); T_CHECK(r[1] == PR_IN_USE || r[1] == PR_NOT_FOUND);
+    start(); pf_put_str(&W, ""); T_EQ_INT(send(&d, PC_TEST_FILE), PR_BUSY_STICK);
+    T_EQ_INT(chunk(&d, id, 100, design + 100, 200), PR_OK);
+    start(); pf_put_u8(&W, id); T_EQ_INT(send(&d, PC_SEND_COMMIT), PR_OK);
+    T_CHECK(exists("EMB/Embf/ROSE.PES")); T_CHECK(!exists("EMB/Embf/OTHER.PES")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(detaches, attaches); T_CHECK(attached);
+}
+
 /* The machine wrote a moment ago: BUSY_MACHINE, nothing touched; after the quiet window it goes; an eject at once. */
 static void j_host_busy(void) {
     boot();
@@ -482,6 +510,7 @@ int main(void) {
     T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_no_lockout);
     T_RUN(j_forget_and_reset); T_RUN(j_identity);
     T_RUN(j_receipt_names); T_RUN(j_crc_readback); T_RUN(j_embf_on_demand); T_RUN(j_batch_reasons); T_RUN(j_exists_at_commit);
+    T_RUN(j_own_send_folder);
     rm_rf(root);
     T_DONE();
 }

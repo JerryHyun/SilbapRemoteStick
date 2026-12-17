@@ -14,7 +14,8 @@ enum { FS_OK = 0, FS_EEXIST = -1, FS_ENOENT = -2, FS_ENOSPC = -3, FS_EINVAL = -4
        FS_EBUSY_HOST = -7,   /* disk gate: the machine/PC wrote within the quiet window; nothing was touched, retry later */
        FS_EBUSY = -8,        /* disk gate: the dongle itself is busy (remount, a streamed read); nothing was touched */
        FS_EBUSY_WRITER = -9, /* disk gate: another writer (web vs app) holds the disk; nothing was touched */
-       FS_EROFS = -10 };     /* the entry is read-only (FAT AM_RDO) or the volume refuses writes */
+       FS_EROFS = -10,       /* the entry is read-only (FAT AM_RDO) or the volume refuses writes */
+       FS_EINUSE = -11 };    /* the folder an open send writes into, or one above it: not moved or removed (review-3 I5) */
 /* Every mutation below first claims the disk through hooks->claim (the disk-ownership gate, disk_gate.h): the host
  * is detached for the whole operation (an upload: from begin to commit/abort) and re-attached by the matching
  * release, so the machine never sees a half-made change and FatFs never writes a FAT the machine has cached.

@@ -49,7 +49,7 @@ bool fc_reserved_name(const char *name);           /* ~HLxxxxx.NEW/.OLD/.MOV, an
  *   fc_relink  rename and/or move a file or a folder (record M, the destination given room first; a case-only
  *              change goes through ~HLxxxxx.MOV). FS_EEXIST when the destination name is another object.
  *   fc_mkdir   a new folder (its parent given room first; f_mkdir zeroes the new cluster before linking it).
- *   fc_remove  a file or an empty folder (f_unlink: entry first, chain second). FS_EBUSY for the open upload's folder
+ *   fc_remove  a file or an empty folder (f_unlink: entry first, chain second). FS_EINUSE for the open upload's folder
  *              or one above it.
  * Paths are volume-relative and FAT-safe; same lock and claim rules as the upload. */
 int  fc_relink(const char *src_dir, const char *src_name, const char *dst_dir, const char *dst_name);

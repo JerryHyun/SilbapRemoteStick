@@ -169,6 +169,7 @@ static int rename_impl(const char *rel, const char *new_name) {
     struct stat sa, sb;
     if (stat(w->a, &sa)) rc = FS_ENOENT;
     else if (same) rc = FS_OK;                           /* nothing to do */
+    else if (fc_path_in_use(w->a + strlen(s_root) + 1)) rc = FS_EINUSE;   /* the open send's folder (review-3 I5) */
     else if (stat(w->b, &sb) == 0 && sa.st_ino != 0 && (sa.st_ino != sb.st_ino || sa.st_dev != sb.st_dev))
         rc = FS_EEXIST;                                  /* POSIX host: another entry, which rename would replace */
     else { close_cat(); rc = fc_relink(w->rel, base, w->rel, w->name); }   /* journaled (fcommit.h) */
@@ -208,6 +209,7 @@ static int move_impl(const char *rel, const char *dst_dir_rel) {
     struct stat st;
     if (stat(w->a, &st) || !is_dir(w->t)) rc = FS_ENOENT;
     else if (same) rc = FS_OK;
+    else if (fc_path_in_use(w->a + strlen(s_root) + 1)) rc = FS_EINUSE;   /* the open send's folder (review-3 I5) */
     else if (stat(w->b, &st) == 0) rc = FS_EEXIST;
     else { close_cat(); rc = fc_relink(w->rel, base, w->dst, base); }   /* journaled, destination given room first */
     unlock();
@@ -244,6 +246,7 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
         struct dirent *e;
         while (n < BATCH && (e = readdir(d))) {
             if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            if (fc_reserved_name(e->d_name)) continue;   /* the stick's work files: recovery's, never the app's */
             size_t l = strlen(e->d_name);
             if (l >= NAME_CAP) continue;
             memcpy(nm[n], e->d_name, l + 1);
@@ -300,6 +303,7 @@ static int delete_impl(const char *rel, uint32_t *removed_files) {
     lock();
     struct stat st;
     if (stat(w->a, &st)) { rc = FS_ENOENT; unlock(); goto out; }
+    if (fc_path_in_use(w->rel)) { rc = FS_EINUSE; unlock(); goto out; }   /* the open send's folder (review-3 I5) */
     if (!S_ISDIR(st.st_mode)) {
         close_cat();
         rc = fc_remove(w->rel);

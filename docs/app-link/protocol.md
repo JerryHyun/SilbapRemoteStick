@@ -396,6 +396,7 @@ refuses the whole batch with `BAD_PATH` and nothing is touched.
 | 32 | EXISTS | Target exists and on conflict = 0 |
 | 33 | BAD_CURSOR | Restart the list |
 | 34 | READ_ONLY | The card refuses writes (lock switch or a write-protected card) |
+| 35 | IN_USE | DELETE/MOVE (per item): the path is the folder this link's open send writes into, or a folder above it. End the send first |
 | 40 | XFER_UNKNOWN | No such live transfer (ended, timed out, or another link's) |
 | 41 | XFER_INCOMPLETE | Body = contiguous bytes |
 | 42 | CRC_MISMATCH | Nothing stored |

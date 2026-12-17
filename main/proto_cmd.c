@@ -247,6 +247,7 @@ static proto_result_t do_test_file(const pc_store_t *s, const pc_link_t *l, pf_r
     if (!pf_get_str(r, dir, sizeof dir) || !pf_rd_done(r)) return PR_BAD_FRAME;
     if (!pf_path_ok(dir, true)) return PR_BAD_PATH;
     if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
+    if (l->u) return PR_BUSY_STICK;                          /* its own send is open: one upload at a time */
     snprintf(path, sizeof path, "%s%s%s", dir, dir[0] ? "/" : "", PC_TEST_NAME);
     if (!pf_path_ok(path, false)) return PR_BAD_PATH;
     static const char text[] = PC_TEST_TEXT;
