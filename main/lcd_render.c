@@ -386,7 +386,7 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
 
     case SC_HOLD_PAIR:
         ring(c, cx, cy, 36, 5, s->ring, C_BLUE);
-        waves(c, cx - 14, cy, 90, 3, 3, C_WHITE, C_WHITE);
+        waves(c, cx - 18, cy, 90, 4, 3, C_WHITE, C_WHITE);
         break;
 
     case SC_HOLD_RESET:
