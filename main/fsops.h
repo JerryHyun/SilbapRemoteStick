@@ -87,6 +87,9 @@ int  fs_recover(void);
 /* At every mount, after fs_recover (review-2 I9): one write probe. When the card refuses writes, every later change
  * (upload, delete, rename, move, mkdir) answers FS_EROFS until the next mount finds it writable. */
 int  fs_probe_writable(void);
+/* At mount, after fs_probe_writable, before the host sees the volume: fs_mkdir without the disk claim (the host has
+ * not been given the card yet). The folder's parent is given room first like any folder (fc_mkdir). */
+int  fs_mkdir_at_mount(const char *rel);
 /* Firmware only (main/fsops_esp.c): fs_init on SD_MOUNT and ".hooploop" with sdcard_lock/unlock,
  * refresh_close_data_files, refresh_request(REFRESH_CHANGED), esp_vfs_fat_info and timekeep_now. Call before the
  * SD card is mounted (refresh_prepare_sd runs fs_recover). */

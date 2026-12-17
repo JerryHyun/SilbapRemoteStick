@@ -32,7 +32,6 @@ static uint32_t s_gen_seen_write;             /* refresh task only: host write s
  * One rule for the web and the empty-card check; see fs_names.h. */
 
 void refresh_prepare_sd(void) {
-    mkdir(SILBAP_DIR, 0775);
     /* The file commit's mount-time recovery (fcommit.h, design.md "File commit"): before the host ever sees this
      * volume, finish or roll back a send a power cut, link loss or card pull interrupted. The FatFs drive can differ
      * per mount (ff_diskio_get_drive), so fsio learns it here. The old firmware's SILBAP_DIR "/tmp/up-*" leftovers
@@ -56,8 +55,8 @@ void refresh_prepare_sd(void) {
         closedir(d);
     }
     if (!visible) {   /* empty card: give the machine its usual folder */
-        mkdir(SD_MOUNT "/EMB", 0775);
-        mkdir(SD_MOUNT "/EMB/Embf", 0775);
+        (void)fs_mkdir_at_mount("EMB");          /* through the folder-growth guard, like every folder (review-4 M2) */
+        (void)fs_mkdir_at_mount("EMB/Embf");
     }
 }
 

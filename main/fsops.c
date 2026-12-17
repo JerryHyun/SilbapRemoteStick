@@ -181,6 +181,8 @@ out:
     return rc;
 }
 
+int fs_mkdir_at_mount(const char *rel) { return mkdir_impl(rel); }
+
 int fs_rename(const char *rel, const char *new_name) {
     int rc = fs_claim();
     if (rc) { return rc; }

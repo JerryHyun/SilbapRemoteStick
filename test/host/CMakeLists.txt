@@ -142,6 +142,13 @@ if(EXISTS ${FATFS_SRC}/ff.c)
   set_tests_properties(test_dirops PROPERTIES TIMEOUT 1200)
   add_test(NAME test_dirops_nojournal COMMAND test_dirops)   # the record logic alone, and the torn measurement
   set_tests_properties(test_dirops_nojournal PROPERTIES TIMEOUT 1200 ENVIRONMENT "RD_NOJOURNAL=1;DIROPS_TORN=1")
+  # Review-4's proofs (mount-time folders, journal replay after a PC, write error then cut, ...).
+  add_executable(test_review4 test_review4.c fatcheck.c ../../main/fcommit.c ../../main/fsio_ff.c)
+  target_include_directories(test_review4 PRIVATE ../../main)
+  target_compile_definitions(test_review4 PRIVATE SRC_DIR="${CMAKE_SOURCE_DIR}/../..")
+  target_link_libraries(test_review4 hostff)
+  add_test(NAME test_review4 COMMAND test_review4)
+  set_tests_properties(test_review4 PROPERTIES TIMEOUT 900)
   add_executable(test_card_format test_card_format.c fatcheck.c ../../main/card_layout.c)
   target_include_directories(test_card_format PRIVATE ../../main)
   target_link_libraries(test_card_format hostff)

@@ -30,7 +30,8 @@ void refresh_close_data_files(void);
  * count of the disk. */
 typedef struct { uint32_t files, dirs; bool busy, sd_ok, fs_ok, started; uint32_t last_ms; int64_t last_wall; } refresh_status_t;
 void refresh_status(refresh_status_t *out);
-/* Creates SILBAP_DIR and its tmp folder (emptied), and EMB/Embf on an empty card. Call with the card mounted. */
+/* Recovery, the write probe (which makes SILBAP_DIR through the folder-growth guard), and EMB/Embf on an empty card
+ * (fs_mkdir_at_mount, guarded too). Call with the card mounted, before the host sees it. */
 void refresh_prepare_sd(void);
 /* Forgets the LED colour refresh last set, so its idle loop paints it again within a tick (after the web API
  * showed purple during an upload that ended without a refresh). */
