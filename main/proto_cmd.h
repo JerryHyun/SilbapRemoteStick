@@ -23,7 +23,7 @@ enum {
 #define PC_TEST_TEXT   "HoopLoop Stitch: this stick works.\r\n"
 #define PC_NAME_MAX    16
 #define PC_CAPS        0x00000001u  /* bit0: send/list/stat/delete as in protocol version 1 */
-#define PC_MAX_CHUNK   4096u        /* SEND_CHUNK data per frame on byte-stream transports */
+#define PC_MAX_CHUNK   (PF_MAX_BODY - 5u)   /* SEND_CHUNK data per frame on byte-stream transports: 1019 */
 #define PC_WINDOW      8192u
 #define PC_DELETE_MAX  32
 

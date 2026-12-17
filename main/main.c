@@ -18,7 +18,7 @@
 #include "settings.h"
 #include "timekeep.h"
 #include "usb_msc.h"
-#include "web.h"
+#include "wifi_link.h"
 
 static const char *TAG = "main";
 static settings_t s_set;
@@ -64,11 +64,11 @@ void app_main(void) {
         ESP_LOGW(TAG, "no SD card");
     }
 
-    net_start(&s_set, false);                    /* after USB: Wi-Fi never delays or blocks the disk */
-    web_start(&s_set);                           /* a web failure is logged there; the disk keeps working */
+    net_start(&s_set, false);                    /* after USB: Wi-Fi never delays or blocks the disk; off by default */
     refresh_start(&s_set);                       /* watches the SD card from here on */
     applink_start();                             /* the app protocol task, then its transports */
     ble_link_start();
+    wifi_link_start();
     button_start(&s_set);                        /* only after boot: GPIO0 low at power-on means ROM download mode */
     lcd_ui_start();                              /* after refresh_start() and net_start(): it samples both */
 }

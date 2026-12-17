@@ -6,6 +6,7 @@
 #include "mbedtls/sha256.h"
 #include "ble_link.h"
 #include "card_prep.h"
+#include "wifi_link.h"
 #include "refresh.h"
 #include "stick_id.h"
 
@@ -22,7 +23,7 @@ uint8_t applink_dev_card_state(void) { return card_prep_state(); }
 
 const char *applink_dev_version(void) { return esp_app_get_description()->version; }
 
-void applink_dev_services(pc_store_t *s) { card_prep_services(s); }
+void applink_dev_services(pc_store_t *s) { card_prep_services(s); wifi_link_services(s); }
 
 /* 6.1: SHA-256("silbap-stick-id" || base MAC). Derived on every boot, never stored. */
 void stick_id_get(char id[STICK_ID_LEN + 1], uint8_t *colour) {

@@ -9,6 +9,7 @@
 #include "tusb_console.h"
 #endif
 #include "usb_msc.h"
+#include "usb_setup.h"
 #include "disk_gate.h"
 #include "netif.h"
 #include "sdcard.h"
@@ -54,6 +55,8 @@ esp_err_t usb_msc_start(void) {
     e = tusb_cdc_acm_init(&acm);
     if (e != ESP_OK) return e;
     e = esp_tusb_init_console(TINYUSB_CDC_ACM_0);
+#elif CONFIG_SILBAP_USB_SETUP
+    e = usb_setup_init();
 #endif
     return e;
 }
