@@ -312,10 +312,38 @@ static void test_forget_keeps_the_chain(void) {
     rd_free(b);
 }
 
+/* review-2 I7: the stick's folder reached by its 8.3 alias. store_fs's vol_path_ok asks fsio_real_name for any segment
+ * with '~' and refuses a leading-dot long name; this checks that FatFs really resolves the alias to ".hooploop", so
+ * the check has something to see, and that the commit's own names are reserved. */
+static void test_alias_of_stick_folder(void) {
+    rd_img_t *b = base(true, 0, false);
+    rd_use(b); rd_revive(); mount();
+    FRESULT r = f_mkdir("0:/.hooploop");
+    T_CHECK(r == FR_OK || r == FR_EXIST);
+    char real[64] = "";
+    /* FatFs drops the leading dot and makes "~1.HOO" (not "HOOPLO~1" as review-2 guessed): it has a '~' all the
+     * same, which is what vol_path_ok looks for. */
+    FILINFO fi;
+    T_CHECK(f_stat("0:/.hooploop", &fi) == FR_OK);
+    T_EQ_STR(fi.altname, "~1.HOO");
+    T_CHECK(strchr(fi.altname, '~') != NULL);
+    T_EQ_INT(fsio_real_name(fi.altname, real, sizeof real), FS_OK);
+    T_EQ_STR(real, ".hooploop");
+    T_EQ_INT(fsio_real_name("~1.hoo", real, sizeof real), FS_OK);   /* any case */
+    T_EQ_STR(real, ".hooploop");
+    T_EQ_INT(fsio_real_name(DIRP, real, sizeof real), FS_OK);
+    T_EQ_STR(real, "Embf");
+    T_CHECK(fc_reserved_name("~HL0001A.NEW")); T_CHECK(fc_reserved_name("~hlg0003.tmp"));
+    T_CHECK(!fc_reserved_name("ROSE.JEF")); T_CHECK(!fc_reserved_name("~ROSE.JEF"));
+    unmount();
+    rd_free(b);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     fsio_set_root("0:");
     fc_init(".hooploop");
+    T_RUN(test_alias_of_stick_folder);
     T_RUN(test_forget_keeps_the_chain);
     T_RUN(test_fail_if_exists);
     T_RUN(test_sweeps);

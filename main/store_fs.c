@@ -48,7 +48,7 @@ static void absp(char *out, size_t sz, const char *rel) {
 }
 
 /* Checks a protocol path against the volume (review-2 I7): no segment may be a reserved commit name, and a segment
- * written as an 8.3 alias ("HOOPLO~1") must not resolve to a hidden folder or file (a leading-dot long name). */
+ * written as an 8.3 alias (FatFs makes "~1.HOO" for ".hooploop") must not resolve to a hidden folder or file (a leading-dot long name). */
 static bool vol_path_ok(const char *path) {
     char pre[PF_PATH_MAX + 1];
     size_t n = strlen(path);

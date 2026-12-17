@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include "ff.h"
 #include "diskio.h"
@@ -206,14 +207,36 @@ int fsio_mkdir(const char *path) {
     return map(f_mkdir(p));
 }
 
+/* The entry's long name. Not from f_stat: when the path names an entry by its 8.3 alias, FatFs's f_stat answers the
+ * name it was asked for (get_fileinfo copies the lookup buffer), so "~1.HOO" came back as "~1.HOO" and the check for
+ * the stick's folder (store_fs.c vol_path_ok, review-2 I7) never saw ".hooploop". f_readdir fills both names from the
+ * entry itself, so the folder is read and the entry matched by either name. */
 int fsio_real_name(const char *path, char *out, size_t sz) {
     char p[P_CAP];
     if (!mk(p, path) || !sz) return FS_EINVAL;
-    FILINFO fi;
-    FRESULT r = f_stat(p, &fi);
-    if (r != FR_OK) return map(r);
-    snprintf(out, sz, "%s", fi.fname);
-    return FS_OK;
+    FILINFO *fi = malloc(sizeof *fi);
+    if (!fi) return FS_EIO;
+    FRESULT r = f_stat(p, fi);                               /* exists at all? (also refuses the root) */
+    if (r == FR_OK) {
+        char *slash = strrchr(p, '/');                       /* mk() always writes "<drive>/" */
+        const char *leaf = slash + 1;
+        char parent[P_CAP];
+        snprintf(parent, sizeof parent, "%.*s", (int)(slash - p), p);
+        if (!strchr(parent, '/')) strcat(parent, "/");       /* "0:" -> "0:/", the root */
+        FF_DIR *d = malloc(sizeof *d);
+        bool found = false;
+        r = d ? f_opendir(d, parent) : FR_NOT_ENOUGH_CORE;
+        if (r == FR_OK) {
+            while ((r = f_readdir(d, fi)) == FR_OK && fi->fname[0])
+                if (!strcasecmp(fi->fname, leaf) || !strcasecmp(fi->altname, leaf)) { found = true; break; }
+            f_closedir(d);
+        }
+        free(d);
+        if (r == FR_OK && !found) r = FR_NO_FILE;
+    }
+    if (r == FR_OK) snprintf(out, sz, "%s", fi->fname);
+    free(fi);
+    return map(r);
 }
 
 int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size), void *ctx) {
