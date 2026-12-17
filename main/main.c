@@ -15,7 +15,6 @@
 #include "sdcard.h"
 #include "sdlog.h"
 #include "settings.h"
-#include "setup_apply.h"
 #include "timekeep.h"
 #include "usb_msc.h"
 #include "web.h"
@@ -50,7 +49,6 @@ void app_main(void) {
     if (sd_ok) {
         sdcard_lock(); refresh_prepare_sd(); sdcard_unlock();
         usb_msc_set_volume(sdcard_volume());
-        setup_apply_boot(&s_set);                /* before net_start (it carries the Wi-Fi credentials) */
     }
     if (usb_msc_start() != ESP_OK) {
         ESP_LOGE(TAG, "USB start failed");

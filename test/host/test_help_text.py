@@ -2,7 +2,7 @@
 computed-image firmware and are false since the card is the machine's disk directly."""
 import sys, pathlib
 
-src = pathlib.Path(sys.argv[1], 'components/setupfile/help_text.c').read_text(encoding='utf-8')
+src = pathlib.Path(sys.argv[1], 'components/helptext/help_text.c').read_text(encoding='utf-8')
 
 # The setup AP lost its "-Setup-" infix; the help must not name the old one.
 assert 'SilbapStick-Setup-' not in src, 'the setup AP is SilbapStick-XXXX now'

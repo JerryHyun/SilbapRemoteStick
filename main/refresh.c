@@ -22,7 +22,7 @@
 
 static const char *TAG = "refresh";
 
-/* The names the disk does not show as "content" (dot names, Windows/macOS clutter, our own help and setup files).
+/* The names the disk does not show as "content" (dot names, Windows/macOS clutter).
  * One rule for the web and the empty-card check; see fs_names.h. */
 
 /* Removes everything below path (depth-first) except, directly in path, the names in keep (NULL-terminated);

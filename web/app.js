@@ -59,7 +59,6 @@ function setText(id, v) { document.getElementById(id).textContent = v; }
 var ST = null;          /* last /api/status */
 var CFG = null;         /* last /api/settings */
 var PAGE = 'files';
-var setupAppliedOnce = false;   /* latched: /api/status reports setup_applied only on the first read */
 /* The machine's volume is 16 GiB. Under 512 MiB free there is no room for another design, so the SPA warns
  * before a save fails on the machine. Guarded by sd_ok: free_kb is 0 without a card, which stage.no_medium covers. */
 var VOLUME_LOW_FREE_BYTES = 512 * 1024 * 1024;
@@ -72,7 +71,6 @@ function deviceState(s) {
 function refreshStatus() {
   return getJson('/api/status').then(function (s) {
     ST = s;
-    if (s.setup_applied) setupAppliedOnce = true;   /* later reads return false: keep the banner for this page load */
     setText('host', s.host || '');
     setText('ip', s.ip || '');
     setText('n-files', s.files != null ? s.files : '-');
@@ -96,7 +94,6 @@ function renderBanners() {
    * return an I/O error. Say so instead of showing an empty list as if the card were blank. */
   if (ST.sd_ok && !ST.fs_ok) banner(box, t('banner.fs_broken'));
   if (ST.sd_ok && ST.total_kb > 0 && ST.free_kb * 1024 < VOLUME_LOW_FREE_BYTES) banner(box, t('banner.volume_low'));
-  if (setupAppliedOnce) banner(box, t('banner.setup_applied'));
   if (ST.low_power) banner(box, t('banner.low_power'));
   if (ST.over_limit) banner(box, t('banner.over_limit', { n: ST.hidden }));
   else if (ST.hidden > 0) banner(box, t('banner.hidden', { n: ST.hidden }));

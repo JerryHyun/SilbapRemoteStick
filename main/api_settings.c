@@ -13,10 +13,9 @@
 #include "esp_vfs_fat.h"
 #include "netif.h"
 #include "refresh.h"
+#include "helptext.h"
 #include "sdcard.h"
-#include "setupfile.h"
 #include "settings_json.h"
-#include "setup_apply.h"
 #include "timekeep.h"
 #include "web.h"
 #include "webcore.h"
@@ -25,14 +24,12 @@ static const char *TAG = "api_settings";
 static settings_t *s_set;
 
 #define BODY_MAX 1024
-#define HELP_FILE SD_MOUNT "/silbap-help.txt"
-#define HELP_CHUNK 4096            /* well under the 16 KiB allowed per sdcard_lock hold */
-#define HELP_MAX   (64 * 1024)     /* a bigger file on the card is ignored (built-in text instead) */
 #define HELP_BUILTIN 16384
+#define DIAG_CHUNK 4096            /* well under the 16 KiB allowed per sdcard_lock hold */
 
 static char s_body[BODY_MAX];
 static char s_out[1024];
-static char s_chunk[HELP_CHUNK];
+static char s_chunk[DIAG_CHUNK];
 
 static esp_err_t s_body_rc;
 static bool read_body(httpd_req_t *req) { return web_read_body(req, s_body, sizeof s_body, "err.bad_request", &s_body_rc); }
@@ -90,7 +87,6 @@ static esp_err_t status_get(httpd_req_t *req) {
     wc_json_bool(&w, "low_power", net_low_power());
     wc_json_bool(&w, "time_synced", timekeep_synced());
     wc_json_bool(&w, "pw_set", s_set->pw_set);
-    wc_json_bool(&w, "setup_applied", setup_apply_took_effect());
     wc_json_str(&w, "ui_lang", s_set->ui_lang);
     wc_json_obj_close(&w);
     return send_obj(req, &w);
@@ -197,36 +193,13 @@ static esp_err_t refresh_post(httpd_req_t *req) {
     return web_json(req, 200, "{\"ok\":true}");
 }
 
-/* ---- GET /api/help: /sd/silbap-help.txt streamed read-only, else the built-in text ---- */
+/* ---- GET /api/help: the built-in text. The card holds designs only; no help file is read from or written to it. ---- */
 static esp_err_t help_get(httpd_req_t *req) {
-    long size = -1;
-    sdcard_lock();
-    struct stat st;
-    if (stat(HELP_FILE, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && st.st_size <= HELP_MAX) size = (long)st.st_size;
-    sdcard_unlock();
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    if (size > 0) {
-        long off = 0;
-        while (off < size) {
-            size_t got = 0;
-            sdcard_lock();                       /* reopen per chunk: a pulled card only ends the text */
-            FILE *f = fopen(HELP_FILE, "r");
-            if (f) {
-                if (fseek(f, off, SEEK_SET) == 0) got = fread(s_chunk, 1, sizeof s_chunk, f);
-                fclose(f);
-            }
-            sdcard_unlock();
-            if (got == 0) break;
-            if (httpd_resp_send_chunk(req, s_chunk, (ssize_t)got) != ESP_OK) return ESP_FAIL;
-            off += (long)got;
-        }
-        if (off > 0) return httpd_resp_send_chunk(req, NULL, 0);
-        /* nothing readable: fall through to the built-in text (no chunk was sent yet) */
-    }
     char *b = malloc(HELP_BUILTIN);
     if (!b) return web_error(req, 500, "err.internal");
-    int n = sf_help_text(version(), b, HELP_BUILTIN);
+    int n = help_text(version(), b, HELP_BUILTIN);
     esp_err_t e = n < 0 ? web_error(req, 500, "err.internal") : httpd_resp_send(req, b, n);
     free(b);
     return e;

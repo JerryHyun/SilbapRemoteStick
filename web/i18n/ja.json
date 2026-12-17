@@ -68,7 +68,6 @@
  "banner.fat32": "FAT32 のみ対応しています。SD カードを FAT32 でフォーマットしてください。",
  "banner.fs_broken": "カードを再マウントできませんでした。カードを抜き差ししてください。続く場合はカードを確認してください。",
  "banner.volume_low": "空き容量が 512MB 未満です。新しいデザインを保存するにはファイルを削除してください。",
- "banner.setup_applied": "設定ファイルを適用しました。",
  "settings.title": "一般",
  "settings.saved": "保存しました。",
  "settings.rename": "Webの一覧にローマ字名も表示",

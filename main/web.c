@@ -40,17 +40,13 @@ void web_clear_extra_hosts(void) {
 typedef struct { const char *lang, *title, *text; } recov_t;
 static const recov_t RECOV[] = {
     {"ko", "비밀번호가 필요합니다",
-     "비밀번호를 잊었다면: 동글이 켜져 있는 동안 BOOT 버튼을 5초간 누르면 비밀번호가 지워집니다. "
-     "또는 SD 카드의 silbap-setup.txt에 web_password= 한 줄을 넣고 동글을 다시 꽂으세요."},
+     "비밀번호를 잊었다면: 동글이 켜져 있는 동안 BOOT 버튼을 5초간 누르면 비밀번호가 지워집니다."},
     {"en", "Password required",
-     "Forgot the password? Hold the BOOT button for 5 seconds while the stick is running to clear it. "
-     "Or put web_password= in silbap-setup.txt on the SD card and plug the dongle in again."},
+     "Forgot the password? Hold the BOOT button for 5 seconds while the stick is running to clear it."},
     {"zh", "需要密码",
-     "忘记密码？在设备运行时按住 BOOT 按钮 5 秒即可清除密码。"
-     "或者在 SD 卡的 silbap-setup.txt 中写入 web_password=，然后重新插入设备。"},
+     "忘记密码？在设备运行时按住 BOOT 按钮 5 秒即可清除密码。"},
     {"ja", "パスワードが必要です",
-     "パスワードを忘れた場合は、動作中に BOOT ボタンを 5 秒間押し続けると消去されます。"
-     "または SD カードの silbap-setup.txt に web_password= と書いて、ドングルを挿し直してください。"},
+     "パスワードを忘れた場合は、動作中に BOOT ボタンを 5 秒間押し続けると消去されます。"},
 };
 static const recov_t *recov_for_ui(void) {
     const char *l = s_set ? s_set->ui_lang : "";
@@ -119,7 +115,7 @@ static esp_err_t send_401(httpd_req_t *req) {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (n < 0 || (size_t)n >= sizeof s_page) {
         ESP_LOGW(TAG, "401 page truncated");
-        return httpd_resp_send(req, "<!doctype html><meta charset=\"utf-8\"><title>401</title><p>401: BOOT 5 s / silbap-setup.txt web_password=", HTTPD_RESP_USE_STRLEN);
+        return httpd_resp_send(req, "<!doctype html><meta charset=\"utf-8\"><title>401</title><p>401: BOOT 5 s", HTTPD_RESP_USE_STRLEN);
     }
     return httpd_resp_send(req, b, HTTPD_RESP_USE_STRLEN);
 }
