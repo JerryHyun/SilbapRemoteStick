@@ -1,4 +1,5 @@
 #include "refresh.h"
+#include "stack_mark.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@ void refresh_prepare_sd(void) {
      * cross-folder rename (review-2 M1), and deleting it would free that file's clusters. */
     fsio_set_root(sdcard_ff_drive());
     if (fs_recover() != FS_OK) ESP_LOGE(TAG, "file commit recovery did not finish; it is retried at the next mount");
+    stack_mark("after recovery");                /* main task at boot, refresh task at a card insert (review-3 M1) */
     bool ro = fs_probe_writable() != FS_OK;
     if (ro) ESP_LOGW(TAG, "the card refuses writes: sends answer READ_ONLY until it is replaced");
     lcd_ui_set_card_read_only(ro);
@@ -190,8 +192,7 @@ static void fs_broken(void) {
  * change anyway; it is not, and must not be used as, an atomic count. */
 typedef struct { uint32_t files, dirs, entries; bool capped; } count_t;
 
-/* One path, one name and one stat buffer for the whole walk, as api_files' count_dir does with s_cpath: only the
- * refresh task walks, and the FAT allows 24 levels of recursion. */
+/* One path, one name and one stat buffer for the whole walk: only the refresh task walks. */
 static char s_cpath[sizeof SD_MOUNT + WC_PATH_MAX + 2];
 static char s_cname[256];
 static struct stat s_cstat;
@@ -227,26 +228,40 @@ static int cnt_next(DIR *d, size_t len, char *name, size_t nsz, bool *isdir) {
 
 /* Depth-first, stopping only at the entry cap (c->capped). A folder that cannot be opened, or sits at CNT_MAX_DEPTH,
  * is counted but not descended into: the web cannot address anything below the depth bound (wc_norm_path caps a
- * path at WC_PATH_MAX), so nothing its listing would show is lost. */
-static void count_dir(size_t len, int depth, count_t *c) {
-    if (depth >= CNT_MAX_DEPTH) return;
+ * path at WC_PATH_MAX), so nothing its listing would show is lost. No recursion (review-3 M1, tools/stack_gate.py):
+ * the open folders and their path lengths are an explicit stack of CNT_MAX_DEPTH levels. */
+static void count_dir(size_t len0, count_t *c) {
+    static DIR *stk[CNT_MAX_DEPTH];
+    static size_t lens[CNT_MAX_DEPTH];
     sdcard_lock();
     DIR *d = opendir(s_cpath);
     sdcard_unlock();
     if (!d) return;
-    for (;;) {
+    int top = 0;
+    stk[0] = d; lens[0] = len0;
+    while (top >= 0) {
+        size_t len = lens[top];
         bool isdir = false;
-        if (cnt_next(d, len, s_cname, sizeof s_cname, &isdir) == CNT_EOD) break;
-        if (c->entries >= CNT_MAX_ENTRIES) { c->capped = true; s_cpath[len] = 0; break; }
+        if (c->capped || cnt_next(stk[top], len, s_cname, sizeof s_cname, &isdir) == CNT_EOD) {
+            sdcard_lock();
+            closedir(stk[top]);
+            sdcard_unlock();
+            if (--top >= 0) s_cpath[lens[top]] = 0;   /* back to the parent's path */
+            continue;
+        }
+        if (c->entries >= CNT_MAX_ENTRIES) { c->capped = true; s_cpath[len] = 0; continue; }
         c->entries++;
-        if (isdir) { c->dirs++; count_dir(len + 1 + strlen(s_cname), depth + 1, c); }
-        else c->files++;
+        if (isdir) {
+            c->dirs++;
+            if (top + 1 < CNT_MAX_DEPTH) {
+                sdcard_lock();
+                DIR *sub = opendir(s_cpath);
+                sdcard_unlock();
+                if (sub) { top++; stk[top] = sub; lens[top] = len + 1 + strlen(s_cname); continue; }
+            }
+        } else c->files++;
         s_cpath[len] = 0;
-        if (c->capped) break;
     }
-    sdcard_lock();
-    closedir(d);
-    sdcard_unlock();
 }
 
 /* Runs on the refresh task only. Publishes the counts; the caller decides when. */
@@ -257,7 +272,7 @@ static void count_volume(void) {
     uint32_t w0 = usb_msc_last_write_ms();
     count_t c = {0, 0, 0, false};
     strcpy(s_cpath, SD_MOUNT);
-    count_dir(strlen(SD_MOUNT), 0, &c);
+    count_dir(strlen(SD_MOUNT), &c);
     if (c.capped) ESP_LOGW(TAG, "count stopped at %u entries: %u files, %u folders so far (volume is larger)",
                            (unsigned)CNT_MAX_ENTRIES, (unsigned)c.files, (unsigned)c.dirs);
     status_counts_set(c.files, c.dirs);

@@ -5,6 +5,9 @@
  * Every event carries the link's generation, stamped here when the transport posts it; the core drops stale ones.
  * The task drains the control queue before each command, so a link's UP is always handled before its commands. */
 #include "applink.h"
+#include "stack_mark.h"
+
+#define APPLINK_STACK 8192                  /* tools/stack_gate.py TASKS["applink"] must match */
 #include <stdio.h>
 #include <string.h>
 #include "applink_core.h"
@@ -183,6 +186,7 @@ static void task(void *arg) {
             else if (m[0] == M_DATA) alc_data(m[1], gen, m + 6, n - 6);
         }
         alc_tick();
+        if (n >= 6) stack_mark("after a command");   /* review-3 M1: a send's begin may run a recovery here */
         static uint32_t heap_ms;
         if (now_ms() - heap_ms > 60000u) {       /* review I17: the real margin, until it is measured on a device */
             heap_ms = now_ms();
@@ -264,5 +268,7 @@ void applink_start(void) {
     applink_dev_services(&s_store);              /* Wi-Fi, card preparation: filled by their modules */
     s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
     ESP_LOGI(TAG, "stick %s, colour %u, %d bonds", s_id, (unsigned)s_colour, alc_bond_count());
-    xTaskCreatePinnedToCore(task, "applink", 6144, NULL, 5, &s_task, 1);
+    /* 8 KiB: a command can run the file commit's recovery (fc_settle) under FatFs and the SD driver; the deepest
+     * chain tools/stack_gate.py finds is ~4.1 KiB with the context frame, which 6 KiB held at 67 % (gate: 60 %). */
+    xTaskCreatePinnedToCore(task, "applink", APPLINK_STACK, NULL, 5, &s_task, 1);
 }

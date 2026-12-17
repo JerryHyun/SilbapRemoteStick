@@ -18,6 +18,7 @@
 #include "timekeep.h"
 #include "usb_msc.h"
 #include "wifi_link.h"
+#include "stack_mark.h"
 
 static const char *TAG = "main";
 static settings_t s_set;
@@ -66,4 +67,5 @@ void app_main(void) {
     wifi_link_start();
     button_start(&s_set);                        /* only after boot: GPIO0 low at power-on means ROM download mode */
     lcd_ui_ready();                              /* after refresh_start() and net_start(): the display samples both from here */
+    stack_mark("at the end of boot");            /* review-3 M1: the deepest boot path is the mount's recovery */
 }

@@ -51,17 +51,15 @@ static void absp(char *out, size_t sz, const char *rel) {
 /* Checks a protocol path against the volume (review-2 I7): no segment may be a reserved commit name, and a segment
  * written as an 8.3 alias (FatFs makes "~1.HOO" for ".hooploop") must not resolve to a hidden folder or file (a leading-dot long name). */
 static bool vol_path_ok(const char *path) {
-    char pre[PF_PATH_MAX + 1];
+    static char pre[PF_PATH_MAX + 1], name[PF_PATH_MAX + 1], real[260];   /* protocol task only: off its stack */
     size_t n = strlen(path);
     if (n > PF_PATH_MAX) return false;
     for (size_t i = 0, seg = 0; i <= n; i++) {
         if (path[i] != '/' && path[i]) continue;
-        char name[PF_PATH_MAX + 1];
         snprintf(name, sizeof name, "%.*s", (int)(i - seg), path + seg);
         if (fc_reserved_name(name)) return false;
         if (strchr(name, '~')) {
             snprintf(pre, sizeof pre, "%.*s", (int)i, path);
-            char real[260];
             lk();
             int rc = fsio_real_name(pre, real, sizeof real);
             ul();
@@ -160,7 +158,7 @@ static proto_result_t up_begin(void *ctx, const char *path, uint32_t size, uint8
     /* The name as FAT will hold it (review I8): the EXISTS check, the stored name and the receipt all use it. */
     if (!wc_sd_safe_name(s_up.asked, s_up.name, sizeof s_up.name)) return PR_BAD_PATH;
     s_up.reason = strcmp(s_up.asked, s_up.name) ? PC_NAME_NOT_FAT : 0;
-    char mapped[PF_PATH_MAX + PC_STORED_MAX + 2];
+    static char mapped[PF_PATH_MAX + PC_STORED_MAX + 2];   /* protocol task only (one upload at a time) */
     snprintf(mapped, sizeof mapped, "%s%s%s", s_up.dir, s_up.dir[0] ? "/" : "", s_up.name);
     int rc = fs_claim();                              /* outer claim: the folder and the upload share one detach */
     if (rc != FS_OK) return store_fs_result(rc);
