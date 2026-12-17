@@ -13,7 +13,21 @@ static void get_str(nvs_handle_t h, const char *key, char *out, size_t cap) {
 }
 static esp_err_t set_str(nvs_handle_t h, const char *key, const char *v) { return nvs_set_blob(h, key, v, strlen(v)); }
 
+/* Keys of the removed web build (review M15): the old Wi-Fi password sat there in plain text, the web password hash,
+ * the setup AP password. Erased once at boot after the upgrade; nothing reads them. */
+static void drop_legacy(void) {
+    static const char *const old[] = { "wifi_ssid", "wifi_pw", "ap_pw", "pw_salt", "pw_hash", "rename", "lang",
+                                       "ui_lang", NULL };
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    bool any = false;
+    for (int i = 0; old[i]; i++) any |= nvs_erase_key(h, old[i]) == ESP_OK;
+    if (any) nvs_commit(h);
+    nvs_close(h);
+}
+
 void settings_load(settings_t *s) {
+    drop_legacy();
     memset(s, 0, sizeof *s);
     s->auto_refresh = true;
     nvs_handle_t h;

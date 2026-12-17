@@ -141,8 +141,15 @@ static void screen(uint32_t now) {
     static bool was_open;
     bool open = pw_is_open(&a.win);
     if (open != was_open) { was_open = open; applink_dev_adv_refresh(); }
+    /* LED: the stick's own colour while IDENTIFY runs (protocol.md; review M6), blue for the other screens */
+    uint32_t rgb = a.identify ? stick_colour_rgb[s_colour % STICK_COLOURS] : 0x0000FFu;
     static bool was;
-    if (show != was) { if (show) led_set(0, 0, 255); else refresh_led_reset(); was = show; }
+    static uint32_t was_rgb;
+    if (show != was || (show && rgb != was_rgb)) {
+        if (show) led_set((uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb); else refresh_led_reset();
+        was = show;
+        was_rgb = rgb;
+    }
 }
 
 static void control(const ctl_t *c) {

@@ -1,6 +1,7 @@
 /* The defaults settings_load() hands out when NVS is empty, and that a stored value still overrides them. */
 #include "t.h"
 #include "settings.h"
+#include "nvs.h"
 #include "nvs_stub.h"
 #include <string.h>
 
@@ -58,7 +59,19 @@ static void factory_reset_keeps_clock_floor(void) {
     T_EQ_INT(t, 1761800000);
 }
 
+/* Review M15: the old web build's keys (a plain-text Wi-Fi password among them) are gone after the first load. */
+static void legacy_keys_erased(void) {
+    nvs_stub_reset();
+    nvs_handle_t h; nvs_open("silbap", NVS_READWRITE, &h);
+    nvs_set_blob(h, "wifi_pw", "hunter22", 8); nvs_set_blob(h, "ap_pw", "12345678", 8); nvs_set_u8(h, "lang", 1);
+    settings_t s; settings_load(&s);
+    char b[16]; size_t n = sizeof b;
+    T_CHECK(nvs_get_blob(h, "wifi_pw", b, &n) != ESP_OK);
+    n = sizeof b; T_CHECK(nvs_get_blob(h, "ap_pw", b, &n) != ESP_OK);
+    uint8_t v; T_CHECK(nvs_get_u8(h, "lang", &v) != ESP_OK);
+}
+
 int main(void) {
-    T_RUN(defaults); T_RUN(stored_value_wins); T_RUN(round_trip); T_RUN(factory_reset_keeps_clock_floor);
+    T_RUN(defaults); T_RUN(stored_value_wins); T_RUN(round_trip); T_RUN(factory_reset_keeps_clock_floor); T_RUN(legacy_keys_erased);
     T_DONE();
 }
