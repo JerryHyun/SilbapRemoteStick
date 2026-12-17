@@ -85,6 +85,7 @@ int fsio_stat(const char *path, fsio_stat_t *st) {
     st->is_dir = S_ISDIR(s.st_mode);
     st->size = (uint64_t)s.st_size;
     st->read_only = !(s.st_mode & S_IWUSR);
+    st->hidden = true;                   /* no attribute on POSIX: nothing to set */
     st->cluster = !st->is_dir && !s.st_size ? 0 : (uint32_t)s.st_ino;
     st->stamp = (uint32_t)s.st_mtime;
     return FS_OK;

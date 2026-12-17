@@ -16,6 +16,7 @@ typedef struct fsio_file fsio_file_t;
 typedef struct {
     bool     is_dir;
     bool     read_only;                 /* FAT AM_RDO: unlink refuses it, so a replace must not start */
+    bool     hidden;                    /* FAT AM_HID */
     uint64_t size;
     /* The first cluster of the file's chain (FatFs: FIL.obj.sclust), 0 for an empty file or a folder. Two directory
      * entries with the same non-zero cluster share one chain (a rename cut between its two directory writes, see

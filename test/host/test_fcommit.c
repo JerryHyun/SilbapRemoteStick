@@ -303,7 +303,9 @@ static void test_sweeps(void) {
     s_nsfn = 0;
     printf("  %d cut runs, %d left two entries on one chain before recovery; the folder grew a cluster in %d sweeps\n",
            s_runs, s_dual_states, s_grew);
-    if (sn == 1) T_CHECK(s_dual_states > 0); /* the sweep reached the FatFs rename window */
+    /* the sweep reached the FatFs rename window; with the metadata journal a rename is one atomic group and the
+     * window cannot be seen (the RD_NOJOURNAL=1 run proves the record logic for it) */
+    if (sn == 1 && getenv("RD_NOJOURNAL")) T_CHECK(s_dual_states > 0);
 }
 
 /* A name that exists at commit time: fail-if-exists keeps the upload (the caller aborts), the file is untouched. */

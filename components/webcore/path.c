@@ -66,6 +66,16 @@ static const char *fullwidth(char c) {
     }
 }
 
+/* CON, PRN, AUX, NUL, COM1-9, LPT1-9 as the part before the first dot (trailing spaces ignored, any case): Windows
+ * opens the device instead, so a design saved under such a name could not be copied off the card on a PC. */
+static bool win_device(const char *s) {
+    size_t b = strcspn(s, ".");
+    while (b > 0 && s[b - 1] == ' ') b--;
+    static const char *three[] = { "con", "prn", "aux", "nul" };
+    for (int i = 0; i < 4; i++) if (b == 3 && starts_ci(s, 3, three[i])) return true;
+    return b == 4 && (starts_ci(s, 4, "com") || starts_ci(s, 4, "lpt")) && s[3] >= '1' && s[3] <= '9';
+}
+
 bool wc_sd_safe_name(const char *in, char *out, size_t out_sz) {
     if (!in || !out || out_sz == 0) return false;
     size_t n = 0;
@@ -85,6 +95,12 @@ bool wc_sd_safe_name(const char *in, char *out, size_t out_sz) {
     }
     while (n > 0 && (out[n - 1] == '.' || out[n - 1] == ' ')) n--;
     out[n] = 0;
+    if (n > 0 && win_device(out)) {               /* review-3 minor: "_CON.JEF" */
+        if (n + 2 > out_sz || n + 1 > 255) return false;
+        memmove(out + 1, out, n + 1);
+        out[0] = '_';
+        n++;
+    }
     return n > 0 && !starts_silbap(out, n);
 }
 

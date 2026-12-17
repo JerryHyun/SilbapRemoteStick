@@ -26,6 +26,9 @@ static settings_t s_set;
 void app_main(void) {
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        /* review-3 minor: not silent. Bonds, app keys and Wi-Fi settings are gone; the phone must pair again. */
+        ESP_LOGE(TAG, "settings storage unreadable (%s): erased; pairings, app keys and Wi-Fi settings are lost",
+                 esp_err_to_name(e));
         nvs_flash_erase();
         nvs_flash_init();
     }

@@ -593,6 +593,10 @@ int fc_recover(void) {
     }
     /* M, then C before R: R alone is still safe to act on (see above). */
     if ((rc = rec_drop(REC_M)) != FS_OK || (rc = rec_drop(REC_C)) != FS_OK || (rc = rec_drop(REC_R)) != FS_OK) return rc;
+    /* The stick's folder is hidden, so machines that list folders do not show it (review-3 minor). Once per
+     * recovery, i.e. per mount: the attribute costs one directory write when it changes. */
+    fsio_stat_t hs;
+    if (fsio_stat(s_stick, &hs) == FS_OK && !hs.hidden) (void)fsio_set_hidden(s_stick, true);
     s_left = false;
     s_epoch++;                                   /* an upload begun before this (a card pulled and put back) is dead */
     s_open = NULL;                               /* its handle is freed by its abort (fc_abort: not live) */

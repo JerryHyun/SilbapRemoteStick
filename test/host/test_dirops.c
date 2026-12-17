@@ -200,6 +200,8 @@ static int verify(const case_t *c, bool done, const char *where, bool quiet) {
     }
     int recs = count(".hooploop", "RECV") + count(".hooploop", "COMMIT") + count(".hooploop", "MOVE");
     if (recs) { bad++; if (!quiet) printf("  %s: %d record(s) left\n", where, recs); }
+    FILINFO hf;   /* review-3 minor: machines that list folders must not show the stick's folder */
+    if (!strstr(where, "uncut") && (f_stat("0:/.hooploop", &hf) != FR_OK || !(hf.fattrib & AM_HID)))   /* set by the mount's recovery */ { bad++; if (!quiet) printf("  %s: .hooploop not hidden\n", where); }
     if (!c->ok(done)) {
         bad++;
         if (!quiet) { printf("  %s: the object is not under exactly one name (done=%d)\n", where, (int)done); dump("A"); }
@@ -353,6 +355,7 @@ static int transient(int (*op)(void), bool settle, bool machine_replaces, bool w
         rd_fail_once(k);
         (void)op();
         if (settle) (void)fc_settle();
+        rd_fail_once(-1);                       /* a failure the op did not reach is not the machine's */
         unmount();
         /* the host's turn: the machine saves a design into the same folder (and maybe replaces ours) */
         mount();
@@ -395,6 +398,7 @@ static int move_transient(bool settle) {
         rd_fail_once(k);
         (void)move_op();
         if (settle) (void)fc_settle();
+        rd_fail_once(-1);
         unmount();
         /* the machine saves a new design under the source name */
         mount(); put(TGT, s_later, sizeof s_later); unmount();

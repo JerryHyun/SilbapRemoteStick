@@ -35,6 +35,13 @@ static void test_sd_safe_name(void) {
     T_CHECK(wc_sd_safe_name("tab\tname", o, sizeof o)); T_EQ_STR(o, "tab_name");
     T_CHECK(!wc_sd_safe_name("...", o, sizeof o));
     T_CHECK(!wc_sd_safe_name(".SilBap", o, sizeof o));
+    /* review-3 minor: Windows device names (any case, any extension) cannot be opened on a PC: prefixed */
+    T_CHECK(wc_sd_safe_name("CON.JEF", o, sizeof o)); T_EQ_STR(o, "_CON.JEF");
+    T_CHECK(wc_sd_safe_name("nul", o, sizeof o)); T_EQ_STR(o, "_nul");
+    T_CHECK(wc_sd_safe_name("com1.pes.dst", o, sizeof o)); T_EQ_STR(o, "_com1.pes.dst");
+    T_CHECK(wc_sd_safe_name("Lpt9 .jef", o, sizeof o)); T_EQ_STR(o, "_Lpt9 .jef");
+    T_CHECK(wc_sd_safe_name("CONSOLE.JEF", o, sizeof o)); T_EQ_STR(o, "CONSOLE.JEF");
+    T_CHECK(wc_sd_safe_name("COM0.JEF", o, sizeof o)); T_EQ_STR(o, "COM0.JEF");
     char big[400]; memset(big, 'a', 256); big[256] = 0;
     T_CHECK(!wc_sd_safe_name(big, o, sizeof o));
     T_CHECK(wc_sd_safe_name("장미.jef", o, sizeof o)); T_EQ_STR(o, "장미.jef");

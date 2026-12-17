@@ -114,6 +114,7 @@ int fsio_stat(const char *path, fsio_stat_t *st) {
     st->is_dir = (fi.fattrib & AM_DIR) != 0;
     st->size = fi.fsize;
     st->read_only = (fi.fattrib & AM_RDO) != 0;
+    st->hidden = (fi.fattrib & AM_HID) != 0;
     st->stamp = (uint32_t)fi.fdate << 16 | fi.ftime;
     if (st->is_dir) {                            /* the folder's own cluster: f_opendir has it */
         FF_DIR *d = malloc(sizeof *d);
