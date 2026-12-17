@@ -747,33 +747,44 @@ tests.
     reordering behaviour of the actual cards (see 5.9 "What the cut model covers"); the Wi-Fi accept policy's 1 s
     grace with a real stranger on the LAN.
 
-### 12.1 Owner's hardware checklist (review 3)
+### 12.1 Owner's hardware checklist (review 5)
 
-Serial log at 115200 (`idf.py monitor`, or any terminal on the USB-serial port of the dev build).
+Only hardware can tell: how real cards tear (this decides how often the journal check refuses a genuine tear, 5.9);
+whether busy and CMD13 ordering hold; the device stack high-water; the MC100E with a hidden `.hooploop`, UNIT
+ATTENTION and the VBUS gap; cheap cards that damage neighbouring sectors.
 
-1. **Stack marks.** Boot with a card: look for `stack: main at the end of boot: N B never used` and `stack: main after
-   recovery: …`. Send ten designs (one replace, one 0-byte file, one move into another folder): look for
-   `stack: applink after a command: N B never used (lowest so far)`. Pass: every N >= 2048 (the gate predicts about
-   3900 for applink, 4500 for main). Pull and re-insert the card: `stack: refresh after recovery: N` >= 2048. Copy
-   a large folder to the stick from a PC: `stack: TinyUSB after a WRITE10: N` >= 2048.
-7. **Metadata journal.** After any power cut, the log line `metadata journal: a group cut by power loss was written
-   home` may appear once at the next boot; `metadata journal: replay failed` must never appear with a good card.
-2. **Card swap without unplug.** With the stick plugged into a PC: open the drive, swap the card for another one,
-   wait 6 s. Pass: the log shows `SD card removed`, `SD card inserted`, `replug (another card)`; the PC shows the new
-   card's files (not the old card's) without unplugging; copy a file to it and check it on another reader. Repeat on
-   the MC100E: its USB list must show the new card's designs.
-3. **Power cut during a send.** Start a 300 KB send from the app, pull the stick out of the machine at 30 %, 90 % and
-   at "saving" (three runs). Re-plug: the log shows `file commit` recovery lines and no error; on a PC the folder
-   has the old design (or the new one, for the "saving" run), no `~HL` files (also with hidden files shown), and
-   `chkdsk /f` (Windows) or `fsck.vfat -n` (Linux) reports no errors.
-4. **Power cut during a replace and a move.** As 3, for a replace of an existing design and for a move of a folder
-   into another folder (cut right after pressing move). Pass: as 3; the moved folder is in exactly one place and
-   its files open.
-5. **Card swap during a send.** Pull the card at 50 % of a send and put another in. Pass: the send fails in the app
-   (no receipt); the new card has no `~HL` files; the old card, put back later, recovers on mount (log) and has no
-   `~HL` files.
-6. **Wi-Fi stranger.** With one PC running `nc <stick-ip> <port>` and holding the connection open, connect the app
-   over Wi-Fi. Pass: the app connects within 2 s.
+The LCD has no words, so each step names a scene. "PC check" means a read-only check: Windows `chkdsk E:` without
+`/f` must end with "found no problems"; macOS `fsck_msdos -n /dev/diskNs1`; Linux `fsck.fat -n`. Steps marked (log)
+also need the serial log on the owner's laptop (115200, `idf.py monitor` or any terminal on the dev build's port).
+
+1. **Boot on your fullest card.** LCD: logo, then the 4-character ID. Pass: the ID appears within 10 s (time it with
+   a phone). (log) Stack high-water lines are under 60 %, and there is no journal error.
+2. **Machine listing.** Plug into the MC100E. Pass: EMB/Embf and all designs are listed; there is no `.hooploop` and
+   no `~HL…` file.
+3. **20 sends** (10 over Wi-Fi, 10 over BLE: new, replace, the same name again). LCD: card + arrow + percent, then a
+   check. Pass: every design opens on the machine; a replaced design shows the new stitches; the same name gives the
+   numbered copy.
+4. **30 pulls mid-send** (pull while the percent bar shows, plug back). LCD: logo, then the ID; never card + '?'.
+   Pass: the machine lists the old or the new design, never neither, and no `~HL` file; a PC check every 10 pulls is
+   clean. (log) Count the "written home" lines and any "changed elsewhere" line (that line here would be a genuine
+   tear the check refused: report it).
+5. **Pull, then PC, then stick, 10 times.** Pull mid-send. On a PC, rename one design and save one new design into
+   the same folder. Put the card back in the stick, then back on the PC. Pass: both PC changes are there and the PC
+   check is clean. (Nobody can time a pull into the 2-3 % window that leaves a journal header, so judge this step by
+   the end state, not by a log line.)
+6. **Plug-in power cuts:** plug in and pull within about 1 s, 20 times, on an empty card and on a full one. Pass:
+   EMB/Embf exist on the empty card; the PC check is clean; all designs open.
+7. **Card preparation.**
+   - (a) A card with one design: the app says it holds files; the LCD never shows card + warning triangle.
+   - (b) An old FAT card with designs (2 GB, or one formatted by a machine): refused the same way.
+   - (c) A new exFAT card: card + triangle + dots, then the ID; the machine lists EMB/Embf; the read test says "read".
+   - (d) Pull power during (c), then prepare again: it succeeds.
+8. **Card swap within 2 s with the stick powered**, once idle and once mid-send. LCD: card crossed out, then the ID;
+   mid-send, a cross in a ring. Pass: the second card's designs are untouched; both cards pass the PC check; the
+   interrupted design is absent or complete on the first card.
+9. **Full card:** send a design larger than the free space. LCD: cross in a ring; the app says there is no room.
+   Pass: nothing else changed; the PC check is clean.
+10. **Repeat step 4 with two other brands**, one of them a cheap no-name card (10 pulls each). Pass as in step 4.
 
 ## 13. Review fixes (protocol version 2, 2026-12-17)
 
