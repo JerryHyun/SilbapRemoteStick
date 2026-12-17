@@ -12,7 +12,7 @@ static void test_release_short(void) {
 static void test_release_long(void) {
     T_EQ_INT(bp_on_release(3000), BP_NONE);
     T_EQ_INT(bp_on_release(BP_REFRESH_MAX_MS), BP_NONE);              /* exactly 1 s */
-    T_EQ_INT(bp_on_release(BP_CLEAR_PW_MS), BP_NONE);
+    T_EQ_INT(bp_on_release(BP_PAIR_MS), BP_NONE);
     T_EQ_INT(bp_on_release(BP_FACTORY_RESET_MS), BP_NONE);
 }
 
@@ -26,32 +26,26 @@ static void test_release_edges(void) {
     T_EQ_INT(bp_on_release(0xFFFFFFFFu), BP_NONE);                    /* huge: no overflow, still NONE */
 }
 
-/* Walk a held button up to 5 s: CLEAR_PW on the crossing poll only. */
+/* Walk a held button up to 2 s: PAIR on the crossing poll only. */
 static void test_hold_clear_pw(void) {
     bp_state_t st = { false, false };
     T_EQ_INT(bp_on_hold(&st, 0), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 1000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 2000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 3000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 4000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 4999), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 5000), BP_CLEAR_PW);
-    T_EQ_INT(bp_on_hold(&st, 5001), BP_NONE);
+    T_EQ_INT(bp_on_hold(&st, 1999), BP_NONE);
+    T_EQ_INT(bp_on_hold(&st, 2000), BP_PAIR);
+    T_EQ_INT(bp_on_hold(&st, 2001), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 6000), BP_NONE);
 }
 
 /* The same hold continues to 15 s: FACTORY_RESET on the crossing poll only. */
 static void test_hold_factory_reset(void) {
     bp_state_t st = { false, false };
-    T_EQ_INT(bp_on_hold(&st, 4000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 5000), BP_CLEAR_PW);
+    T_EQ_INT(bp_on_hold(&st, 1500), BP_NONE);
+    T_EQ_INT(bp_on_hold(&st, 2000), BP_PAIR);
     T_EQ_INT(bp_on_hold(&st, 6000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 14000), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 14999), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 15000), BP_FACTORY_RESET);
     T_EQ_INT(bp_on_hold(&st, 15001), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 16000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 20000), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 0xFFFFFFFFu), BP_NONE);                 /* stays quiet forever after */
 }
 
@@ -60,18 +54,18 @@ static void test_hold_big_jump(void) {
     bp_state_t st = { false, false };
     T_EQ_INT(bp_on_hold(&st, 20000), BP_FACTORY_RESET);
     T_EQ_INT(bp_on_hold(&st, 20001), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 6000), BP_NONE);                        /* 5 s was marked fired too */
+    T_EQ_INT(bp_on_hold(&st, 6000), BP_NONE);                        /* 2 s was marked fired too */
     T_EQ_INT(bp_on_hold(&st, 20000), BP_NONE);
 }
 
 /* bp_reset starts a new press: both thresholds fire again. */
 static void test_reset_rearms(void) {
     bp_state_t st = { false, false };
-    T_EQ_INT(bp_on_hold(&st, 5000), BP_CLEAR_PW);
+    T_EQ_INT(bp_on_hold(&st, 2000), BP_PAIR);
     T_EQ_INT(bp_on_hold(&st, 15000), BP_FACTORY_RESET);
     bp_reset(&st);
     T_EQ_INT(bp_on_hold(&st, 1000), BP_NONE);
-    T_EQ_INT(bp_on_hold(&st, 5000), BP_CLEAR_PW);
+    T_EQ_INT(bp_on_hold(&st, 2000), BP_PAIR);
     T_EQ_INT(bp_on_hold(&st, 14999), BP_NONE);
     T_EQ_INT(bp_on_hold(&st, 15000), BP_FACTORY_RESET);
     T_EQ_INT(bp_on_hold(&st, 15001), BP_NONE);
@@ -81,7 +75,7 @@ static void test_reset_rearms(void) {
 static void test_reset_edges(void) {
     bp_state_t st = { false, true };
     bp_reset(&st);
-    T_EQ_INT(bp_on_hold(&st, 5000), BP_CLEAR_PW);
+    T_EQ_INT(bp_on_hold(&st, 2000), BP_PAIR);
     T_EQ_INT(bp_on_hold(&st, 15000), BP_FACTORY_RESET);
     bp_reset(NULL);
     T_EQ_INT(bp_on_hold(NULL, 5000), BP_NONE);

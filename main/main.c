@@ -4,6 +4,8 @@
 #include "esp_timer.h"
 #include "bootloader_random.h"
 #include "nvs_flash.h"
+#include "applink.h"
+#include "ble_link.h"
 #include "board.h"
 #include "button.h"
 #include "fsops.h"
@@ -65,6 +67,8 @@ void app_main(void) {
     net_start(&s_set, false);                    /* after USB: Wi-Fi never delays or blocks the disk */
     web_start(&s_set);                           /* a web failure is logged there; the disk keeps working */
     refresh_start(&s_set);                       /* watches the SD card from here on */
+    applink_start();                             /* the app protocol task, then its transports */
+    ble_link_start();
     button_start(&s_set);                        /* only after boot: GPIO0 low at power-on means ROM download mode */
     lcd_ui_start();                              /* after refresh_start() and net_start(): it samples both */
 }

@@ -24,10 +24,10 @@ bp_action_t bp_on_hold(bp_state_t *st, unsigned ms) {
         st->reset = true;
         return first ? BP_FACTORY_RESET : BP_NONE;
     }
-    if (ms >= BP_CLEAR_PW_MS) {
+    if (ms >= BP_PAIR_MS) {
         if (st->cleared) return BP_NONE;
         st->cleared = true;
-        return BP_CLEAR_PW;
+        return BP_PAIR;
     }
     return BP_NONE;
 }

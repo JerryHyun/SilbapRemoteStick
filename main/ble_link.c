@@ -1,0 +1,274 @@
+#include "ble_link.h"
+#include <stdio.h>
+#include <string.h>
+#include "applink.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "proto_frame.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+#include "stick_id.h"
+
+void ble_store_config_init(void);           /* NimBLE's NVS bond store (store/config/ble_store_config.c) */
+
+static const char *TAG = "ble";
+
+/* protocol.md: service 6b5f0001-8a3c-4c1e-9d2b-5f7e3a1c0b00, characteristics ...0002 command (write),
+ * ...0003 response (notify), ...0004 data (write without response). BLE_UUID128_INIT takes the bytes reversed. */
+#define UUID(n) BLE_UUID128_INIT(0x00, 0x0b, 0x1c, 0x3a, 0x7e, 0x5f, 0x2b, 0x9d, 0x1e, 0x4c, 0x3c, 0x8a, n, 0x00, 0x5f, 0x6b)
+static const ble_uuid128_t SVC = UUID(0x01), CMD = UUID(0x02), RESP = UUID(0x03), DATA = UUID(0x04);
+
+#define MAX_CONN 2
+#define MFG_ID   0xFFFF                      /* "no company": test/prototype id, see protocol.md */
+
+static struct conn {
+    bool used, pairing, authed;
+    uint16_t handle, mtu;
+    uint8_t peer[7];
+    uint8_t buf[PF_HDR + PF_MAX_BODY];
+    size_t have;
+} s_c[MAX_CONN];
+static uint16_t s_resp_handle;
+static uint8_t s_own_addr_type;
+static char s_name[16];
+
+static int gap_event(struct ble_gap_event *ev, void *arg);
+
+static int slot(uint16_t h) {
+    for (int k = 0; k < MAX_CONN; k++) if (s_c[k].used && s_c[k].handle == h) return k;
+    return -1;
+}
+static int count(void) { int n = 0; for (int k = 0; k < MAX_CONN; k++) n += s_c[k].used; return n; }
+static uint16_t payload(const struct conn *c) { return (uint16_t)(c->mtu > 3 ? c->mtu - 3 : 20); }
+
+/* A response frame goes out as notifications of at most MTU-3 bytes; the app joins them by the frame's len. */
+static int send_frame(int link, const uint8_t *f, size_t n) {
+    if (link < 0 || link >= MAX_CONN || !s_c[link].used) return -1;
+    struct conn *c = &s_c[link];
+    size_t chunk = payload(c);
+    for (size_t off = 0; off < n; off += chunk) {
+        size_t k = n - off < chunk ? n - off : chunk;
+        int rc = BLE_HS_ENOMEM;
+        for (int tries = 0; tries < 50 && rc == BLE_HS_ENOMEM; tries++) {
+            struct os_mbuf *om = ble_hs_mbuf_from_flat(f + off, (uint16_t)k);
+            rc = om ? ble_gatts_notify_custom(c->handle, s_resp_handle, om) : BLE_HS_ENOMEM;   /* consumes om */
+            if (rc == BLE_HS_ENOMEM) vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        if (rc != 0) return -1;
+    }
+    return 0;
+}
+
+static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
+    (void)attr;
+    if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_UNLIKELY;
+    int k = slot(h);
+    if (k < 0) return BLE_ATT_ERR_UNLIKELY;
+    static uint8_t tmp[520];                 /* the NimBLE host task is the only caller */
+    uint16_t len = 0;
+    if (OS_MBUF_PKTLEN(ctxt->om) > sizeof tmp) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    if (ble_hs_mbuf_to_flat(ctxt->om, tmp, sizeof tmp, &len) != 0) return BLE_ATT_ERR_UNLIKELY;
+    if ((uintptr_t)arg == 2) {               /* data: xfer id + offset + bytes; a full queue drops it (flow control) */
+        if (s_c[k].authed) (void)applink_data(k, tmp, len);
+        return 0;
+    }
+    /* command: a frame may arrive in several writes; join by the header's len */
+    struct conn *c = &s_c[k];
+    if (c->have + len > sizeof c->buf) { c->have = 0; return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN; }
+    memcpy(c->buf + c->have, tmp, len);
+    c->have += len;
+    if (c->have < PF_HDR) return 0;
+    size_t body = (size_t)(c->buf[6] | c->buf[7] << 8);
+    if (body > PF_MAX_BODY) { (void)applink_cmd(k, c->buf, PF_HDR, 100); c->have = 0; return 0; }   /* BAD_FRAME */
+    if (c->have < PF_HDR + body) return 0;
+    (void)applink_cmd(k, c->buf, PF_HDR + body, 100);
+    c->have = 0;
+    return 0;
+}
+
+static const struct ble_gatt_svc_def s_svcs[] = {
+    { .type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &SVC.u,
+      .characteristics = (struct ble_gatt_chr_def[]) {
+          { .uuid = &CMD.u, .access_cb = chr_access, .arg = (void *)1, .flags = BLE_GATT_CHR_F_WRITE },
+          { .uuid = &RESP.u, .access_cb = chr_access, .arg = (void *)0, .flags = BLE_GATT_CHR_F_NOTIFY,
+            .val_handle = &s_resp_handle },
+          { .uuid = &DATA.u, .access_cb = chr_access, .arg = (void *)2, .flags = BLE_GATT_CHR_F_WRITE_NO_RSP },
+          { 0 } } },
+    { 0 },
+};
+
+static void advertise(void) {
+    if (count() >= MAX_CONN) return;
+    ble_gap_adv_stop();
+    struct ble_hs_adv_fields f;
+    memset(&f, 0, sizeof f);
+    f.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    f.uuids128 = (ble_uuid128_t *)&SVC;
+    f.num_uuids128 = 1;
+    f.uuids128_is_complete = 1;
+    int rc = ble_gap_adv_set_fields(&f);
+    struct ble_hs_adv_fields r;
+    memset(&r, 0, sizeof r);
+    r.name = (uint8_t *)s_name;
+    r.name_len = (uint8_t)strlen(s_name);
+    r.name_is_complete = 1;
+    char id[STICK_ID_LEN + 1]; uint8_t colour;
+    stick_id_get(id, &colour);
+    /* company id (2) + protocol version + flags (bit0 pairing window open) + colour index */
+    uint8_t mfg[5] = { MFG_ID & 0xFF, MFG_ID >> 8, PROTO_VERSION, applink_window_is_open() ? 1 : 0, colour };
+    r.mfg_data = mfg;
+    r.mfg_data_len = sizeof mfg;
+    if (rc == 0) rc = ble_gap_adv_rsp_set_fields(&r);
+    struct ble_gap_adv_params p;
+    memset(&p, 0, sizeof p);
+    p.conn_mode = BLE_GAP_CONN_MODE_UND;
+    p.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    if (rc == 0) rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
+    if (rc != 0) ESP_LOGW(TAG, "advertising failed: %d", rc);
+}
+
+static void peer_of(uint16_t h, uint8_t out[7]) {
+    struct ble_gap_conn_desc d;
+    memset(out, 0, 7);
+    if (ble_gap_conn_find(h, &d) != 0) return;
+    out[0] = d.peer_id_addr.type;
+    memcpy(out + 1, d.peer_id_addr.val, 6);
+}
+
+static int gap_event(struct ble_gap_event *ev, void *arg) {
+    (void)arg;
+    int k;
+    switch (ev->type) {
+    case BLE_GAP_EVENT_CONNECT:
+        if (ev->connect.status != 0) { advertise(); return 0; }
+        for (k = 0; k < MAX_CONN && s_c[k].used; k++) {}
+        if (k == MAX_CONN) { ble_gap_terminate(ev->connect.conn_handle, BLE_ERR_CONN_LIMIT); return 0; }
+        memset(&s_c[k], 0, sizeof s_c[k]);
+        s_c[k].used = true;
+        s_c[k].handle = ev->connect.conn_handle;
+        s_c[k].mtu = 23;
+        applink_up(k, send_frame, payload(&s_c[k]), false, NULL);
+        advertise();                         /* the second connection may come in */
+        return 0;
+    case BLE_GAP_EVENT_DISCONNECT:
+        k = slot(ev->disconnect.conn.conn_handle);
+        if (k >= 0) {
+            if (s_c[k].pairing) applink_passkey_result(false, false, NULL, NULL);
+            s_c[k].used = false;
+            applink_down(k);                 /* an open transfer is aborted and the disk goes back */
+        }
+        advertise();
+        return 0;
+    case BLE_GAP_EVENT_MTU:
+        k = slot(ev->mtu.conn_handle);
+        if (k >= 0) {
+            s_c[k].mtu = ev->mtu.value;
+            applink_auth(k, s_c[k].authed, s_c[k].peer, payload(&s_c[k]));
+        }
+        return 0;
+    case BLE_GAP_EVENT_PASSKEY_ACTION: {
+        k = slot(ev->passkey.conn_handle);
+        uint32_t pk;
+        if (k < 0 || ev->passkey.params.action != BLE_SM_IOACT_DISP || !applink_passkey_start(&pk)) {
+            ESP_LOGI(TAG, "pairing refused (window closed or unsupported method)");
+            ble_gap_terminate(ev->passkey.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+            return 0;
+        }
+        s_c[k].pairing = true;
+        struct ble_sm_io io = { .action = BLE_SM_IOACT_DISP, .passkey = pk };
+        ble_sm_inject_io(ev->passkey.conn_handle, &io);
+        return 0;
+    }
+    case BLE_GAP_EVENT_ENC_CHANGE: {
+        k = slot(ev->enc_change.conn_handle);
+        if (k < 0) return 0;
+        struct conn *c = &s_c[k];
+        struct ble_gap_conn_desc d;
+        bool good = ev->enc_change.status == 0 && ble_gap_conn_find(c->handle, &d) == 0 &&
+                    d.sec_state.encrypted && d.sec_state.authenticated && d.sec_state.bonded;
+        peer_of(c->handle, c->peer);
+        if (c->pairing) {
+            int st = ev->enc_change.status;
+            bool wrong = st == BLE_HS_SM_US_ERR(BLE_SM_ERR_CONFIRM_MISMATCH) ||
+                         st == BLE_HS_SM_PEER_ERR(BLE_SM_ERR_CONFIRM_MISMATCH) ||
+                         st == BLE_HS_SM_US_ERR(BLE_SM_ERR_PASSKEY) || st == BLE_HS_SM_PEER_ERR(BLE_SM_ERR_PASSKEY);
+            applink_passkey_result(good, wrong, good ? c->peer : NULL, "BLE");
+            c->pairing = false;
+        }
+        c->authed = good && applink_bonded(c->peer);
+        if (ev->enc_change.status == 0 && !c->authed) {
+            /* Encrypted but not by an authenticated bond of ours (Just Works, or a bond we evicted): forget it. */
+            ble_addr_t a = { .type = c->peer[0] };
+            memcpy(a.val, c->peer + 1, 6);
+            ble_gap_unpair(&a);
+            ble_gap_terminate(c->handle, BLE_ERR_AUTH_FAIL);
+            return 0;
+        }
+        applink_auth(k, c->authed, c->peer, payload(c));
+        return 0;
+    }
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        /* The phone forgot us but we still have its old bond: allowed only while the window is open. */
+        if (!applink_window_is_open()) return BLE_GAP_REPEAT_PAIRING_IGNORE;
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) ble_store_util_delete_peer(&d.peer_id_addr);
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+    case BLE_GAP_EVENT_ADV_COMPLETE:
+        advertise();
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+static void on_sync(void) {
+    ble_hs_util_ensure_addr(0);
+    ble_hs_id_infer_auto(0, &s_own_addr_type);
+    advertise();
+}
+static void on_reset(int reason) { ESP_LOGW(TAG, "host reset: %d", reason); }
+
+static void host_task(void *arg) {
+    (void)arg;
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+void ble_link_unpair(const uint8_t addr[7]) {
+    ble_addr_t a = { .type = addr[0] };
+    memcpy(a.val, addr + 1, 6);
+    ble_gap_unpair(&a);
+}
+void ble_link_unpair_all(void) { ble_store_clear(); }
+
+void ble_link_start(void) {
+    if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE init failed: the app link is off"); return; }
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;   /* passkey shown on the LCD, typed on the phone */
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_sc = 1;                             /* LE Secure Connections */
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    char id[STICK_ID_LEN + 1];
+    stick_id_get(id, NULL);
+    snprintf(s_name, sizeof s_name, "Stick %s", id);
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+    if (ble_gatts_count_cfg(s_svcs) != 0 || ble_gatts_add_svcs(s_svcs) != 0) {
+        ESP_LOGE(TAG, "GATT table rejected");
+        return;
+    }
+    ble_svc_gap_device_name_set(s_name);
+    ble_store_config_init();
+    nimble_port_freertos_init(host_task);
+    ESP_LOGI(TAG, "advertising as %s", s_name);
+}

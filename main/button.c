@@ -9,6 +9,7 @@
 #include "button.h"
 #include <string.h>
 #include "board.h"
+#include "applink.h"
 #include "button_policy.h"
 #include "led.h"
 #include "refresh.h"
@@ -25,7 +26,6 @@
 #define DEBOUNCE_MS     20
 #define BLINK_FROM_MS   BP_REFRESH_MAX_MS   /* the policy's "long press" line: the blink starts where refresh ends */
 #define BLINK_HALF_MS   250                 /* two phases of 250 ms: 2 Hz */
-#define SOLID_MS        1000                /* solid yellow after the password clear, then blink again */
 
 static const char *TAG = "button";
 
@@ -42,34 +42,9 @@ static void blink_yellow(unsigned held_ms) {
 }
 
 /* Clears the saved web password and shows solid yellow for a second. Never log a secret; there is none left. */
-static void clear_password(void) {
-    settings_t t = *s_set;
-    if (!settings_set_password(&t, "")) {        /* "" always succeeds; kept for the API's contract */
-        ESP_LOGW(TAG, "clearing the web password failed");
-        memset(&t, 0, sizeof t);
-        return;
-    }
-    esp_err_t e = settings_save(&t);
-    if (e != ESP_OK) {
-        ESP_LOGW(TAG, "saving the cleared password failed: %s", esp_err_to_name(e));
-        memset(&t, 0, sizeof t);
-        return;
-    }
-    /* web_decide() reads these fields without a lock: clearing pw_set first is the safe direction (fail closed). */
-    s_set->pw_set = false;
-    memset(s_set->pw_salt, 0, sizeof s_set->pw_salt);
-    memset(s_set->pw_hash, 0, sizeof s_set->pw_hash);
-    memset(&t, 0, sizeof t);
-    ESP_LOGI(TAG, "BOOT 5 s: web password cleared");
-    led_set(255, 160, 0);
-    vTaskDelay(pdMS_TO_TICKS(SOLID_MS));
-}
-
-/* 15 s: wipe the namespace, drop the clock floor too, log, turn red and restart. The user is still holding the
- * button at this point (GPIO0, a strapping pin), so safe_restart() asks for the release on the LCD and restarts
- * only once the button is up; restarting while it is held could leave the chip in ROM download mode. */
 static void factory_reset(void) {
     settings_factory_reset();
+    applink_factory_reset();          /* bonds, app keys, the stick's name (D8) */
     settings_save_last_time(0);       /* settings_factory_reset keeps last_time; 0 reads back as "no floor" */
     ESP_LOGW(TAG, "BOOT 15 s: factory reset");
     led_set(255, 0, 0);
@@ -97,7 +72,7 @@ static void button_task(void *arg) {
                 switch (bp_on_release((unsigned)(now - t_down))) {
                 case BP_REFRESH:     refresh_request(REFRESH_FORCED); break;
                 case BP_NONE:        break;                     /* a bounce, or a long press the hold loop owned */
-                case BP_CLEAR_PW:
+                case BP_PAIR:
                 case BP_FACTORY_RESET: break;                   /* never reported on release */
                 }
                 refresh_led_reset();       /* hand the LED back, whatever the press did */
@@ -107,7 +82,7 @@ static void button_task(void *arg) {
         if (!pressed) continue;
         unsigned held = (unsigned)((esp_timer_get_time() / 1000) - t_down);
         switch (bp_on_hold(&s_bp, held)) {
-        case BP_CLEAR_PW: clear_password(); break;
+        case BP_PAIR: applink_window_open(); led_set(0, 0, 255); break;   /* D7: "연결 받기" at 2 s, while held */
         case BP_FACTORY_RESET: factory_reset(); break;   /* never returns */
         case BP_NONE:
         case BP_REFRESH:                                 /* neither is reported by bp_on_hold */

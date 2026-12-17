@@ -7,7 +7,7 @@
  *   - release after [BP_DEBOUNCE_MS, BP_REFRESH_MAX_MS)  -> BP_REFRESH  (a short press)
  *   - release after anything else (a bounce, or a long press whose thresholds the hold loop already handled)
  *                                                       -> BP_NONE
- *   - held to BP_CLEAR_PW_MS                             -> BP_CLEAR_PW, once
+ *   - held to BP_PAIR_MS                                 -> BP_PAIR, once (opens the pairing window, D7)
  *   - held to BP_FACTORY_RESET_MS                        -> BP_FACTORY_RESET, once
  *
  * Each hold threshold fires exactly on the first poll whose duration reaches it; every other poll returns
@@ -20,19 +20,19 @@
 
 #define BP_DEBOUNCE_MS      50u     /* shorter than this is contact bounce: not a press at all */
 #define BP_REFRESH_MAX_MS   1000u   /* a release at or after this is a long press, handled while held */
-#define BP_CLEAR_PW_MS      5000u   /* held this long: forget the stored WebDAV password */
+#define BP_PAIR_MS          2000u   /* held this long: "연결 받기", the 5-minute pairing window */
 #define BP_FACTORY_RESET_MS 15000u  /* held this long: wipe the settings */
 
 typedef enum {
     BP_NONE = 0,        /* nothing to do on this poll */
     BP_REFRESH,         /* short press: force a refresh */
-    BP_CLEAR_PW,        /* 5 s hold: clear the saved password */
+    BP_PAIR,            /* 2 s hold: open the pairing window */
     BP_FACTORY_RESET,   /* 15 s hold: factory reset */
 } bp_action_t;
 
 /* Caller-owned, so the fire-once flags survive across polls. Zero-initialised or bp_reset() before a press. */
 typedef struct {
-    bool cleared;   /* BP_CLEAR_PW already fired during this press */
+    bool cleared;   /* BP_PAIR already fired during this press */
     bool reset;     /* BP_FACTORY_RESET already fired during this press */
 } bp_state_t;
 
