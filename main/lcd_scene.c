@@ -186,7 +186,8 @@ uint8_t ls_card_class(bool sd_ok, bool fs_ok, uint32_t missing_ms, int card_stat
     if (missing_ms < LS_CARD_HOLD_MS) return LS_CARD_OK;    /* a re-mount blip is not worth a picture */
     switch (card_state) {
     case CARD_NO_CARD: return LS_CARD_NONE;
-    case CARD_OK:      return LS_CARD_OK;                   /* classified fine, being mounted right now */
+    case CARD_OK:                                           /* classified fine: being mounted right now, unless the */
+        return missing_ms < LS_CARD_MOUNT_MS ? LS_CARD_OK : LS_CARD_UNREADABLE;   /* mount keeps failing (review-3) */
     default:           return LS_CARD_UNREADABLE;           /* exFAT/NTFS, no table, too big, broken, unreadable */
     }
 }

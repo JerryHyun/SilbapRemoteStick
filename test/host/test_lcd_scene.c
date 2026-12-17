@@ -304,6 +304,9 @@ static void test_card_class(void) {
     T_EQ_INT(ls_card_class(false, false, 3000, CARD_NO_CARD, false), LS_CARD_NONE);
     T_EQ_INT(ls_card_class(false, false, 5000, CARD_UNREADABLE, false), LS_CARD_UNREADABLE);
     T_EQ_INT(ls_card_class(false, false, 5000, CARD_EXFAT_OR_NTFS, false), LS_CARD_UNREADABLE);
+    /* review-3 minor: classified fine but its mount keeps failing (served as NO MEDIUM): not "all well" for long */
+    T_EQ_INT(ls_card_class(false, false, 5000, CARD_OK, false), LS_CARD_OK);           /* being mounted right now */
+    T_EQ_INT(ls_card_class(false, false, LS_CARD_MOUNT_MS, CARD_OK, false), LS_CARD_UNREADABLE);
     T_EQ_INT(ls_card_class(false, false, 5000, CARD_FAT_NO_TABLE, false), LS_CARD_UNREADABLE);
     T_EQ_INT(ls_card_class(false, false, 5000, CARD_OK, false), LS_CARD_OK);
 }

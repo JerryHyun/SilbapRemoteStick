@@ -97,6 +97,7 @@ typedef enum {
 #define LS_REFRESH_MS     1000u
 #define LS_WIFI_FAILED_MS 2000u
 #define LS_CARD_HOLD_MS   3000u     /* a card missing for less than this shows nothing (a re-mount blip) */
+#define LS_CARD_MOUNT_MS 10000u     /* a card classified fine but still not mounted after this shows as unreadable */
 #define LS_DIM_AFTER_MS   20000u    /* idle this long: dim ... */
 #define LS_DIM_PERCENT    20        /* ... to this backlight level (never off) */
 
