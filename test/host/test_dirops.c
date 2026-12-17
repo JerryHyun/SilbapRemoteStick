@@ -498,6 +498,27 @@ static void test_card_elsewhere(void) {
     T_EQ_INT(bad, 0);
 }
 
+/* Self-attack on I5: the folder a send writes into, named by its 8.3 alias (or another case), is the same folder. */
+static void test_in_use_alias(void) {
+    s_f32 = true; s_nb = 14;
+    rd_img_t *b = fresh();
+    rd_use(b); rd_revive(); mount();
+    T_CHECK(f_mkdir("0:/Embroidery designs") == FR_OK && f_mkdir("0:/Embroidery designs/Roses and leaves") == FR_OK);
+    fc_init(".hooploop");
+    fc_up_t *u;
+    T_EQ_INT(fc_begin("Embroidery designs/Roses and leaves", "a.jef", &u), FS_OK);
+    T_CHECK(fc_path_in_use("Embroidery designs"));
+    T_CHECK(fc_path_in_use("EMBROIDERY DESIGNS/roses and leaves"));
+    T_CHECK(fc_path_in_use("EMBROI~1"));                          /* the folder's 8.3 alias */
+    T_CHECK(fc_path_in_use("EMBROI~1/ROSESA~1"));
+    T_CHECK(!fc_path_in_use("A"));
+    T_CHECK(!fc_path_in_use("Embroidery designs/other"));
+    T_EQ_INT(fc_remove("EMBROI~1/ROSESA~1"), FS_EINUSE);
+    fc_abort(u);
+    unmount();
+    rd_free(b);
+}
+
 /* review-3 I4: a record whose folder the machine removed meanwhile. Recovery must finish (nothing to act on) and
  * drop it, not fail at every mount and refuse every send. */
 static void test_record_folder_gone(void) {
@@ -552,6 +573,7 @@ int main(void) {
     T_RUN(test_transient_errors);
     T_RUN(test_record_folder_gone);
     T_RUN(test_card_elsewhere);
+    T_RUN(test_in_use_alias);
     if (!getenv("RD_NOJOURNAL") || getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);   /* measured only, without the journal */
     T_DONE();
 }

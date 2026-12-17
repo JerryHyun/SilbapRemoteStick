@@ -377,11 +377,23 @@ void fc_abort(fc_up_t *u) {
 }
 
 bool fc_path_in_use(const char *path) {
+    static char a[DIR_CAP];
+    static fsio_stat_t sp, sa;
     if (!s_open || !path) return false;
     size_t n = strlen(path);
     const char *d = s_open->dir;
     if (!n) return true;                                          /* the root holds everything */
-    return !strncasecmp(d, path, n) && (d[n] == 0 || d[n] == '/'); /* the folder or one above it */
+    if (!strncasecmp(d, path, n) && (d[n] == 0 || d[n] == '/')) return true;   /* the folder or one above it */
+    /* The same folder under another spelling (its 8.3 alias "EMBROI~1", self-attack on I5): compare the folder
+     * objects, i.e. their first clusters, with the send's folder and each folder above it. */
+    if (fsio_stat(path, &sp) != FS_OK || !sp.is_dir || !sp.cluster) return false;
+    snprintf(a, sizeof a, "%s", d);
+    for (;;) {
+        if (fsio_stat(a, &sa) == FS_OK && sa.is_dir && sa.cluster == sp.cluster) return true;
+        char *sl = strrchr(a, '/');
+        if (!sl) return false;
+        *sl = 0;
+    }
 }
 
 /* Recovery of one commit (record C): folder, id, final name, the identities of the new file (a) and of the old one
