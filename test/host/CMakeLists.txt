@@ -143,3 +143,8 @@ add_executable(test_lcd_render test_lcd_render.c ../../main/lcd_render.c ../../m
 target_include_directories(test_lcd_render PRIVATE ../../main)
 target_link_libraries(test_lcd_render m)
 add_test(NAME test_lcd_render COMMAND test_lcd_render)
+# The real main/refresh.c on the host (its exclusive-section code and the media-change handling), against recording
+# fakes of FreeRTOS, esp, usb_msc, sdcard and lcd_ui. stubs_refresh comes first: its esp_err.h widens the stub one.
+add_executable(test_refresh_excl test_refresh_excl.c ../../main/refresh_policy.c ../../main/disk_gate.c ../../main/fs_names.c)
+target_include_directories(test_refresh_excl BEFORE PRIVATE stubs_refresh ../../main ../../components/webcore/include)
+add_test(NAME test_refresh_excl COMMAND test_refresh_excl)
