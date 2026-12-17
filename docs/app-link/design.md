@@ -1,0 +1,531 @@
+# App link: design
+
+Status: design for review, written 2026-12-17 on branch `app-link`. Stage 1 is implemented on that branch; every
+later stage is a plan. Nothing in this document was run on hardware. Statements about today's code cite
+`file:line` as of commit `f2e7888`; claims that need a device are collected in section 12.
+
+## 1. What this is for
+
+The T-Dongle-S3 sits in the embroidery machine's USB port and shows the machine an SD card as a USB stick. Today a
+person puts designs on it through a web page or WebDAV over Wi-Fi. The goal is that the HoopLoop app (iPad, phone,
+desktop) sends designs to it directly, sees what is on it and deletes files, with no web page, no IP address and no
+setup access point.
+
+### Goals
+
+1. One command set (section 5) carried over Bluetooth LE now, and over the USB setup channel and Wi-Fi later, so
+   the app and the firmware each have one implementation of the logic.
+2. One owner of the disk at a time. A wireless write never happens while the machine is writing; the machine is
+   told about every wireless change by the existing detach/re-attach (replug) path.
+3. A file counts as sent only when the stick says so (stored path and byte count). The app never re-uploads on its
+   own; it may ask again read-only.
+4. The stick can be told apart from other sticks without setup (4-character ID and a colour), and only a paired
+   device can change the disk.
+5. Each stage is small, host-tested where the logic is pure, and ends with a checklist the owner can run.
+
+### Non-goals
+
+- Firmware update over the air. Firmware goes on by cable only (owner decision; OTA was removed in `506dcef`).
+- Accounts, cloud, queues, background sync. The app talks to a stick in range, nothing else.
+- Reading designs back from the stick into the app (only names, sizes and receipts travel back).
+- Automatic choice of the "old machine" card format. It is offered only after a failed machine-read test.
+- Changing how the refresh/replug works. It works on the owner's Janome MC100E and is reused as is.
+
+## 2. Decisions (binding, from the owner)
+
+| # | Decision |
+|---|---|
+| D1 | DIY hardware (users buy the dongle and card). No OTA. |
+| D2 | Settings live only in on-board NVS. The card holds designs only: no setup file, help file or logs on it. |
+| D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, offered only after a failed machine-read test. The rest of a large card is left unused. Later: with no card, internal flash is a small FAT16 disk; a prepared card takes priority. |
+| D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
+| D5 | Pairing: 6-digit passkey shown on the LCD. Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
+| D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
+| D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only; a stick with no bonds starts in this state). 15 s = factory reset (exists, stays 15 s). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
+| D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
+| D9 | Placement is decided by the app per format: Janome JEF goes to exactly `EMB/Embf/`, everything else to the root. The folder is pre-created. "Sent" only on the stick's receipt. No auto re-upload; a read-only "다시 확인" receipt query. A test transfer at first connection. File list (paged, 16 entries, opaque cursor, disk generation number), delete (one, or a batch of up to 32 paths with one detach/re-attach) and move between folders, for all files whoever put them there. |
+| D10 | One owner of the disk: a wireless write/delete detaches from USB, writes, re-attaches, using the existing refresh/replug code. If the host wrote within the quiet window the stick refuses with BUSY and the app offers a manual retry. The host's eject (START STOP UNIT, PREVENT/ALLOW MEDIUM REMOVAL) counts as "host let go". |
+
+## 3. Today's code (read, not run)
+
+### 3.1 Module map
+
+| Area | Files | Role |
+|---|---|---|
+| Boot | `main/main.c` | NVS, LCD, settings, mount, USB, net, web, refresh, button, LCD task, in that order |
+| Disk to the host | `main/usb_msc.c`, `main/usb_msc.h` | TinyUSB MSC callbacks; READ10/WRITE10 straight to the card through a partition window; stamps the last READ10/WRITE10 time; VBUS forcing for replug |
+| Card | `main/sdcard.c`, `main/partition_card.c` | SDMMC init, MBR check (partition 1 type 0x0C), FatFs mount through a window, remount, volume serial, recursive `sdcard_lock` |
+| Refresh/replug | `main/refresh.c`, `main/refresh_policy.c/.h` | Presence poll, coherency remount after a quiet bus, VBUS replug so the host re-reads the directory, counting, LED. **Works on the owner's machine; untouched by this design except one addition in stage 2 (section 4).** |
+| Web file writes | `main/fsops.c`, `main/fsops_esp.c`, `main/api_files.c`, `main/webdav.c` | Every web/WebDAV mutation: mkdir, rename, move, delete, upload (temp file in `.silbap/tmp`, then rename) |
+| Web settings | `main/api_settings.c`, `main/settings*.c`, `main/web*.c`, `main/provision.c`, `main/netif.c`, `main/dns_reply.c`, `main/ssid_list.c`, `web/` | Status, settings, password, Wi-Fi, time, help; setup AP + captive portal; SPA |
+| Button | `main/button.c`, `main/button_policy.c/.h` | Poll + pure decisions: short = forced refresh, 5 s = clear web password, 15 s = factory reset |
+| Display | `main/lcd*.c`, `main/lcd_view.c/.h`, `main/font_*` | 160x80 ST7735; pure view model + painter task |
+| Time | `main/timekeep*.c` | Clock floor in NVS (no RTC) |
+| Names | `components/namemap` | Romanisation for the web list (display only) |
+| Help | `components/helptext` | Built-in help for `GET /api/help` (stage 1 moved it here) |
+
+### 3.2 Finding: what happens today when the web writes while the machine writes
+
+Asked first: is a wireless (web/WebDAV) write refused or deferred while the host is writing? **No. It is neither
+refused nor deferred. It runs at once, interleaved with the host at sector granularity only.**
+
+- The host's WRITE10 only stamps a time and writes sectors under `sdcard_lock`
+  (`main/usb_msc.c:129`, `main/usb_msc.c:140-143`). Nothing on the web side reads that stamp:
+  `usb_msc_last_write_ms()` is used only in `main/refresh.c` (grep: no caller in `fsops.c`, `api_files.c`,
+  `webdav.c`).
+- An upload starts with `fs_upload_begin` (`main/fsops.c:283-322`): it checks the folder, free space and the temp
+  file, never the USB side. Chunks are written in `flush` (`main/fsops.c:325-338`) and committed by a rename
+  (`main/fsops.c:391-437`), each step under `sdcard_lock`. Called from `main/api_files.c:388-415` and
+  `main/webdav.c:327-352`. Delete, mkdir, rename and move (`main/fsops.c:107-271`) are the same.
+- `sdcard_lock` keeps a FatFs step and a host sector transfer from running at the same instant. It does not make
+  the two views of the FAT agree. FatFs's cached FAT/directory window is refreshed only by the coherency remount,
+  which runs after 3 s with no READ10, WRITE10 or web activity (`main/refresh.c:108`, `main/refresh.c:407`,
+  `main/refresh.c:427-428`) and never while a web operation is in flight (`main/refresh.c:446`). So a web write
+  that starts within 3 s of a machine write allocates clusters from a FAT that does not yet contain the machine's
+  file; and the machine keeps its own cached FAT until the replug (`main/refresh.c:354`, `main/refresh.c:497`),
+  which comes only after the web write. Either side can then overwrite the other's FAT or directory sectors:
+  cross-linked or lost files. Not reproduced; it follows from the code.
+- The replug that tells the machine to re-read waits for 3 s without READ10 (`main/refresh_policy.c:21-27` via
+  `rp_change`), not without WRITE10.
+- The host's eject is ignored: `tud_msc_start_stop_cb` returns true and records nothing (`main/usb_msc.c:98`);
+  PREVENT/ALLOW MEDIUM REMOVAL is accepted and ignored (`main/usb_msc.c:152`).
+
+Consequence for the design: the ownership gate of section 7.1 is new code. Stage 2 adds it and puts the existing
+web upload behind it too, so the old path becomes safe before the new one is built.
+
+### 3.3 Other facts that shape the design
+
+- Restarts: before stage 1 the only firmware restart was the factory reset, which restarted 200 ms after the 15 s
+  threshold while the user still held GPIO0 (`main/button.c`, before `f2e7888`). Stage 1 fixed it (section 10).
+- Partitions (`partitions.csv`): nvs 24 KiB, factory app 8 MiB (app ~1.6 MiB), reserved `font` 3 MiB (unread),
+  coredump 64 KiB, about 4.8 MiB free after 0xB30000. There is room for a staging area and a larger NVS; changing
+  the table needs one cable reflash.
+- USB: MSC only (`CONFIG_TINYUSB_CDC_ENABLED=n` in `sdkconfig.defaults`); a dev build may add a CDC console.
+- PSRAM: none is configured in `sdkconfig.defaults`; whether the board has it is not checked here. The design does
+  not rely on PSRAM.
+
+## 4. Target module map
+
+### Stays untouched
+
+`refresh_policy.c/.h` (timing rules), `usb_msc.c`'s READ10/WRITE10 sector path and VBUS forcing,
+`sdcard.c` mount/remount/serial and the lock rule, `partition_card.c` (until stage 5 widens the accepted types).
+In `refresh.c` the replug and remount logic stay as they are. One addition (stage 2): an "exclusive" request the
+refresh task executes on its own thread, built only from calls it already makes:
+`usb_msc_set_state(MSC_BUSY)` + `usb_msc_vbus(false)` -> `sdcard_remount()` -> caller's work -> `sdcard_remount()`
+-> hold at least `rp_replug_hold_ms(RP_REPLUG_HOLD_MS)` -> `usb_msc_vbus(true)` + `MSC_READY`, then mark the
+change stamps as seen, exactly as `replug()` and `sd_inserted()` do today. The quiet-window, floor and in-flight
+rules are not changed.
+
+### Changes
+
+| File | Change | Stage |
+|---|---|---|
+| `main/usb_msc.c` | Record host eject (START STOP UNIT LoEj=1/Start=0) and PREVENT/ALLOW state; expose `usb_msc_host_released()`; a composite descriptor (MSC + CDC) for the setup window | 2, 6 |
+| `main/refresh.c` | `refresh_exclusive()` (above); disk generation counter bumped on remount-after-host-write, on every exclusive change and on card change | 2 |
+| `main/fsops.c` callers | Web mutations go through the ownership gate (refuse with 409 `busy_machine` while the host is active) | 2 |
+| `main/button_policy.*`, `main/button.c` | 2 s = "연결 받기" (window); 5 s web-password clear removed when the web goes | 4, 7 |
+| `main/lcd_view.*`, `main/lcd_ui.c` | New screens (section 9) | 4 |
+| `partitions.csv` | nvs 32 KiB, staging 2 MiB, room for the internal disk; one reflash, done once | 3 |
+
+### Goes
+
+| What | When |
+|---|---|
+| `components/setupfile`, `main/setup_apply.*`, card help file, setup-applied banner | Stage 1 (done) |
+| `main/sdlog.*` (logs on the card), `/api/diag` | Stage 1 (done) |
+| `main/provision.c`, `main/dns_reply.c`, `main/ssid_list.c`, `main/web*.c`, `main/webdav*.c`, `main/api_*.c`, `web/`, `main/netpolicy.c` setup-AP parts, `components/namemap` (web-only), `rename`/`lang`/`ui_lang`/web password settings | Stage 7, after the app path passes the owner's checks |
+| `tools/mkcard.py` | Stage 5 (kept as a dev tool until then) |
+
+### New
+
+| Module | Pure / host-tested | Role |
+|---|---|---|
+| `main/restart_gate.*`, `main/safe_restart.*` | gate pure | Release-before-restart (stage 1, done) |
+| `main/disk_gate.*` | pure | May a wireless change start now? Host quiet window, eject, writer lock, card state (section 7.1) |
+| `main/proto_frame.*` | pure | Frame encode/decode, version and capability check, error codes (section 5) |
+| `main/proto_cmd.*` | pure core with a storage interface | Command handlers; same code for every transport |
+| `main/xfer.*` | pure state machine | Send: begin, chunk bookkeeping, resume offset, commit, abort (section 7.3) |
+| `main/listing.*` | pure core | Paged directory listing with opaque cursor and generation |
+| `main/staging.*` | thin | Receives a file into the flash staging partition (no card write while receiving) |
+| `main/stick_id.*` | pure | ID and colour from the eFuse MAC (section 6.1) |
+| `main/pairing.*` | pure window/lockout logic | Pairing window, passkey attempts, bond LRU table (section 7.2) |
+| `main/ble_link.c` | NimBLE glue | GATT service carrying frames |
+| `main/usb_setup.c` | TinyUSB glue | CDC channel carrying frames during the window |
+| `main/wifi_link.c` | glue | TCP carrying frames, authenticated by a paired device's key (stage 6) |
+| `main/card_layout.*`, `main/card_prep.*` | layout pure | Card states, profiles, MBR, format (stage 5) |
+
+Dependencies point one way: transports -> `proto_cmd` -> {`disk_gate`, `xfer`, `listing`, `staging`, `pairing`}
+-> `refresh_exclusive` / `sdcard` / `usb_msc`. `lcd_ui` reads status only and never takes the SD lock.
+
+## 5. The app protocol
+
+### 5.1 Principles
+
+- One frame format and one command set for every transport. A transport only moves frames.
+- Little-endian integers. Strings are `u8 length + UTF-8 bytes`, no NUL. Paths are relative to the disk root,
+  `/`-separated, at most 64 bytes, no `.`/`..` segments, no leading `/`; the stick rejects anything else with
+  `BAD_PATH`. Names starting with `.` are never listed and cannot be addressed (they are the stick's own, e.g.
+  `.silbap/tmp`).
+- Every request gets exactly one response with the same `seq`. Notifications (progress, acks) carry `seq = 0`.
+- Version: `PROTO_VERSION` byte in every frame. Capabilities: a 32-bit set in `HELLO`. The app speaks the stick's
+  version or refuses with a clear message; the stick never guesses. Rules for change: a new command or a new
+  optional trailing field = new capability bit, same version; a changed meaning or layout = new version. The app
+  keeps support for the two previous versions (no OTA means old sticks stay in the field).
+
+### 5.2 Frame
+
+```
+offset size field
+0      1    ver      PROTO_VERSION (1 for the first release)
+1      1    op       command (requests) or op | 0x80 (responses), 0x7F = notification
+2      2    seq      request id chosen by the app, echoed in the response; 0 for notifications
+4      1    status   0 in requests; result code in responses (5.4)
+5      1    flags    bit0 = more frames follow for this response (multi-frame), others 0
+6      2    len      body length in bytes
+8      len  body
+```
+
+Maximum body: 1024 bytes for control frames (a list page is about 1.2 KB, so a list response may span two frames
+with `flags.bit0`). File data does not travel in control frames (5.5).
+
+### 5.3 Commands
+
+Auth column: `open` = allowed on an unencrypted link; `window` = allowed unbonded only while the pairing window is
+open; `bonded` = encrypted link from a bonded device (BLE), an authenticated session (Wi-Fi), or the setup channel
+while its window is open (USB).
+
+| op | Name | Auth | Request body | Response body |
+|---|---|---|---|---|
+| 0x01 | HELLO | open | app proto min/max (u8,u8), app caps (u32), platform word (str, e.g. "iPad", never a user name) | stick proto (u8), stick caps (u32), firmware version (str), stick ID (str 4), colour index (u8), name (str ≤16), pairing open (u8) |
+| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8, 5.6), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 0 free, 1 other device, 2 machine), busy platform word (str), Wi-Fi state (u8) |
+| 0x03 | IDENTIFY | window | – | – (LCD shows full-screen colour + ID, LED blinks in the colour, 3 s) |
+| 0x04 | RENAME | bonded | name (str ≤16 bytes) | – |
+| 0x05 | OPEN_PAIRING | bonded | – | seconds left (u16); opens the 5-minute window |
+| 0x06 | FORGET_ME | bonded | – | – (deletes this device's bond after the response) |
+| 0x07 | FORGET_ALL | bonded | – | – (deletes all bonds, keeps files and name, opens the window) |
+| 0x10 | LIST | bonded | folder (str, "" = root), cursor (8 bytes, zero = start), flags (u8: bit0 recursive "other places" view) | generation (u32), total entries in folder (u32), next cursor (8 bytes, zero = end), count (u8 ≤16), entries: {name (str), size (u32), kind (u8: 0 file, 1 folder), fat time (u32, FAT date<<16 \| time, 0 = unknown)} |
+| 0x11 | STAT | bonded | path (str) | exists (u8), size (u32), fat time (u32), generation (u32). The read-only "다시 확인": never writes, never detaches |
+| 0x12 | DELETE | bonded | count (u8 ≤32), paths (str × count) | generation (u32), free bytes (u64), per path result (u8 × count) |
+| 0x13 | MOVE | bonded | count (u8 ≤32), {from (str), to folder (str)} × count | generation, per item result |
+| 0x20 | SEND_BEGIN | bonded | path (str, app-decided, folder must exist or be `EMB/Embf`), size (u32), crc32 (u32), on-conflict (u8: 0 fail `EXISTS`, 1 replace, 2 add " (n)") | xfer id (u8), max chunk (u16), window bytes (u16), resume offset (u32, 0 for a new transfer) |
+| 0x21 | SEND_STATUS | bonded | xfer id | contiguous bytes received (u32), state (u8) |
+| 0x22 | SEND_COMMIT | bonded | xfer id | receipt: stored path (str), bytes (u32), crc32 (u32), generation (u32) |
+| 0x23 | SEND_ABORT | bonded | xfer id | – |
+| 0x24 | TEST_FILE | bonded | folder (str) | receipt (as SEND_COMMIT) of a small file the stick writes itself (`TEST.TXT`, 38 bytes) |
+| 0x30 | WIFI_SET | bonded | ssid (str ≤32), password (str 0 or 8..64) | – (stored in NVS, never echoed) |
+| 0x31 | WIFI_ENABLE | bonded | on (u8) | state (u8) |
+| 0x32 | APP_KEY_SET | bonded | key (32 bytes, app random) | – (stored with this bond; used by the Wi-Fi transport, 5.7) |
+| 0x40 | CARD_STATE | bonded | – | state (u8, 5.6), card bytes (u64), exposed bytes (u64), profile (u8) |
+| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state |
+| 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 result) | result (u8: 0 running, 1 read the list, 2 not read in 60 s) |
+
+Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, contiguous bytes}`,
+`PHASE {kind, phase, percent}`, `DISK_CHANGED {generation}`, `PAIRING {open, seconds}`.
+
+### 5.4 Result codes
+
+| Code | Name | Meaning / what the app does |
+|---|---|---|
+| 0 | OK | |
+| 1 | BAD_FRAME | Malformed frame or body |
+| 2 | UNSUPPORTED | Unknown op or capability not present (old stick); app shows "스틱 프로그램이 오래됐어요" only if it needed it |
+| 3 | VERSION | No common protocol version |
+| 4 | NOT_PAIRED | Command needs a bonded/authenticated link |
+| 5 | PAIRING_CLOSED | IDENTIFY/pairing outside the window |
+| 6 | LOCKED_OUT | Too many wrong passkeys; window closed for 30 s |
+| 10 | BUSY_MACHINE | The machine wrote within the quiet window (3 s) and has not ejected. App shows a manual "다시" (never automatic) |
+| 11 | BUSY_OTHER_DEVICE | Another device holds the writer lock; body carries its platform word |
+| 12 | BUSY_STICK | The stick itself is busy (card preparation, remount, replug) |
+| 20 | NO_CARD | No card and no internal disk |
+| 21 | CARD_NEEDS_PREP | A card is present but not prepared (state in 5.6) |
+| 22 | CARD_ERROR | Card I/O failed |
+| 23 | NO_SPACE | Not enough free space (checked at SEND_BEGIN with headroom, again at commit) |
+| 24 | TOO_LARGE | Bigger than the staging area |
+| 30 | BAD_PATH | Path syntax, length, hidden name, or folder outside the rules |
+| 31 | NOT_FOUND | |
+| 32 | EXISTS | Target exists and on-conflict = fail |
+| 33 | BAD_CURSOR | Cursor from another generation; app restarts the list at the top |
+| 40 | XFER_UNKNOWN | No such transfer (expired or aborted) |
+| 41 | XFER_INCOMPLETE | Commit before all bytes arrived; body carries contiguous bytes |
+| 42 | CRC_MISMATCH | Whole-file CRC differs; staged data is discarded |
+| 50 | INTERNAL | Bug; logged on the console |
+
+### 5.5 File data, MTU and chunking
+
+- BLE: data goes on its own characteristic (write without response), each write = `xfer id (u8) + offset (u32) +
+  bytes`. Control frames go on the command characteristic (write with response) and come back on the response
+  characteristic (notify). Assumed ATT MTU: the stick offers 517; it must work at 185 (iOS typical), i.e. 182
+  bytes of payload per write, 177 of file data. `max chunk` in the SEND_BEGIN answer = negotiated MTU - 3 - 5.
+- Flow control: the app keeps at most `window bytes` (default 8 KiB) unacknowledged. The stick sends `SEND_ACK`
+  every 4 KiB of contiguous data and whenever a gap appears (the offset tells it). Out-of-order or duplicate
+  chunks are dropped; the app resends from the acknowledged offset.
+- Resume: a transfer lives until commit, abort, a new SEND_BEGIN from the same device for another path, or 120 s
+  without data. After a reconnect the app calls SEND_BEGIN with the same path, size and CRC and gets the resume
+  offset back (same xfer). Anything else starts over.
+- Integrity: BLE already has a link-layer CRC and, when encrypted, a MIC. The whole-file CRC-32 catches staging
+  and logic errors; it is checked at commit before anything touches the card.
+- Staging: chunks are written to a flash partition (`staging`, 2 MiB), never to the card, so receiving for 10-40 s
+  does not touch the machine's disk at all. Only SEND_COMMIT detaches the disk, copies the staged bytes to the
+  card (temp name, then rename), and re-attaches: the detach lasts about the copy time plus the 500 ms hold. A
+  file larger than the staging area is refused with `TOO_LARGE` (embroidery files are tens to hundreds of KB).
+- USB setup channel and Wi-Fi: the same frames with a length prefix on a byte stream (CDC-ACM; TCP). File data
+  uses SEND_CHUNK as a frame op (0x25, body = xfer id + offset + bytes, up to 4 KiB) because those transports have
+  no separate characteristic. Same acks and resume.
+
+### 5.6 Card states (stage 5; until then only 0, 1, 7)
+
+0 NO_CARD, 1 OK, 2 UNREADABLE, 3 EXFAT_OR_NTFS, 4 FAT_NO_TABLE, 5 OTHER_TABLE, 6 TOO_BIG (accepted type, larger
+than the profile), 7 FS_BROKEN. Everything except OK maps to `CARD_NEEDS_PREP` or `CARD_ERROR` for file commands.
+
+### 5.7 Transports
+
+| Transport | When | Carries | Authentication |
+|---|---|---|---|
+| BLE GATT | Always on (advertising), stage 4 | Command, response (notify), data characteristics in one 128-bit service; an open INFO-style read is HELLO only | LE Secure Connections, passkey shown on the LCD, IO capability DisplayOnly (MITM protection). Command/data characteristics require an encrypted, authenticated link |
+| USB setup channel | Only during the "연결 받기" window, stage 6 | CDC-ACM interface beside MSC (driverless on Windows 10+, macOS, Linux), frames with a length prefix | The window itself (physical access: the button or a stick with no bonds). Pairing over USB stores an app key (APP_KEY_SET) instead of a BLE bond |
+| Wi-Fi | Off by default; only after WIFI_ENABLE from a bonded device, stage 6 | TCP on the local network, frames with a length prefix, mDNS name `stick-<id>` | Session handshake with a paired device's app key: app sends device id + nonce, stick sends nonce, both prove the key with HMAC-SHA-256; frames then carry a truncated HMAC (or AES-CCM if the review prefers). Connections from non-local addresses are refused |
+
+The Wi-Fi transport exists so a desktop without Bluetooth can send fast after a one-time USB setup; on phones BLE
+is enough.
+
+## 6. Pairing, bonds and identity
+
+### 6.1 Stick ID and colour
+
+- Derived, not stored: `h = SHA-256("silbap-stick-id" || base MAC from eFuse)`. ID = `h[0..3]` as a 32-bit number
+  mod 810000 (= 30^4) written as 4 symbols of the 30-symbol alphabet `23456789ABCDEFGHJKMNPQRTUVWXYZ` (digits 2-9
+  and the letters without `I L O S`: `0 O`, `1 I L` and `5 S` look alike on a small panel). Proposed; frozen in stage
+  4 with a host test, never changed afterwards because the ID must stay stable. Colour = `h[4] % 8` into a fixed
+  8-hue table shared with the app.
+- Survives factory reset and reflash by construction (D8); costs no NVS. Collisions are possible (0.006 % for 10
+  sticks in range); the colour, IDENTIFY and the passkey disambiguate.
+- The user-given name (≤16 bytes UTF-8) is in NVS and is wiped by factory reset.
+
+### 6.2 Bonds and connections
+
+- NimBLE bond store in NVS (NVS grows to 32 KiB in stage 3). Max 8 bonds. Our own table in NVS records, per bond,
+  the last-used counter, the platform word and the optional app key. When a ninth device pairs, the least recently
+  used bond is deleted first (NimBLE's own "full" behaviour is to fail; we evict before it does).
+- 2 simultaneous connections; 1 writer lock (SEND_BEGIN..commit/abort, DELETE, MOVE, CARD_PREPARE). The second
+  device can LIST/STAT/INFO but gets `BUSY_OTHER_DEVICE` for writes.
+- Idle connection timeout 60 s; the app never holds a connection in the background.
+
+### 6.3 Pairing window
+
+- Opens: first boot with zero bonds (5 minutes from power-on), BOOT 2 s (5 minutes), OPEN_PAIRING from a bonded
+  device (5 minutes), FORGET_ALL.
+- While open: advertising carries the "pairing open" flag; unbonded devices may HELLO and IDENTIFY; the USB setup
+  channel is enumerated (D7).
+- Passkey: generated per attempt by the stick (random 000000-999999), shown big on the LCD until success, failure
+  or 60 s. 3 wrong passkeys close the window and lock pairing for 30 s.
+- Closed: new bonds are refused; existing bonds reconnect silently. The USB setup channel is removed (re-enumerate
+  as MSC only), after the current setup session ends.
+
+### 6.4 Factory reset
+
+Wipes: the NVS namespace (Wi-Fi, web password while the web exists, name, app keys), all BLE bonds, the clock floor.
+Keeps: stick ID (derived), the card's files and format. Then the release-before-restart rule (section 10).
+
+## 7. State machines
+
+### 7.1 Disk ownership (the gate)
+
+Inputs: `last_host_write` (WRITE10 stamp, exists), `last_host_read` (READ10 stamp, exists), `host_released`
+(eject seen since the last enumeration, new), writer lock, card state. Constants: `Q_WRITE = 3000 ms` (same value
+as `QUIET_MS`).
+
+Decision `disk_gate(now, ...)` (pure, host-tested), run at the moment of the change (SEND_COMMIT, DELETE, MOVE,
+TEST_FILE, CARD_PREPARE, and from stage 2 every web mutation):
+
+| Condition (first match wins) | Result |
+|---|---|
+| card state not OK | `NO_CARD` / `CARD_NEEDS_PREP` |
+| refresh is mid-remount/replug or card prep running | `BUSY_STICK` |
+| writer lock held by another device | `BUSY_OTHER_DEVICE` |
+| host released (eject) | GO |
+| host wrote within `Q_WRITE` | `BUSY_MACHINE` |
+| otherwise | GO (reads alone never block; the detach closes the machine's list, the app warns once) |
+
+States of the disk:
+
+| State | Host sees | Enter on | Leave on |
+|---|---|---|---|
+| ATTACHED | disk READY | boot with card, re-attach done | gate GO -> DETACHING; card removed -> NO_MEDIUM |
+| DETACHING | NOT READY, then unplug (VBUS off) | gate GO | remount done -> EXCLUSIVE |
+| EXCLUSIVE | nothing (unplugged) | remount done | work done (or failed) -> REATTACHING |
+| REATTACHING | nothing, then plug-in | work done | hold ≥ 500 ms elapsed, VBUS on -> ATTACHED (generation + 1) |
+| NO_MEDIUM | medium not present | card removed / no card | card inserted and mounted -> ATTACHED |
+
+Rules: one exclusive section at a time; the refresh task executes it (no other task drives VBUS); a failed write
+still re-attaches (straight-line, like `replug()`); the generation number goes up after every exclusive section and
+after every remount that followed a host write, and `DISK_CHANGED` is notified.
+
+### 7.2 Pairing window
+
+| State | Event | Next | LCD |
+|---|---|---|---|
+| CLOSED | BOOT 2 s / OPEN_PAIRING / FORGET_ALL / boot with no bonds | OPEN (5 min) | chain + ID + ring |
+| OPEN | central starts pairing | PASSKEY | lock + 6 digits |
+| PASSKEY | correct | CLOSED (bond stored) | check + ID, 3 s |
+| PASSKEY | wrong (1st, 2nd) | OPEN | X, 2 s |
+| PASSKEY | wrong 3rd | LOCKED (30 s) | X + ring |
+| PASSKEY | 60 s, no answer | OPEN | |
+| OPEN | 5 min elapsed | CLOSED | idle |
+| LOCKED | 30 s elapsed | CLOSED | idle |
+| any | factory reset | (restart) | release prompt |
+
+The USB setup channel follows OPEN/PASSKEY/LOCKED = enumerated, CLOSED = not enumerated (with the session rule in
+6.3).
+
+### 7.3 Send (stick side, per transfer)
+
+| State | Event | Next | Notes |
+|---|---|---|---|
+| IDLE | SEND_BEGIN ok | RECEIVING | writer lock taken; staging erased lazily per 4 KiB sector |
+| RECEIVING | chunk at the contiguous offset | RECEIVING | ack every 4 KiB |
+| RECEIVING | all bytes | STAGED | |
+| RECEIVING / STAGED | 120 s idle, SEND_ABORT, new BEGIN | IDLE | staged data dropped, lock released |
+| STAGED | SEND_COMMIT, CRC bad | IDLE | `CRC_MISMATCH` |
+| STAGED | SEND_COMMIT, gate not GO | STAGED | `BUSY_*`; the app's "다시" repeats only SEND_COMMIT, no re-upload |
+| STAGED | SEND_COMMIT, gate GO | COMMITTING | exclusive section: copy to `.silbap/tmp`, rename to the path, fsync |
+| COMMITTING | done | IDLE | receipt (stored path, bytes, CRC, generation); LCD check + name 3 s |
+| COMMITTING | card error | IDLE | `CARD_ERROR`, temp removed at next mount |
+
+The app marks a design "보냄" only from the receipt. After an unclear end (disconnect during commit) the app calls
+STAT on the path ("다시 확인") and compares size; it never resends by itself.
+
+## 8. App-side rules this firmware relies on
+
+- Placement: JEF -> `EMB/Embf/<name>`, everything else -> `<name>` at the root. The stick pre-creates `EMB/Embf` on
+  an empty card (exists: `refresh_prepare_sd`) and also on demand before a commit into it.
+- Names: the app proposes the machine-visible name; on-conflict chosen by the app; the receipt says what was stored.
+- First connection: TEST_FILE, then show the receipt and "기계에서 USB 열기".
+- LIST restarts at the top on `BAD_CURSOR` or a changed generation; never shows a mixed list.
+
+## 9. Button, LCD and LED
+
+Button (three behaviours, D7): short (50 ms-1 s) re-present the disk (exists); 2 s "연결 받기" (stage 4; the
+LED/LCD confirm at 2 s while still held); 15 s factory reset (exists). While the web exists, 5 s still clears the
+web password; it goes with the web in stage 7. Every restart the firmware starts goes through `safe_restart()`.
+
+LCD (160x80; at most one word per screen, digits and glyphs carry the rest):
+
+| Screen | Content |
+|---|---|
+| Idle, card | coloured frame, ID large, card glyph, free bar; small check when at least one bond exists |
+| Idle, no card / needs prep | X or ? glyph with the ID; never bare "Err" for no card |
+| Window open | chain glyph, ID, countdown ring |
+| Passkey | lock glyph, 6 digits large |
+| Receiving | arrow-up, percent |
+| Committing / deleting | wrench (the disk is away from the machine) |
+| Done | check + machine-visible name, 3 s |
+| Busy by other device | arrow-up + device glyph |
+| Identify | full-screen colour + ID, 3 s |
+| Release prompt (stage 1, done) | row 2 "손을 떼세요", row 3 "Release" |
+| Wi-Fi rows (existing three rows) | only while Wi-Fi is on |
+
+LED (secondary to the LCD): green ready, blue breathe window open, fast blue transfer, purple blink busy/prep,
+red error only with an LCD error screen.
+
+## 10. Release before restart (stage 1, implemented)
+
+`main/restart_gate.c` decides, `main/safe_restart.c` acts: while GPIO0 is low the LCD shows the release prompt; the
+restart happens only after the button has been up for 200 ms; a button that never comes up keeps the firmware
+running (better than download mode). `test/host/test_restart_guard.py` fails the build if `esp_restart()` appears
+anywhere else. Whether a software reset on the ESP32-S3 re-samples GPIO0 was not verified; the rule makes the
+answer irrelevant.
+
+## 11. Stages
+
+Sizes are firmware days for one engineer, host tests included; the app side is separate.
+
+### Stage 1: settings in NVS only (done on `app-link`)
+
+Removed the card setup file, the card help file, the logs on the card and `/api/diag`; added release-before-restart.
+Size: 0.5 day. Risk: an old card still carries `silbap-setup.txt` (may hold a Wi-Fi password in plain text); it is
+now listed as an ordinary file so the user can delete it.
+Owner checklist: (1) the firmware builds and flashes; (2) a web upload still appears on the machine after the
+usual short blink; (3) nothing new appears on the card (no `silbap-help.txt`, no new `.silbap/*.log` lines);
+(4) old `silbap-setup*.txt` / `silbap-help.txt` now show in the web list and can be deleted; (5) settings survive a
+card swap; (6) BOOT 5 s still clears the web password; (7) BOOT 15 s: at 15 s the LCD says "손을 떼세요 / Release"
+and the stick does not restart while the button is held; after letting go it restarts normally (not a dark
+screen), Wi-Fi forgotten, files kept; (8) the web help no longer mentions a setup file.
+
+### Stage 2: ownership gate (makes today's web path safe, prepares the app path)
+
+Content: `disk_gate` (pure + tests), eject/prevent-allow recording in `usb_msc.c`, `refresh_exclusive()`,
+generation counter, web mutations through the gate (409 `busy_machine` with a "다시" in the SPA), web uploads
+staged then committed in one exclusive section. Size: 2 days. Risks: the machine's reaction to an unplug while it
+is idle on its USB screen (already happens with today's replug); the 3 s window may be short for a machine that
+writes in bursts (measure).
+Owner checklist: (1) save a design on the machine and, within 2 s, upload from the web: the web says busy;
+retry after 5 s works, and both files open on the machine and in the web list. (2) Upload while the machine sits on
+its USB screen: the machine re-reads (as today). (3) Eject on a PC, then upload: no busy. (4) 20 uploads in a row
+with the machine idle: every file opens on the machine.
+
+### Stage 3: protocol core, staging, partition table
+
+Content: `proto_frame`, `proto_cmd`, `xfer`, `listing`, `staging`, `stick_id` (all host-tested against the storage
+interface with a temp-dir backend like `test_fsops.c`), new `partitions.csv` (nvs 32 KiB, staging 2 MiB, internal
+disk reserved), carried for testing over a temporary `POST /api/app` web route that takes and returns frames.
+Size: 4 days. Risk: the reflash moves the NVS: settings are lost once (pre-release, acceptable). Owner checklist:
+reflash by cable; settings must be entered once again; send, list, delete, move and STAT via the test page; the
+receipt matches the file on the machine.
+
+### Stage 4: BLE
+
+Content: NimBLE GATT service, LE Secure Connections with passkey on the LCD, bond table with LRU, 2 connections,
+writer lock, pairing window and lockout, 2 s button, LCD screens, IDENTIFY. Size: 5 days. Risks: BLE throughput
+(10-40 KB/s expected on iOS, unmeasured), BLE + Wi-Fi coexistence while the web still exists, RAM. Owner checklist:
+pair an iPad and a phone (passkey from the LCD), a third device while both are bonded, send from each, try sending
+from both at once (second sees busy), FORGET_ME, factory reset then reconnect (app shows the "forget in Bluetooth
+settings" message), 9 devices -> oldest is evicted, measure a 500 KB send time.
+
+### Stage 5: card preparation and the read test
+
+Content: `card_layout` (classify, plan per profile, MBR builder; byte-equal test against `mkcard.py`), `card_prep`
+through `refresh_exclusive`, widened accepted types and the size bound, READ_TEST (highest LBA read after the
+prompt). Size: 3 + 1 days. Risk: erasing the wrong card; mitigated by the size confirmation in CARD_PREPARE.
+Owner checklist: new exFAT card, factory FAT32 32 GB, an old 16 GiB layout (TOO_BIG), a 2 GB card, pull power
+mid-prepare and prepare again; the machine reads both profiles; the read test says "read" on the MC100E.
+
+### Stage 6: USB setup channel and Wi-Fi app transport
+
+Content: composite MSC + CDC descriptor only during the window, frames over CDC, Improv-style Wi-Fi provisioning,
+APP_KEY_SET, TCP transport with the key handshake, Wi-Fi off by default. Size: 4 days. Risks: composite device on
+old machines (the window opens at first boot with no bonds, i.e. possibly while in the machine), Windows/macOS
+driverless CDC enumeration with MSC. Owner checklist: Windows laptop without Bluetooth: open the window, the app
+finds the stick by cable, sets Wi-Fi, sends over Wi-Fi; the machine still reads the disk during and after the
+window; plug a fresh stick (no bonds) into the machine: the machine still sees the disk while the setup channel is
+present.
+
+### Stage 7: remove the web, WebDAV and the setup AP
+
+Content: delete the modules listed in section 4 "Goes"; 5 s button behaviour removed; NVS keys of the web removed.
+Size: 1 day. Owner checklist: every app path from stages 3-6 once more; flash size and boot time noted.
+
+### Stage 8 (later): internal flash disk when no card is present
+
+As in the earlier design note (FAT16 on a wear-levelled partition, prepared card takes priority). Size: 3 days.
+
+## 12. Unverified without hardware
+
+1. BLE throughput with the iPad mini 6 and a mid-range Android at MTU 185/247/517; the 10-40 KB/s figure is an
+   estimate.
+2. BLE + Wi-Fi coexistence on one radio (and with the setup AP while the web still exists); throughput and power
+   draw on a weak machine port.
+3. Whether the MC100E (and older machines) accept a composite MSC + CDC device, and whether re-enumeration into and
+   out of the window upsets them.
+4. Windows 10/11 and macOS driverless binding of CDC-ACM beside MSC on this TinyUSB descriptor; Linux ModemManager
+   probing the port.
+5. Whether a software reset re-samples GPIO0 on the ESP32-S3 (made irrelevant by stage 1, still worth one check).
+6. The 3 s host quiet window as a proxy for "the machine is not writing" on the MC100E; whether it sends START
+   STOP UNIT or PREVENT/ALLOW at all.
+7. Machine behaviour when the disk is detached while it shows its USB list.
+8. NimBLE bond count and RAM with 8 bonds and 2 connections on the IDF version used; NVS size for the bonds.
+9. Flash staging write speed during BLE reception (erase stalls), and wear (2 MiB partition, rewritten per send).
+10. The 30-symbol ID alphabet's legibility at the LCD size; the 8 colours on the ST7735 panel.
+11. Everything in the card preparation stage that depends on the card (counterfeit capacity, SDXC handling).
+12. The firmware build itself: ESP-IDF is not installed on the machine this was written on, so stage 1 was
+    compiled and tested only as host tests.
