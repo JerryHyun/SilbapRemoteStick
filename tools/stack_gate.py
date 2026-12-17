@@ -45,7 +45,7 @@ STORAGE = ("main/fcommit.c", "main/mjournal.c", "main/usb_msc.c", "main/fsio_ff.
            "fatfs/vfs/vfs_fat.c", "fatfs/vfs/vfs_fat_sdmmc.c", "fatfs/diskio/diskio.c",
            "fatfs/diskio/diskio_sdmmc.c", "fatfs/diskio/diskio_wl.c", "sdmmc/sdmmc_cmd.c", "sdmmc/sdmmc_common.c",
            "esp_driver_sdmmc/src/sdmmc_transaction.c", "esp_driver_sdmmc/src/sdmmc_host.c", "main/sdcard.c",
-           "main/refresh.c")
+           "main/refresh.c", "main/stack_mark.c")   # stack_mark logs on these same tasks: its printf chain counts
 
 # Indirect calls: calling function (suffix match on the .ci title) -> functions it may call through a pointer.
 # Every one on a storage chain must be listed; the list is checked against the code by hand when the code changes.
@@ -173,6 +173,12 @@ def main():
     build = sys.argv[1]
     show = int(sys.argv[sys.argv.index("--show") + 1]) if "--show" in sys.argv else 1
     elf, linked = elf_frames(build)
+    if not elf:
+        # Without the ELF the gate would merge objects the link dropped and miss frames only the ELF has, and still
+        # print "ok" (self-attack: run outside export.sh it did). Refuse instead.
+        print("stack_gate: no frames read from the ELF in %s (xtensa-esp32s3-elf-objdump on PATH? run under "
+              "ESP-IDF's export.sh)" % build)
+        return 2
     frames, qual, files, edges = load(build, linked)
     if not frames:
         print("stack_gate: no .ci files in %s (is -fcallgraph-info=su set in CMakeLists.txt?)" % build)
