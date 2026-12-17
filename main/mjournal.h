@@ -26,7 +26,8 @@
  * written before anything points at them, so a tear there is a cut before the step), reordering of writes inside the
  * card across a completed sync, damage to sectors other than the one being written. The journal area is device
  * sectors MJ_LBA .. MJ_LBA + MJ_SECTORS - 1 in the 1 MiB gap before the FAT partition (card_layout.h: the partition
- * starts at LBA 2048 or later; card preparation zeroes the gap).
+ * starts at LBA 2048 or later). The stick's card preparation zeroes the gap, tools/mkcard.py does not: a stale or
+ * foreign header there fails the CRC or the volume check and is never replayed.
  *
  * A card that leaves the stick with a valid header (a cut during steps 2-3) and is changed elsewhere (a PC, an older
  * firmware) before its next mount on the stick must not get the stale group written over those changes: once a

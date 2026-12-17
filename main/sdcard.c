@@ -335,13 +335,9 @@ static esp_err_t card_mount(void) {
     e = ff_diskio_get_drive(&pdrv);
     if (e != ESP_OK) { ESP_LOGE(TAG, "no free FatFs drive"); goto fail; }
     s_pdrv = pdrv;
-    if (s_vol.first_lba >= MJ_LBA + MJ_SECTORS) {    /* the gap before the partition holds the metadata journal */
-        mj_dev_t jd = { mj_dev_read, mj_dev_write, mj_dev_sync, NULL, s_vol.first_lba, MJ_LBA };
-        mj_attach(&jd);
-    } else {
-        ESP_LOGW(TAG, "partition at lba %lu leaves no room for the metadata journal: torn sectors are not covered",
-                 (unsigned long)s_vol.first_lba);
-    }
+    /* The gap before the partition holds the metadata journal: card_volume_read refuses partitions below LBA 2048. */
+    mj_dev_t jd = { mj_dev_read, mj_dev_write, mj_dev_sync, NULL, s_vol.first_lba, MJ_LBA };
+    mj_attach(&jd);
     ff_diskio_register(pdrv, &s_vol_impl);
     diskio_up = true;
     s_card = card;                       /* the diskio callbacks need it from here on */

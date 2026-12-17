@@ -11,8 +11,7 @@ static inline int stick_leftovers(const char *root) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
         char p[1200]; struct stat st;
         snprintf(p, sizeof p, "%s/%s", root, e->d_name);
-        if (!strncmp(e->d_name, "~HL", 3) || !strcmp(e->d_name, "RECV.JNL") || !strcmp(e->d_name, "COMMIT.JNL") ||
-            !strcmp(e->d_name, "GROW.JNL")) n++;
+        if (!strncmp(e->d_name, "~HL", 3)) n++;
         else if (!stat(p, &st) && S_ISDIR(st.st_mode)) n += stick_leftovers(p);
     }
     if (d) closedir(d);
