@@ -218,7 +218,7 @@ static void link_up(int k, const up_msg_t *m) {
     pc_link_init(&s_links[k].l, m->authed, m->mtu);
     memcpy(s_ble_peer[k], m->peer, 7);
     s_links[k].l.peer = s_ble_peer[k];
-    s_links[k].l.usb_setup = k == AL_LINK_USB;
+    s_links[k].l.kind = k == AL_LINK_USB ? PC_LINK_USB : k == AL_LINK_WIFI ? PC_LINK_WIFI : PC_LINK_BLE;
 }
 static void link_down(int k) {
     if (k < 0 || k >= AL_LINKS || !s_links[k].up) return;

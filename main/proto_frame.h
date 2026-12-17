@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROTO_VERSION    1
+#define PROTO_VERSION    2          /* 2: receipt names, no FAT times, per-item reasons (protocol.md 9) */
 #define PF_HDR           8          /* ver, op, seq(2), status, flags, len(2) */
 #define PF_MAX_BODY      1024       /* control frames; file data travels elsewhere (5.5) */
 #define PF_OP_RESPONSE   0x80
@@ -16,10 +16,11 @@
 /* Result codes (5.4). */
 typedef enum {
     PR_OK = 0, PR_BAD_FRAME = 1, PR_UNSUPPORTED = 2, PR_VERSION = 3, PR_NOT_PAIRED = 4, PR_PAIRING_CLOSED = 5,
-    PR_LOCKED_OUT = 6,
+    /* 6 was LOCKED_OUT in version 1; there is no pairing lockout (owner, 2026-12-17) and the code is never sent */
+    PR_WRONG_LINK = 7,              /* refused on this transport: key and network setup only over BLE or USB */
     PR_BUSY_MACHINE = 10, PR_BUSY_OTHER_DEVICE = 11, PR_BUSY_STICK = 12,
     PR_NO_CARD = 20, PR_CARD_NEEDS_PREP = 21, PR_CARD_ERROR = 22, PR_NO_SPACE = 23,
-    PR_BAD_PATH = 30, PR_NOT_FOUND = 31, PR_EXISTS = 32, PR_BAD_CURSOR = 33,
+    PR_BAD_PATH = 30, PR_NOT_FOUND = 31, PR_EXISTS = 32, PR_BAD_CURSOR = 33, PR_READ_ONLY = 34,
     PR_XFER_UNKNOWN = 40, PR_XFER_INCOMPLETE = 41, PR_CRC_MISMATCH = 42,
     PR_INTERNAL = 50,
 } proto_result_t;

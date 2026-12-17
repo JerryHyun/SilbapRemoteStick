@@ -9,7 +9,7 @@ static ffile_t F[8];
 static int depth, claims, releases, aborts;
 static proto_result_t gate = PR_OK;
 static uint64_t free_b = 1u << 20;
-static struct pc_upload { char path[80]; uint32_t size, crc, have; bool open; } U;
+static struct pc_upload { char path[64]; uint32_t size, crc, have; bool open; } U;
 static uint32_t gen = 5;
 
 static ffile_t *find(const char *p) { for (int i = 0; i < 8; i++) if (F[i].used && !strcmp(F[i].path, p)) return &F[i]; return NULL; }
@@ -21,12 +21,12 @@ static bool dnext(void *c, ls_entry_t *e) {
     (void)c;
     while (di < 8 && !F[di].used) di++;
     if (di >= 8) return false;
-    e->name = F[di].path; e->size = F[di].size; e->kind = 0; e->fat_time = 0; di++;
+    e->name = F[di].path; e->size = F[di].size; e->kind = 0; di++;
     return true;
 }
 static void dclose(void *c) { (void)c; }
-static proto_result_t fstat_(void *c, const char *p, uint32_t *sz, uint32_t *t, bool *d) {
-    (void)c; ffile_t *f = find(p); if (!f) return PR_NOT_FOUND; *sz = f->size; *t = 0; *d = false; return PR_OK;
+static proto_result_t fstat_(void *c, const char *p, uint32_t *sz, bool *d) {
+    (void)c; ffile_t *f = find(p); if (!f) return PR_NOT_FOUND; *sz = f->size; *d = false; return PR_OK;
 }
 static proto_result_t fremove(void *c, const char *p) { (void)c; ffile_t *f = find(p); if (!f) return PR_NOT_FOUND; f->used = false; return PR_OK; }
 static proto_result_t ubegin(void *c, const char *p, uint32_t size, uint8_t onc, pc_upload_t **u) {
@@ -41,12 +41,17 @@ static proto_result_t ubegin(void *c, const char *p, uint32_t size, uint8_t onc,
 static proto_result_t uwrite(void *c, pc_upload_t *u, const uint8_t *d, uint32_t n) {
     (void)c; u->crc = pf_crc32(u->crc, d, n); u->have += n; return PR_OK;
 }
-static proto_result_t ucommit(void *c, pc_upload_t *u, char *stored, size_t sz) {
+static proto_result_t ucommit(void *c, pc_upload_t *u, uint32_t size, uint32_t crc, pc_receipt_t *r) {
+    if (u->have != size || u->crc != crc) { u->open = false; release(c); return PR_CRC_MISMATCH; }
     for (int i = 0; i < 8; i++) if (!F[i].used) {
         F[i].used = true; snprintf(F[i].path, sizeof F[i].path, "%s", u->path); F[i].size = u->have; F[i].crc = u->crc;
         break;
     }
-    snprintf(stored, sz, "%s", u->path);
+    const char *sl = strrchr(u->path, '/');
+    snprintf(r->folder, sizeof r->folder, "%.*s", sl ? (int)(sl - u->path) : 0, u->path);
+    snprintf(r->name, sizeof r->name, "%s", sl ? sl + 1 : u->path);
+    snprintf(r->original, sizeof r->original, "%s", sl ? sl + 1 : u->path);
+    r->reason = 0;
     u->open = false;
     release(c);
     return PR_OK;
@@ -85,13 +90,13 @@ static int call(pc_link_t *l, uint8_t op, uint32_t now) {
 static void test_hello_and_auth(void) {
     reset();
     pc_link_t l; pc_link_init(&l, false, 0);
-    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 1); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
+    start(); pf_put_u8(&W, PROTO_VERSION); pf_put_u8(&W, PROTO_VERSION); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
     T_EQ_INT(call(&l, PC_HELLO, 0), PR_OK);
     uint8_t v; uint32_t caps; char fw[16], id[8];
     pf_get_u8(&RD, &v); pf_get_u32(&RD, &caps); pf_get_str(&RD, fw, sizeof fw); pf_get_str(&RD, id, sizeof id);
     T_EQ_INT(v, PROTO_VERSION); T_EQ_STR(fw, "1.2.3"); T_EQ_STR(id, "K7QX");
     start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_NOT_PAIRED);           /* unbonded: HELLO only */
-    start(); pf_put_u8(&W, 2); pf_put_u8(&W, 3); pf_put_u32(&W, 0); pf_put_str(&W, "x");
+    start(); pf_put_u8(&W, PROTO_VERSION + 1); pf_put_u8(&W, PROTO_VERSION + 2); pf_put_u32(&W, 0); pf_put_str(&W, "x");
     T_EQ_INT(call(&l, PC_HELLO, 0), PR_VERSION);
     pf_get_u8(&RD, &v); T_EQ_INT(v, PROTO_VERSION);                   /* the stick says what it speaks */
     pc_link_init(&l, true, 0);
@@ -122,9 +127,12 @@ static void test_send(void) {
     uint8_t id; send_file(&l, "EMB/Embf/A.JEF", data, sizeof data, crc, &id);
     T_EQ_INT(depth, 1);                                               /* detached for the whole reception */
     start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_OK);
-    char stored[80]; uint32_t sz, c2, g;
-    pf_get_str(&RD, stored, sizeof stored); pf_get_u32(&RD, &sz); pf_get_u32(&RD, &c2); pf_get_u32(&RD, &g);
-    T_EQ_STR(stored, "EMB/Embf/A.JEF"); T_EQ_INT(sz, 5000); T_EQ_INT(c2, crc); T_EQ_INT(g, gen);
+    char folder[80], name[80], orig[80]; uint8_t changed, reason; uint32_t sz, c2;
+    pf_get_str(&RD, folder, sizeof folder); pf_get_str(&RD, name, sizeof name); pf_get_str(&RD, orig, sizeof orig);
+    pf_get_u8(&RD, &changed); pf_get_u8(&RD, &reason); pf_get_u32(&RD, &sz); pf_get_u32(&RD, &c2);
+    T_CHECK(pf_rd_done(&RD));                                         /* v2 receipt: nothing else */
+    T_EQ_STR(folder, "EMB/Embf"); T_EQ_STR(name, "A.JEF"); T_EQ_STR(orig, "A.JEF"); T_EQ_INT(changed, 0);
+    T_EQ_INT(reason, 0); T_EQ_INT(sz, 5000); T_EQ_INT(c2, crc);
     T_EQ_INT(depth, 0); T_EQ_INT(claims, 1); T_EQ_INT(releases, 1);
     ffile_t *f = find("EMB/Embf/A.JEF"); T_CHECK(f && f->crc == crc);
     start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_XFER_UNKNOWN);   /* done is done */
@@ -253,8 +261,52 @@ static void test_delete_list_stat(void) {
     T_EQ_INT(call(&l, PC_DELETE, 0), PR_BUSY_MACHINE); T_CHECK(find("B.JEF"));
 }
 
+/* Review C1: Wi-Fi frames are not encrypted, so a key, a Wi-Fi password and the commands that wipe or hand out the
+ * stick are refused there (WRONG_LINK); the same commands still reach their handler over BLE. */
+static void test_wifi_link_refusals(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0); l.kind = PC_LINK_WIFI;
+    static const uint8_t ops[] = { PC_APP_KEY_SET, PC_WIFI_SET, PC_CARD_PREPARE, PC_FORGET_ALL, PC_OPEN_PAIRING };
+    for (size_t i = 0; i < sizeof ops; i++) { start(); T_EQ_INT(call(&l, ops[i], 0), PR_WRONG_LINK); }
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);                   /* everything else works on Wi-Fi */
+    pc_link_t b; pc_link_init(&b, true, 0);                           /* BLE: the handler answers (UNSUPPORTED here) */
+    start(); for (int i = 0; i < 32; i++) pf_put_u8(&W, 1);
+    T_EQ_INT(call(&b, PC_APP_KEY_SET, 0), PR_UNSUPPORTED);
+}
+
+/* Review I9: an ATT value is at most 512 bytes, so a Data write (5-byte header + bytes) is capped at 507 data bytes
+ * whatever MTU was negotiated; below the cap the MTU decides. */
+static void test_ble_chunk_cap(void) {
+    static const struct { uint16_t mtu_payload; uint16_t chunk; } C[] = { { 514, 507 }, { 512, 507 }, { 244, 239 },
+                                                                          { 182, 177 }, { 0, 1019 } };
+    for (size_t i = 0; i < sizeof C / sizeof C[0]; i++) {
+        reset();
+        pc_link_t l; pc_link_init(&l, true, C[i].mtu_payload);
+        start(); pf_put_str(&W, "A.PES"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 2);
+        T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK);
+        uint8_t id; uint16_t chunk; pf_get_u8(&RD, &id); pf_get_u16(&RD, &chunk);
+        T_EQ_INT(chunk, C[i].chunk);
+        pc_link_end(&S, &l);
+    }
+}
+
+/* Review M5: a frame of another version is answered VERSION with the stick's version in the body; LIST flags other
+ * than 0 and a malformed folder string are BAD_FRAME. */
+static void test_version_and_list_frames(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0);
+    uint8_t req[PF_HDR] = { 9, PC_INFO, 1, 0, 0, 0, 0, 0 }, out[PF_HDR + PF_MAX_BODY];
+    size_t m = pc_handle(&S, &l, req, sizeof req, 0, out, sizeof out);
+    T_EQ_INT(out[4], PR_VERSION); T_EQ_INT(m, PF_HDR + 1); T_EQ_INT(out[PF_HDR], PROTO_VERSION);
+    start(); pf_put_str(&W, ""); for (int i = 0; i < 8; i++) pf_put_u8(&W, 0); pf_put_u8(&W, 1);
+    T_EQ_INT(call(&l, PC_LIST, 0), PR_BAD_FRAME);
+    start(); pf_put_u8(&W, 40);                                       /* a string that claims more than is there */
+    T_EQ_INT(call(&l, PC_LIST, 0), PR_BAD_FRAME);
+}
+
 int main(void) {
     T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings);
     T_RUN(test_data_channel); T_RUN(test_delete_list_stat);
+    T_RUN(test_wifi_link_refusals); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames);
     T_DONE();
 }

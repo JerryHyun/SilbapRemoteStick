@@ -5,7 +5,7 @@
 static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static void wr32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
-static size_t entry_size(const ls_entry_t *e) { return 1 + strlen(e->name) + 4 + 1 + 4; }
+static size_t entry_size(const ls_entry_t *e) { return 1 + strlen(e->name) + 4 + 1; }
 
 proto_result_t ls_page(uint32_t generation, const uint8_t cursor[LS_CURSOR_LEN], ls_next_fn next, void *ctx,
                        pf_wr_t *w) {
@@ -40,7 +40,6 @@ proto_result_t ls_page(uint32_t generation, const uint8_t cursor[LS_CURSOR_LEN],
         pf_put_str(w, e.name);
         pf_put_u32(w, e.size);
         pf_put_u8(w, e.kind);
-        pf_put_u32(w, e.fat_time);
         count++;
     }
     if (from && from >= total) { w->at = at0; return PR_BAD_CURSOR; }   /* the folder shrank under the cursor */

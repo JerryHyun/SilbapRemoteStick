@@ -3,9 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
+#include <strings.h>
 #include "fs_names.h"
 #include "fsops.h"
+#include "webcore.h"
 
 /* One listing at a time: the protocol task is the only caller (pc_handle runs on one task). */
 static struct {
@@ -15,7 +16,11 @@ static struct {
     struct dirent *e;
 } S;
 
-struct pc_upload { fs_upload_t *u; uint8_t onc; char dir[PF_PATH_MAX + 1], name[PF_PATH_MAX + 1]; };
+struct pc_upload {
+    fs_upload_t *u;
+    uint8_t onc, reason;
+    char dir[PF_PATH_MAX + 1], asked[PF_PATH_MAX + 1], name[PC_STORED_MAX + 1];   /* asked: as sent; name: on FAT */
+};
 static struct pc_upload s_up;                 /* one transfer at a time (one writer, 6.2) */
 
 proto_result_t store_fs_result(int rc) {
@@ -29,6 +34,7 @@ proto_result_t store_fs_result(int rc) {
     case FS_EBUSY_HOST:  return PR_BUSY_MACHINE;
     case FS_EBUSY:       return PR_BUSY_STICK;
     case FS_EBUSY_WRITER:return PR_BUSY_OTHER_DEVICE;
+    case FS_EROFS:       return PR_READ_ONLY;
     default:             return PR_CARD_ERROR;
     }
 }
@@ -37,15 +43,6 @@ static void lk(void) { if (S.cfg->lock) S.cfg->lock(); }
 static void ul(void) { if (S.cfg->unlock) S.cfg->unlock(); }
 static void absp(char *out, size_t sz, const char *rel) {
     snprintf(out, sz, "%s%s%s", S.cfg->root, rel[0] ? "/" : "", rel);
-}
-
-/* FAT date/time of a Unix time, local time as FatFs keeps it (0 when unknown). */
-static uint32_t fat_time(time_t t) {
-    struct tm tm;
-    if (t <= 0 || !localtime_r(&t, &tm) || tm.tm_year < 80) return 0;
-    uint32_t d = (uint32_t)((tm.tm_year - 80) << 9 | (tm.tm_mon + 1) << 5 | tm.tm_mday);
-    uint32_t h = (uint32_t)(tm.tm_hour << 11 | tm.tm_min << 5 | tm.tm_sec / 2);
-    return d << 16 | h;
 }
 
 static proto_result_t dir_open(void *ctx, const char *path) {
@@ -78,7 +75,6 @@ static bool dir_next(void *ctx, ls_entry_t *e) {
         e->name = n;
         e->kind = S_ISDIR(st.st_mode) ? 1 : 0;
         e->size = e->kind ? 0 : (st.st_size > 0xFFFFFFFF ? 0xFFFFFFFFu : (uint32_t)st.st_size);
-        e->fat_time = fat_time(st.st_mtime);
         return true;
     }
 }
@@ -89,7 +85,7 @@ static void dir_close(void *ctx) {
     S.d = NULL;
 }
 
-static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, uint32_t *t, bool *is_dir) {
+static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, bool *is_dir) {
     (void)ctx;
     absp(S.abs, sizeof S.abs, path);
     struct stat st;
@@ -99,7 +95,6 @@ static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, uint3
     if (r != 0) return PR_NOT_FOUND;
     *is_dir = S_ISDIR(st.st_mode);
     *size = *is_dir ? 0 : (uint32_t)st.st_size;
-    *t = fat_time(st.st_mtime);
     return PR_OK;
 }
 
@@ -115,15 +110,32 @@ static void split(const char *path, char *dir, size_t dsz, char *name, size_t ns
     snprintf(name, nsz, "%s", sl + 1);
 }
 
+/* The machine's design folder (design.md 8): made on demand, inside the disk claim, when a send goes there and the
+ * user (or a DELETE) removed it, or the card came with other files at the root (review I7). */
+static bool is_embf(const char *dir) { return !strcasecmp(dir, "EMB/Embf"); }
+
 static proto_result_t up_begin(void *ctx, const char *path, uint32_t size, uint8_t onc, pc_upload_t **out) {
     (void)ctx;
     if (s_up.u) return PR_BUSY_OTHER_DEVICE;
-    split(path, s_up.dir, sizeof s_up.dir, s_up.name, sizeof s_up.name);
+    split(path, s_up.dir, sizeof s_up.dir, s_up.asked, sizeof s_up.asked);
+    /* The name as FAT will hold it (review I8): the EXISTS check, the stored name and the receipt all use it. */
+    if (!wc_sd_safe_name(s_up.asked, s_up.name, sizeof s_up.name)) return PR_BAD_PATH;
+    s_up.reason = strcmp(s_up.asked, s_up.name) ? PC_NAME_NOT_FAT : 0;
+    char mapped[PF_PATH_MAX + PC_STORED_MAX + 2];
+    snprintf(mapped, sizeof mapped, "%s%s%s", s_up.dir, s_up.dir[0] ? "/" : "", s_up.name);
     if (onc == 0) {                                   /* fail if it exists: checked before the disk is taken */
-        uint32_t sz, t; bool d;
-        if (do_stat(NULL, path, &sz, &t, &d) == PR_OK) return PR_EXISTS;
+        uint32_t sz; bool d;
+        if (do_stat(NULL, mapped, &sz, &d) == PR_OK) return PR_EXISTS;
     }
-    int rc = fs_upload_begin(s_up.dir, s_up.name, size, &s_up.u);
+    int rc = fs_claim();                              /* outer claim: the folder and the upload share one detach */
+    if (rc != FS_OK) return store_fs_result(rc);
+    if (is_embf(s_up.dir)) {
+        int m = fs_mkdir("EMB");
+        if (m == FS_OK || m == FS_EEXIST) m = fs_mkdir(s_up.dir);
+        (void)m;                                      /* a failure shows up as NOT_FOUND from the upload below */
+    }
+    rc = fs_upload_begin(s_up.dir, s_up.name, size, &s_up.u);
+    fs_release();                                     /* the upload holds its own (nested) claim until it ends */
     if (rc != FS_OK) { s_up.u = NULL; return store_fs_result(rc); }
     s_up.onc = onc;
     *out = &s_up;
@@ -135,19 +147,30 @@ static proto_result_t up_write(void *ctx, pc_upload_t *u, const uint8_t *data, u
     return store_fs_result(fs_upload_write(u->u, data, n));
 }
 
-static proto_result_t up_commit(void *ctx, pc_upload_t *u, char *stored, size_t ssz) {
+static void crc_step(void *ctx, const uint8_t *p, size_t n) { *(uint32_t *)ctx = pf_crc32(*(uint32_t *)ctx, p, n); }
+
+static proto_result_t up_commit(void *ctx, pc_upload_t *u, uint32_t size, uint32_t crc, pc_receipt_t *r) {
     (void)ctx;
-    int rc;
-    char name[PF_PATH_MAX + 16];
     fs_upload_t *fu = u->u;
     u->u = NULL;
-    if (u->onc == 2) rc = fs_upload_commit(fu, 0, name, sizeof name);      /* "name (2).jef" on a conflict */
+    /* Size and CRC of the bytes as the card stores them, before the file gets its name (review I1). */
+    uint64_t got = 0;
+    uint32_t c = 0;
+    int rc = fs_upload_close(fu);
+    if (rc == FS_OK) rc = fs_upload_read_back(fu, crc_step, &c, &got);
+    if (rc != FS_OK) { fs_upload_abort(fu); return store_fs_result(rc); }
+    if (got != size || c != crc) { fs_upload_abort(fu); return PR_CRC_MISMATCH; }
+    char name[PC_STORED_MAX + 1];
+    if (u->onc == 2) rc = fs_upload_commit(fu, 0, name, sizeof name);       /* "name (2).jef" on a conflict */
     else {
         rc = fs_upload_commit_replace(fu, 0, NULL);   /* onc 0 was checked at begin; 1 replaces */
         snprintf(name, sizeof name, "%s", u->name);
     }
     if (rc != FS_OK) return store_fs_result(rc);
-    snprintf(stored, ssz, "%s%s%s", u->dir, u->dir[0] ? "/" : "", name);
+    snprintf(r->folder, sizeof r->folder, "%s", u->dir);
+    snprintf(r->name, sizeof r->name, "%s", name);
+    snprintf(r->original, sizeof r->original, "%s", u->asked);
+    r->reason = (uint8_t)(u->reason | (strcmp(name, u->name) ? PC_NAME_CONFLICT : 0));
     return PR_OK;
 }
 

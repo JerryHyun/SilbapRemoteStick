@@ -13,7 +13,6 @@ typedef struct {
     const char *name;       /* valid until the next call of the iterator */
     uint32_t size;
     uint8_t kind;           /* 0 file, 1 folder */
-    uint32_t fat_time;      /* FAT date << 16 | time, 0 = unknown */
 } ls_entry_t;
 
 /* Fills e with the next entry and returns true, or returns false at the end. Restarted by ls_rewind. */

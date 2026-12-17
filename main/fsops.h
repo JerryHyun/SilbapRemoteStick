@@ -12,7 +12,8 @@
 enum { FS_OK = 0, FS_EEXIST = -1, FS_ENOENT = -2, FS_ENOSPC = -3, FS_EINVAL = -4, FS_EIO = -5, FS_EINTO_SELF = -6,
        FS_EBUSY_HOST = -7,   /* disk gate: the machine/PC wrote within the quiet window; nothing was touched, retry later */
        FS_EBUSY = -8,        /* disk gate: the dongle itself is busy (remount, a streamed read); nothing was touched */
-       FS_EBUSY_WRITER = -9 }; /* disk gate: another writer (web vs app) holds the disk; nothing was touched */
+       FS_EBUSY_WRITER = -9, /* disk gate: another writer (web vs app) holds the disk; nothing was touched */
+       FS_EROFS = -10 };     /* the entry is read-only (FAT AM_RDO) or the volume refuses writes */
 /* Every mutation below first claims the disk through hooks->claim (the disk-ownership gate, disk_gate.h): the host
  * is detached for the whole operation (an upload: from begin to commit/abort) and re-attached by the matching
  * release, so the machine never sees a half-made change and FatFs never writes a FAT the machine has cached.
@@ -60,6 +61,12 @@ int  fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn
  * whether a file was replaced. mtime 0 = hooks->now(). Always consumes u: on failure the temp file is removed. */
 int  fs_upload_commit_replace(fs_upload_t *u, int64_t mtime, bool *replaced);
 void fs_upload_abort(fs_upload_t *u);    /* closes and removes the temp file; NULL is fine */
+/* Writes what is buffered and closes the temp file (commit does it too; calling it first is allowed once). */
+int  fs_upload_close(fs_upload_t *u);
+/* After fs_upload_close: reads the temp file back from the card in FS_CHUNK pieces (one lock hold each), passing
+ * every piece to fn, and gives its size. The bytes as stored, not as received: a card that stores wrong bytes is
+ * caught before the rename (review I1). */
+int  fs_upload_read_back(fs_upload_t *u, void (*fn)(void *ctx, const uint8_t *p, size_t n), void *ctx, uint64_t *size);
 /* How many web operations currently hold the volume open: an upload between begin and commit/abort, a delete,
  * rename, move or mkdir between its first and last step, or a WebDAV GET streaming an open FIL (enter/leave).
  * A coherency re-mount drops the FATFS object without flushing it, so it must never run while this is non-zero. */

@@ -29,7 +29,7 @@ static void test_decode_rejects(void) {
     T_EQ_INT(pf_decode(b, sizeof b, &f, &used), PR_OK);
     b[5] = 0x02; T_EQ_INT(pf_decode(b, sizeof b, &f, &used), PR_BAD_FRAME);   /* unknown flag */
     b[5] = PF_FLAG_MORE; T_EQ_INT(pf_decode(b, sizeof b, &f, &used), PR_OK);
-    b[0] = 2; T_EQ_INT(pf_decode(b, sizeof b, &f, &used), PR_VERSION); T_EQ_INT(f.seq, 1);   /* seq still known */
+    b[0] = PROTO_VERSION + 1; T_EQ_INT(pf_decode(b, sizeof b, &f, &used), PR_VERSION); T_EQ_INT(f.seq, 1);   /* seq still known */
     uint8_t big[PF_HDR] = { PROTO_VERSION, 1, 0, 0, 0, 0, (PF_MAX_BODY + 1) & 0xFF, (PF_MAX_BODY + 1) >> 8 };
     T_EQ_INT(pf_decode(big, sizeof big, &f, &used), PR_BAD_FRAME);
     uint8_t out[PF_HDR + PF_MAX_BODY + 1];

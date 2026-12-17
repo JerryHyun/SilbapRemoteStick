@@ -10,7 +10,7 @@ static bool next(void *ctx, ls_entry_t *e) {
     if (d->i >= d->n) return false;
     if (d->longnames) { memset(d->buf, 'x', 200); snprintf(d->buf + 200, 20, "%03d", d->i); }
     else snprintf(d->buf, sizeof d->buf, "f%02d.jef", d->i);
-    e->name = d->buf; e->size = (uint32_t)d->i * 10; e->kind = d->i % 5 == 0; e->fat_time = 0x5A210000u + (uint32_t)d->i;
+    e->name = d->buf; e->size = (uint32_t)d->i * 10; e->kind = d->i % 5 == 0;
     d->i++;
     return true;
 }
@@ -28,8 +28,8 @@ static proto_result_t page(dir_t *d, uint32_t gen, const uint8_t *cur, size_t ca
     pf_get_u8(&rd, &p->count);
     p->first[0] = p->last[0] = 0;
     for (int i = 0; i < p->count; i++) {
-        char nm[260]; uint32_t sz, t; uint8_t k;
-        T_CHECK(pf_get_str(&rd, nm, sizeof nm)); pf_get_u32(&rd, &sz); pf_get_u8(&rd, &k); pf_get_u32(&rd, &t);
+        char nm[260]; uint32_t sz; uint8_t k;
+        T_CHECK(pf_get_str(&rd, nm, sizeof nm)); pf_get_u32(&rd, &sz); pf_get_u8(&rd, &k);   /* v2: no FAT time */
         if (i == 0) strcpy(p->first, nm);
         strcpy(p->last, nm);
     }

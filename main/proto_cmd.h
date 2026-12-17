@@ -22,12 +22,29 @@ enum {
 #define PC_TEST_NAME   "TEST.TXT"
 #define PC_TEST_TEXT   "HoopLoop Stitch: this stick works.\r\n"
 #define PC_NAME_MAX    16
-#define PC_CAPS        0x00000001u  /* bit0: send/list/stat/delete as in protocol version 1 */
+#define PC_CAPS        0x00000001u  /* bit0: everything in protocol.md for this PROTO_VERSION */
 #define PC_MAX_CHUNK   (PF_MAX_BODY - 5u)   /* SEND_CHUNK data per frame on byte-stream transports: 1019 */
+#define PC_ATT_MAX     512u                 /* an ATT attribute value is at most 512 bytes (Core Vol 3 F 3.2.9) */
 #define PC_WINDOW      8192u
 #define PC_DELETE_MAX  32
 
 typedef struct pc_upload pc_upload_t;   /* the store's open upload (fsops: fs_upload_t) */
+
+/* Why the stored name differs from the requested one (receipt "reason", a bit set; 0 = stored as asked). */
+enum { PC_NAME_CONFLICT = 0x01,          /* the name existed and on-conflict 2 added " (n)" */
+       PC_NAME_NOT_FAT = 0x02,           /* characters FAT cannot hold were mapped, trailing dots/spaces removed */
+       PC_NAME_SHORTENED = 0x04 };       /* reserved: this firmware never shortens a name */
+#define PC_STORED_MAX  255               /* a stored name: up to 255 bytes (mapped characters take 3 bytes each) */
+/* The receipt of a send (SEND_COMMIT, TEST_FILE): where the file is and under which name. */
+typedef struct {
+    char folder[PF_PATH_MAX + 1];         /* as requested ("" = root) */
+    char name[PC_STORED_MAX + 1];         /* the name on the card */
+    char original[PF_PATH_MAX + 1];       /* the name the app asked for */
+    uint8_t reason;                       /* PC_NAME_* bits */
+} pc_receipt_t;
+
+/* Transport of a link: decides which commands it may carry (C1: keys and Wi-Fi settings never over Wi-Fi). */
+typedef enum { PC_LINK_BLE = 0, PC_LINK_WIFI = 1, PC_LINK_USB = 2 } pc_link_kind_t;
 
 typedef struct {
     void *ctx;
@@ -35,16 +52,17 @@ typedef struct {
     proto_result_t (*dir_open)(void *ctx, const char *path);
     ls_next_fn dir_next;
     void (*dir_close)(void *ctx);
-    proto_result_t (*stat)(void *ctx, const char *path, uint32_t *size, uint32_t *fat_time, bool *is_dir);
+    proto_result_t (*stat)(void *ctx, const char *path, uint32_t *size, bool *is_dir);
     /* Batch: claim once, remove each path, release once (one detach for the batch, design.md 5.8 item 7). */
     proto_result_t (*claim)(void *ctx);
     void (*release)(void *ctx);
     proto_result_t (*remove)(void *ctx, const char *path);
-    /* Upload: begin takes the disk (gate + detach) and checks space; commit renames and gives the disk back; abort
-     * deletes the temp file and gives the disk back. stored: the path the file ended up under. */
+    /* Upload: begin takes the disk (gate + detach) and checks space; commit closes the temp file, reads it back from
+     * the card and checks size and CRC against what the app announced (PR_CRC_MISMATCH: nothing stored), renames it
+     * and gives the disk back, filling the receipt; abort deletes the temp file and gives the disk back. */
     proto_result_t (*up_begin)(void *ctx, const char *path, uint32_t size, uint8_t on_conflict, pc_upload_t **u);
     proto_result_t (*up_write)(void *ctx, pc_upload_t *u, const uint8_t *data, uint32_t n);
-    proto_result_t (*up_commit)(void *ctx, pc_upload_t *u, char *stored, size_t stored_sz);
+    proto_result_t (*up_commit)(void *ctx, pc_upload_t *u, uint32_t size, uint32_t crc, pc_receipt_t *r);
     void (*up_abort)(void *ctx, pc_upload_t *u);
     uint32_t (*generation)(void *ctx);
     void (*space)(void *ctx, uint64_t *total, uint64_t *free_bytes);
@@ -78,8 +96,8 @@ typedef struct {
     pc_upload_t *u;
     uint8_t next_id;
     char path[PF_PATH_MAX + 1];
-    void *peer;                       /* transport's handle of the bonded peer (forget_me, app_key_set) */
-    bool usb_setup;                   /* the USB setup channel: authed only while the pairing window is open */
+    void *peer;                       /* the bonded peer (forget_me, app_key_set); NULL on the USB setup channel */
+    pc_link_kind_t kind;              /* USB: authed only while the pairing window is open; Wi-Fi: no key setup */
 } pc_link_t;
 /* One writer across all links (6.2): the link that holds an open transfer or runs a batch. A second link gets
  * BUSY_OTHER_DEVICE for writes; reads are never blocked. */

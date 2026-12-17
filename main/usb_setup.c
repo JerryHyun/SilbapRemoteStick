@@ -2,7 +2,7 @@
  * without Bluetooth. Built only with CONFIG_SILBAP_USB_SETUP (default off): a composite MSC + CDC device has not
  * been tried on the embroidery machines, and the proven MSC-only device is the default until it has. When built,
  * the interface is always enumerated, but the protocol answers only while the pairing window is open
- * (pc_link_t.usb_setup; physical access is the authentication). Frames travel as they are (the header carries the
+ * (pc_link_t.kind == PC_LINK_USB; physical access is the authentication). Frames travel as they are (the header carries the
  * length); no extra framing. */
 #include "usb_setup.h"
 #if CONFIG_SILBAP_USB_SETUP

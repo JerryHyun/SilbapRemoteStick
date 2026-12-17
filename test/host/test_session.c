@@ -149,10 +149,22 @@ static int chunk(dev_t_ *d, uint8_t id, uint32_t off, const uint8_t *p, uint32_t
     start(); pf_put_u8(&W, id); pf_put_u32(&W, off); memcpy(W.p + W.at, p, n); W.at += n;
     return send(d, PC_SEND_CHUNK);
 }
+/* The v2 receipt; stored gets "folder/name" (as before), *reason the name-change bits. */
+static uint8_t last_reason, last_changed;
+static char last_orig[80];
+static void receipt(dev_t_ *d, char *stored) {
+    char folder[80], name[300]; uint32_t sz, crc;
+    pf_get_str(&d->rd, folder, sizeof folder); pf_get_str(&d->rd, name, sizeof name);
+    pf_get_str(&d->rd, last_orig, sizeof last_orig); pf_get_u8(&d->rd, &last_changed); pf_get_u8(&d->rd, &last_reason);
+    pf_get_u32(&d->rd, &sz); pf_get_u32(&d->rd, &crc);
+    T_CHECK(pf_rd_done(&d->rd));
+    T_EQ_INT(last_changed, last_reason != 0);
+    if (stored) snprintf(stored, 80, "%.40s%s%.38s", folder, folder[0] ? "/" : "", name);
+}
 static int commit(dev_t_ *d, uint8_t id, char *stored) {
     start(); pf_put_u8(&W, id);
     int rc = send(d, PC_SEND_COMMIT);
-    if (rc == PR_OK && stored) pf_get_str(&d->rd, stored, 80);
+    if (rc == PR_OK) receipt(d, stored);
     return rc;
 }
 static int send_file(dev_t_ *d, const char *path, const uint8_t *p, uint32_t n, char *stored) {
@@ -173,7 +185,7 @@ static void j_first_pairing(void) {
     boot();
     dev_t_ ipad; connect(&ipad, 1);
     pw_open(&window, now_ms);                                    /* boot with zero bonds */
-    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 1); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
+    start(); pf_put_u8(&W, PROTO_VERSION); pf_put_u8(&W, PROTO_VERSION); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
     T_EQ_INT(send(&ipad, PC_HELLO), PR_OK);
     start(); T_EQ_INT(send(&ipad, PC_IDENTIFY), PR_OK); T_CHECK(identified);
     start(); T_EQ_INT(send(&ipad, PC_INFO), PR_NOT_PAIRED);
@@ -182,7 +194,7 @@ static void j_first_pairing(void) {
     start(); T_EQ_INT(send(&ipad, PC_INFO), PR_OK);
     start(); pf_put_str(&W, "");
     T_EQ_INT(send(&ipad, PC_TEST_FILE), PR_OK);
-    char stored[80]; pf_get_str(&ipad.rd, stored, sizeof stored); T_EQ_STR(stored, "TEST.TXT");
+    char stored[80]; receipt(&ipad, stored); T_EQ_STR(stored, "TEST.TXT");
     T_CHECK(exists("TEST.TXT")); T_CHECK(attached); T_EQ_INT(detaches, 1);
     dev_t_ phone; connect(&phone, 2);                            /* window closed: a stranger can only say hello */
     start(); T_EQ_INT(send(&phone, PC_IDENTIFY), PR_PAIRING_CLOSED);
@@ -200,7 +212,93 @@ static void j_send(void) {
     start(); pf_put_str(&W, "EMB/Embf/ROSE.JEF"); T_EQ_INT(send(&d, PC_STAT), PR_OK);
     uint8_t ex; uint32_t sz; pf_get_u8(&d.rd, &ex); pf_get_u32(&d.rd, &sz); T_EQ_INT(ex, 1); T_EQ_INT(sz, sizeof design);
     T_EQ_INT(send_file(&d, "EMB/Embf/ROSE.JEF", design, 100, stored), PR_OK);   /* on-conflict 2: a new name */
-    T_EQ_STR(stored, "EMB/Embf/ROSE (2).JEF");
+    T_EQ_STR(stored, "EMB/Embf/ROSE (2).JEF"); T_EQ_INT(last_reason, PC_NAME_CONFLICT); T_EQ_STR(last_orig, "ROSE.JEF");
+}
+
+/* Review I8: a name FAT cannot hold is mapped before the EXISTS check, and the receipt names the file on the card
+ * (STAT finds it), with the not-representable reason. On-conflict 0 sees a mapped name that exists. */
+static void j_receipt_names(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    static const struct { const char *ask, *want; } N[] = {
+        { "a:b.jef", "a\xEF\xBC\x9A" "b.jef" }, { "x.jef.", "x.jef" }, { "y.jef ", "y.jef" } };
+    char stored[80];
+    for (size_t i = 0; i < sizeof N / sizeof N[0]; i++) {
+        uint8_t id;
+        T_EQ_INT(begin(&d, N[i].ask, 3, pf_crc32(0, "abc", 3), 0, &id), PR_OK);
+        T_EQ_INT(chunk(&d, id, 0, (const uint8_t *)"abc", 3), PR_OK);
+        T_EQ_INT(commit(&d, id, stored), PR_OK);
+        T_EQ_STR(stored, N[i].want); T_EQ_INT(last_reason, PC_NAME_NOT_FAT); T_EQ_STR(last_orig, N[i].ask);
+        start(); pf_put_str(&W, N[i].want); T_EQ_INT(send(&d, PC_STAT), PR_OK);
+        uint8_t ex; pf_get_u8(&d.rd, &ex); T_EQ_INT(ex, 1);
+        T_EQ_INT(begin(&d, N[i].ask, 3, 0, 0, &id), PR_EXISTS);    /* on-conflict 0: the mapped name exists */
+    }
+    T_EQ_INT(send_file(&d, "x.jef.", (const uint8_t *)"abc", 3, stored), PR_OK);   /* on-conflict 2 */
+    T_EQ_STR(stored, "x (2).jef"); T_EQ_INT(last_reason, PC_NAME_NOT_FAT | PC_NAME_CONFLICT);
+    T_CHECK(attached); T_EQ_INT(count_tmp(), 0);
+}
+
+/* Review I1: the CRC is checked on the bytes as the card stores them. A byte that changes on the card between the
+ * write and the commit gives CRC_MISMATCH, nothing under the name, no temp file, the disk back. */
+static void j_crc_readback(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    for (size_t i = 0; i < sizeof design; i++) design[i] = (uint8_t)(i * 13);
+    uint8_t id;
+    T_EQ_INT(begin(&d, "FLIP.PES", sizeof design, pf_crc32(0, design, sizeof design), 0, &id), PR_OK);
+    for (uint32_t off = 0; off < sizeof design; off += 900)
+        T_EQ_INT(chunk(&d, id, off, design + off, sizeof design - off < 900 ? sizeof design - off : 900), PR_OK);
+    /* the first 16 KiB are on the card already (fsops flushes per 16 KiB): a bad card flips one of them */
+    DIR *dd = opendir(tmpd); struct dirent *e; char p[600] = "";
+    while ((e = readdir(dd))) if (!strncmp(e->d_name, "up-", 3)) snprintf(p, sizeof p, "%s/%s", tmpd, e->d_name);
+    closedir(dd);
+    FILE *f = fopen(p, "r+b"); T_CHECK(f != NULL);
+    if (f) { fseek(f, 100, SEEK_SET); fputc(design[100] ^ 0x40, f); fclose(f); }
+    T_EQ_INT(commit(&d, id, NULL), PR_CRC_MISMATCH);
+    T_CHECK(!exists("FLIP.PES")); T_EQ_INT(count_tmp(), 0); T_CHECK(attached); T_EQ_INT(detaches, attaches);
+}
+
+/* Review I7: a card with files at the root but no EMB/Embf (or one the user deleted): a JEF send makes the folder
+ * inside the same detach and succeeds. */
+static void j_embf_on_demand(void) {
+    boot();
+    char p[600]; snprintf(p, sizeof p, "%s/EMB/Embf", root); rmdir(p); snprintf(p, sizeof p, "%s/EMB", root); rmdir(p);
+    snprintf(p, sizeof p, "%s/OLD.PES", root); FILE *f = fopen(p, "w"); fputs("x", f); fclose(f);
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    char stored[80];
+    T_EQ_INT(send_file(&d, "EMB/Embf/NEW.JEF", design, 1000, stored), PR_OK);
+    T_EQ_STR(stored, "EMB/Embf/NEW.JEF"); T_CHECK(exists("EMB/Embf/NEW.JEF"));
+    T_EQ_INT(detaches, 1); T_EQ_INT(attaches, 1);                  /* the folder and the file: one detach */
+    uint8_t id; T_EQ_INT(begin(&d, "Other/NEW.JEF", 1, 0, 0, &id), PR_NOT_FOUND);   /* only EMB/Embf is made */
+}
+
+/* Owner decision (4): DELETE and MOVE answer per item. A read-only file is READ_ONLY, a missing one NOT_FOUND; MOVE
+ * never overwrites: a same-name file in the target is EXISTS for that item and both files stay. */
+static void j_batch_reasons(void) {
+    boot();
+    dev_t_ d; connect(&d, 1); d.l.authed = true;
+    char stored[80];
+    T_EQ_INT(send_file(&d, "A.PES", design, 10, stored), PR_OK);
+    T_EQ_INT(send_file(&d, "B.PES", design, 10, stored), PR_OK);
+    T_EQ_INT(send_file(&d, "EMB/Embf/B.PES", design, 20, stored), PR_OK);
+    char p[600]; snprintf(p, sizeof p, "%s/RO", root); mkdir(p, 0775);
+    snprintf(p, sizeof p, "%s/RO/K.PES", root); FILE *f = fopen(p, "w"); fputs("k", f); fclose(f);
+    snprintf(p, sizeof p, "%s/RO", root); chmod(p, 0555);          /* POSIX stand-in for FAT's read-only attribute */
+    start(); pf_put_u8(&W, 3); pf_put_str(&W, "A.PES"); pf_put_str(&W, "GONE.PES"); pf_put_str(&W, "RO/K.PES");
+    T_EQ_INT(send(&d, PC_DELETE), PR_OK);
+    uint32_t g; uint64_t fr; uint8_t r[3];
+    pf_get_u32(&d.rd, &g); pf_get_u64(&d.rd, &fr); for (int i = 0; i < 3; i++) pf_get_u8(&d.rd, &r[i]);
+    T_EQ_INT(r[0], PR_OK); T_EQ_INT(r[1], PR_NOT_FOUND); T_EQ_INT(r[2], getuid() == 0 ? PR_OK : PR_READ_ONLY);
+    chmod(p, 0775);
+    start(); pf_put_u8(&W, 2); pf_put_str(&W, "B.PES"); pf_put_str(&W, "EMB/Embf");
+    pf_put_str(&W, "NOPE.PES"); pf_put_str(&W, "EMB/Embf");
+    T_EQ_INT(send(&d, PC_MOVE), PR_OK);
+    pf_get_u32(&d.rd, &g); pf_get_u8(&d.rd, &r[0]); pf_get_u8(&d.rd, &r[1]);
+    T_EQ_INT(r[0], PR_EXISTS); T_EQ_INT(r[1], PR_NOT_FOUND);
+    T_CHECK(exists("B.PES")); T_CHECK(exists("EMB/Embf/B.PES"));
+    start(); pf_put_str(&W, "EMB/Embf/B.PES"); T_EQ_INT(send(&d, PC_STAT), PR_OK);
+    uint8_t ex; uint32_t sz; pf_get_u8(&d.rd, &ex); pf_get_u32(&d.rd, &sz); T_EQ_INT(sz, 20);   /* not overwritten */
+    T_EQ_INT(detaches, attaches); T_CHECK(attached);
 }
 
 /* The machine wrote a moment ago: BUSY_MACHINE, nothing touched; after the quiet window it goes; an eject at once. */
@@ -359,6 +457,7 @@ int main(void) {
     T_RUN(j_first_pairing); T_RUN(j_send); T_RUN(j_host_busy); T_RUN(j_link_loss); T_RUN(j_power_cut);
     T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_and_lockout);
     T_RUN(j_forget_and_reset); T_RUN(j_identity);
+    T_RUN(j_receipt_names); T_RUN(j_crc_readback); T_RUN(j_embf_on_demand); T_RUN(j_batch_reasons);
     rm_rf(root);
     T_DONE();
 }

@@ -78,6 +78,7 @@ static int map_errno(int e) {
     case EEXIST:                    return FS_EEXIST;
     case ENOSPC:                    return FS_ENOSPC;
     case EINVAL: case ENAMETOOLONG: return FS_EINVAL;
+    case EACCES: case EPERM: case EROFS: return FS_EROFS;   /* FatFs: FR_DENIED / FR_WRITE_PROTECTED */
     default:                        return FS_EIO;
     }
 }
@@ -221,6 +222,7 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
     if (!nm) return FS_EIO;
     unsigned char type[BATCH];
     int rc = FS_OK;
+    bool denied = false;
     for (;;) {
         int n = 0;
         lock();
@@ -257,14 +259,15 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
             if (dir) { if (sub < 0) sub = i; }
             else {
                 lock(); close_cat();
-                int r = unlink(p);
+                int r = unlink(p), er = errno;
                 unlock();
                 if (!r) { (*files)++; progress = *any = true; }
+                else if (map_errno(er) == FS_EROFS) denied = true;
             }
             p[len] = 0;
         }
         if (sub >= 0) { p[len] = '/'; strcpy(p + len + 1, nm[sub]); continue; }
-        if (!progress) { rc = FS_EIO; break; }
+        if (!progress) { rc = denied ? FS_EROFS : FS_EIO; break; }
     }
     free(nm);
     return rc;
@@ -418,10 +421,37 @@ void fs_upload_abort(fs_upload_t *u) {
 
 /* Writes what is buffered and closes the temp file (FatFs writes the size into the directory entry on close). */
 static int finish_tmp(fs_upload_t *u, int rc) {
+    if (u->fd < 0) return rc == FS_OK ? u->err : rc;     /* fs_upload_close ran already */
     if (rc == FS_OK) rc = flush(u);
     lock();
     if (close(u->fd) && rc == FS_OK) rc = FS_EIO;
     u->fd = -1;
+    unlock();
+    if (rc != FS_OK && u->err == FS_OK) u->err = rc;
+    return rc;
+}
+
+int fs_upload_close(fs_upload_t *u) { return u ? finish_tmp(u, FS_OK) : FS_EINVAL; }
+
+int fs_upload_read_back(fs_upload_t *u, void (*fn)(void *ctx, const uint8_t *p, size_t n), void *ctx, uint64_t *size) {
+    if (!u || u->fd >= 0 || u->err) return u && u->err ? u->err : FS_EINVAL;
+    *size = 0;
+    lock();
+    int fd = open(u->tmp, O_RDONLY);
+    unlock();
+    if (fd < 0) return FS_EIO;
+    int rc = FS_OK;
+    for (;;) {                                           /* u->buf is free: everything was flushed by the close */
+        lock();
+        ssize_t r = read(fd, u->buf, FS_CHUNK);
+        unlock();
+        if (r < 0) { if (errno == EINTR) continue; rc = FS_EIO; break; }
+        if (r == 0) break;
+        fn(ctx, u->buf, (size_t)r);
+        *size += (uint64_t)r;
+    }
+    lock();
+    close(fd);
     unlock();
     return rc;
 }

@@ -65,9 +65,9 @@ static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *
 
 static proto_result_t do_list(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
     char path[PF_PATH_MAX + 1]; uint8_t cur[LS_CURSOR_LEN], flags;
-    if (!pf_get_str(r, path, sizeof path)) return PR_BAD_PATH;
+    if (!pf_get_str(r, path, sizeof path)) return PR_BAD_FRAME;
     for (int i = 0; i < LS_CURSOR_LEN; i++) if (!pf_get_u8(r, &cur[i])) return PR_BAD_FRAME;
-    if (!pf_get_u8(r, &flags) || !pf_rd_done(r)) return PR_BAD_FRAME;
+    if (!pf_get_u8(r, &flags) || !pf_rd_done(r) || flags != 0) return PR_BAD_FRAME;
     if (!pf_path_ok(path, true)) return PR_BAD_PATH;
     proto_result_t rc = s->dir_open(s->ctx, path);
     if (rc != PR_OK) return rc;
@@ -80,12 +80,11 @@ static proto_result_t do_stat(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
     char path[PF_PATH_MAX + 1];
     if (!pf_get_str(r, path, sizeof path) || !pf_rd_done(r)) return PR_BAD_FRAME;
     if (!pf_path_ok(path, false)) return PR_BAD_PATH;
-    uint32_t size = 0, t = 0; bool dir = false;
-    proto_result_t rc = s->stat(s->ctx, path, &size, &t, &dir);
+    uint32_t size = 0; bool dir = false;
+    proto_result_t rc = s->stat(s->ctx, path, &size, &dir);
     if (rc != PR_OK && rc != PR_NOT_FOUND) return rc;
     pf_put_u8(w, rc == PR_OK ? 1 : 0);                       /* "다시 확인": absence is an answer, not an error */
     pf_put_u32(w, rc == PR_OK ? size : 0);
-    pf_put_u32(w, rc == PR_OK ? t : 0);
     pf_put_u32(w, s->generation(s->ctx));
     return PR_OK;
 }
@@ -127,12 +126,25 @@ static proto_result_t do_send_begin(const pc_store_t *s, pc_link_t *l, pf_rd_t *
     l->next_id = (uint8_t)(l->next_id == 255 ? 1 : l->next_id + 1);   /* never 0 */
     xfer_begin(&l->x, l->next_id, size, crc, now);
     strcpy(l->path, path);
-    uint32_t chunk = l->mtu_payload > 5 ? (uint32_t)l->mtu_payload - 5 : PC_MAX_CHUNK;
+    /* BLE: one Data write is xfer id + offset + bytes and may not exceed the 512-byte attribute limit (review I9) */
+    uint32_t pl = l->mtu_payload > PC_ATT_MAX ? PC_ATT_MAX : l->mtu_payload;
+    uint32_t chunk = pl > 5 ? pl - 5 : PC_MAX_CHUNK;
     pf_put_u8(w, l->x.id);
     pf_put_u16(w, (uint16_t)chunk);
     pf_put_u16(w, (uint16_t)PC_WINDOW);
     pf_put_u32(w, 0);                                        /* no resume across links (5.5) */
     return PR_OK;
+}
+
+/* The receipt (protocol.md 4.3): stored folder, stored name, original name, name changed, reason, size, CRC. */
+static void put_receipt(pf_wr_t *w, const pc_receipt_t *r, uint32_t size, uint32_t crc) {
+    pf_put_str(w, r->folder);
+    pf_put_str(w, r->name);
+    pf_put_str(w, r->original);
+    pf_put_u8(w, r->reason ? 1 : 0);
+    pf_put_u8(w, r->reason);
+    pf_put_u32(w, size);
+    pf_put_u32(w, crc);
 }
 
 static bool live(const pc_link_t *l, uint8_t id) { return l->u && l->x.state != XS_IDLE && l->x.id == id; }
@@ -183,17 +195,14 @@ static proto_result_t do_send_commit(const pc_store_t *s, pc_link_t *l, pf_rd_t 
     proto_result_t rc = xfer_check(&l->x);
     if (rc == PR_XFER_INCOMPLETE) { pf_put_u32(w, l->x.have); return rc; }   /* the transfer stays */
     if (rc != PR_OK) { xfer_drop(s, l); return rc; }        /* CRC_MISMATCH: nothing appears under the name */
-    char stored[PF_PATH_MAX + 16];
-    rc = s->up_commit(s->ctx, l->u, stored, sizeof stored);  /* ends the upload either way */
+    static pc_receipt_t rcpt;                                /* one protocol task; keeps ~600 B off its stack */
+    uint32_t size = l->x.size, crc = l->x.crc_have;
+    rc = s->up_commit(s->ctx, l->u, size, crc, &rcpt);       /* ends the upload either way */
     l->u = NULL;
     if (s_writer == l) s_writer = NULL;
-    uint32_t size = l->x.size, crc = l->x.crc_have;
     xfer_init(&l->x);
     if (rc != PR_OK) return rc;
-    pf_put_str(w, stored);
-    pf_put_u32(w, size);
-    pf_put_u32(w, crc);
-    pf_put_u32(w, s->generation(s->ctx));
+    put_receipt(w, &rcpt, size, crc);
     return PR_OK;
 }
 
@@ -240,13 +249,10 @@ static proto_result_t do_test_file(const pc_store_t *s, const pc_link_t *l, pf_r
     if (rc != PR_OK) return rc;
     rc = s->up_write(s->ctx, u, (const uint8_t *)text, n);
     if (rc != PR_OK) { s->up_abort(s->ctx, u); return rc; }
-    char stored[PF_PATH_MAX + 16];
-    rc = s->up_commit(s->ctx, u, stored, sizeof stored);
+    static pc_receipt_t rcpt;
+    rc = s->up_commit(s->ctx, u, n, crc, &rcpt);
     if (rc != PR_OK) return rc;
-    pf_put_str(w, stored);
-    pf_put_u32(w, n);
-    pf_put_u32(w, crc);
-    pf_put_u32(w, s->generation(s->ctx));
+    put_receipt(w, &rcpt, n, crc);
     return PR_OK;
 }
 
@@ -336,11 +342,18 @@ size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n
     proto_result_t rc = pf_decode(req, n, &f, NULL);
     pf_wr_t w;
     pf_wr_init(&w, out + PF_HDR, PF_MAX_BODY);
-    if (rc == PR_OK && (f.op & PF_OP_RESPONSE || f.op == PF_OP_NOTIFY || f.status)) rc = PR_BAD_FRAME;
+    if (rc == PR_VERSION) pf_put_u8(&w, PROTO_VERSION);      /* protocol.md 2: VERSION carries the stick's version */
+    if (rc == PR_OK && (f.op & PF_OP_RESPONSE || f.op == PF_OP_NOTIFY || f.status || f.flags)) rc = PR_BAD_FRAME;
     bool window = s->window_open && s->window_open(s->ctx);
     if (rc == PR_OK && f.op != PC_HELLO && !l->authed && !(f.op == PC_IDENTIFY && window))
         rc = f.op == PC_IDENTIFY ? PR_PAIRING_CLOSED : PR_NOT_PAIRED;
-    if (rc == PR_OK && l->usb_setup && !window) rc = PR_PAIRING_CLOSED;   /* the cable channel lives in the window */
+    if (rc == PR_OK && l->kind == PC_LINK_USB && !window) rc = PR_PAIRING_CLOSED;   /* the cable channel: window only */
+    /* Wi-Fi frames are authenticated, not encrypted: a new app key or Wi-Fi password would cross the LAN in clear, and
+     * the commands that wipe or hand out the stick need the physical or encrypted link (review C1, protocol.md 3.2). */
+    if (rc == PR_OK && l->kind == PC_LINK_WIFI &&
+        (f.op == PC_APP_KEY_SET || f.op == PC_WIFI_SET || f.op == PC_CARD_PREPARE || f.op == PC_FORGET_ALL ||
+         f.op == PC_OPEN_PAIRING))
+        rc = PR_WRONG_LINK;
     bool file_op = f.op == PC_LIST || f.op == PC_STAT || f.op == PC_DELETE || f.op == PC_MOVE ||
                    f.op == PC_SEND_BEGIN || f.op == PC_SEND_CHUNK || f.op == PC_SEND_COMMIT || f.op == PC_TEST_FILE;
     if (rc == PR_OK && file_op) rc = card_ok(s);
