@@ -323,24 +323,106 @@ Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web uplo
    upload relies on the HTTP server's 5 s receive timeout (WebDAV PUT retries it 5 times) for the same purpose.
 3. Free space is checked at SEND_BEGIN (size + 1 MiB headroom, `FS_HEADROOM`) and answered with `NO_SPACE` before anything is
    written.
-4. The file is written under a temporary name and renamed to its real name only after size and whole-file CRC
-   match. Today the temp file is `.hooploop/tmp/up-XXXXXXXX` (8 hex digits; a replaced file is parked as
-   `up-XXXXXXXX-old`) and the rename moves it into the target folder; `refresh_prepare_sd()` / `fs_cleanup_tmp()`
-   remove every `up-*` entry in `.hooploop/tmp` at the next mount, so a power cut leaves nothing behind. The owner's
-   brief asks for the temp file in the target folder; `.hooploop/tmp` is on the same FAT volume (the rename moves
-   only the directory entry, no data is copied), the machine never sees it (the host is detached during the
-   reception, and `.hooploop` is hidden from listings), and the cleanup is one folder with one exact pattern, never a
-   scan that could match a user's file. Stage 3 keeps it unless the owner prefers the target folder (then:
-   `~stk-XXXXXXXX.tmp` in the folder, its path journalled in NVS at SEND_BEGIN and removed at the next mount only
-   if it still matches that pattern). **Open (owner, 2026-12-17):** the hidden temp folder (`.hooploop/tmp/` since version 2; an old `.silbap` is never deleted or migrated) stays for now; the in-folder
-   variant remains possible if the owner prefers it after testing.
+4. The file is written under a temporary name in the target folder and gets its real name only after size and
+   whole-file CRC match on the bytes read back from the card. The procedure, its records and what a power cut at any
+   point leaves are in 5.9 (review-2 M1/M2 replaced the earlier `.hooploop/tmp` design, whose cross-folder rename
+   could leave two entries on one cluster chain, and whose replace could lose both files).
 5. FatFs writes are flushed before the re-attach: every step ends in close/rename/unlink, which run FatFs's
-   `sync_fs`, and the re-attach re-mounts (dropping a now clean cache) before VBUS comes back.
+   `sync_fs`, and the re-attach re-mounts (dropping a now clean cache) before VBUS comes back. A re-mount that fails
+   presents no medium, never a READY drive without a readable card (review-2 M4).
 6. The LCD shows receiving progress while detached (arrow-up + percent, section 9), so a person at the machine
    sees why the disk is gone. Stage 2 keeps today's purple LED for the web upload; the LCD screen comes with stage 3.
 7. A batch holds one detach: several files sent in a row by one app session, or a DELETE/MOVE of up to 32 paths,
    are inside one exclusive section (claims nest per task; WebDAV MOVE/COPY already does this in stage 2). The app
    opens a batch with the first SEND_BEGIN and ends it with the last commit; 10 s without a command also ends it.
+
+### 5.9 File commit (review-2 M1, M2, M3; `main/fcommit.c`, `main/fsio_ff.c`)
+
+The rule: after a power cut at any moment, the next mount leaves exactly one intact file under the name (the old one
+or the new one, never neither, never a torn one), no two directory entries share a cluster chain, and nothing the
+stick made stays behind. Every step below is checked by `test/host/test_fcommit.c`, which runs the real FatFs
+(ESP-IDF's `ff.c`, this project's `ffconf`) on a RAM disk, cuts the power before each sector write of a send, of a
+replace and of an abort (FAT16 and FAT32; folders with free slots and folders whose last cluster is full; data
+area pre-filled with old directory entries), mounts again, runs the recovery, checks the invariant with an
+independent FAT checker (`fatcheck.c`: chains, cross-links, sizes against chains, both FAT copies), then cuts the
+recovery itself at its writes and checks again.
+
+**Names the stick creates.** All are 8.3 names without a long-name entry, starting with `~HL`, which a design file
+name from the app never has (the app link refuses them as paths, LIST hides them):
+
+| Name | Where | What | Attributes |
+|---|---|---|---|
+| `~HLxxxxx.NEW` | target folder | the file being received (x = hex id) | hidden until the commit |
+| `~HLxxxxx.OLD` | target folder | the old file during a replace, for a few sector writes | as the old file |
+| `~HLGxxxx.TMP` | target folder | empty placeholders while the folder is grown (below) | hidden |
+| `RECV.JNL`, `COMMIT.JNL`, `GROW.JNL` | `.hooploop` | the records R, C, G | |
+| `WPROBE.JNL` | `.hooploop` | the mount's write probe (I9), removed at once | hidden |
+
+What the machine may see: nothing while a send runs (the drive is detached from SEND_BEGIN to the end). After a cut,
+the next boot runs the recovery before the drive is presented, so it sees nothing either. The one exception is a
+recovery that cannot finish (the card fails its writes): then a hidden `~HL*.NEW` or a `~HL*.OLD` may be listed by
+a machine that shows hidden files; the record stays and the next mount tries again.
+
+**Records.** Each record is one small file `"HLJ1" kind id dir name crc32`, written once as a new file and closed
+(FatFs `f_close` = `f_sync`: data, FAT, directory entry) before the step it guards. It is never rewritten in place, so
+a torn write can only make it unreadable, and an unreadable record counts as absent, which is right because the
+guarded step had not started.
+
+**Send (SEND_BEGIN .. SEND_COMMIT).**
+
+| # | Step | FatFs writes (in order) | A cut after this step leaves | Recovery |
+|---|---|---|---|---|
+| 0 | Room check (below); G and the grow only when needed | | nothing, or G + placeholders | G: zero clusters past the recorded count, remove placeholders, drop G |
+| 1 | Write R (dir, id) | R's data, FAT, entry | R | R without C: unlink T if present, drop R |
+| 2 | Create T `~HLxxxxx.NEW` hidden | T's entry | R, empty T | same |
+| 3 | Write chunks (16 KiB buffer) | T's data, FAT, entry size on close | R, partial T | same |
+| 4 | Close T, read T back, CRC | | R, complete T | same (the app sees no receipt) |
+| 5 | Stat the name N on the volume now (M3: after detach + fresh mount); EXISTS for "do not replace" | | | |
+| 6 | T: date, clear hidden | T's entry | R, T | same |
+| 7 | Write C (dir, id, final name) | C's data, FAT, entry | R, C, T, (old N) | roll back: old N kept, T unlinked |
+| 8 | Replace only: rename N -> O `~HLxxxxx.OLD` | O's entry, then N's entries removed | R, C, T, O, (torn N: the 8.3 part of N's entry may survive on O's chain) | torn N entry forgotten (not unlinked); O renamed back to N; T unlinked |
+| 9 | Rename T -> N | N's entries, then T's entry removed | R, C, N (= T's chain), maybe T still on the same chain, O | T forgotten (not unlinked); O unlinked |
+| 10 | Replace only: unlink O | O's entry, then its chain freed | R, C, N, maybe lost clusters of O | nothing left but C/R |
+| 11 | Drop C, then R | | nothing | |
+
+The decision rules of the recovery (`recover_commit`): an entry is unlinked (its chain freed) only when no other
+entry starts at the same cluster; a second entry on a chain is dropped with `fsio_forget`, which clears the entry
+(and its long-name parts) and leaves the chain to the entry that stays. If T still exists on its own chain, N was
+never given the new file: roll back (O gets the name back, T goes). If N and T share a chain, the rename of step 9
+had written N: roll forward (T's entry and O go). If T is gone, the new file has the name: O goes, or, if no file has
+the name at all, O gets it back (never neither). Recovery is idempotent: a cut inside it is recovered by the next
+mount (the sweep cuts each recovery write and runs it again).
+
+**Abort** (link lost, 10 s idle, CRC mismatch, SEND_ABORT): T unlinked, R dropped. A cut leaves R and maybe T: as
+step 1-4.
+
+**Why the room check (step 0).** FatFs grows a folder by linking a new cluster into the folder's chain and only then
+zeroing it (`ff.c` `dir_next` -> `create_chain` -> `dir_clear`). A cut between the two leaves a folder cluster of
+old bytes; when the folder had no free slot left to end the listing, every FAT driver reads those bytes as entries
+(the sweep showed garbage files pointing into other files' clusters). So before R the stick checks, with FatFs's
+first-fit allocation, that the folder's existing clusters already hold T (1 slot), O (1) and the final name twice
+(the rename and recovery's rename back; 1 + ceil(UTF-16 length / 13) slots each). If not, it writes G (folder,
+cluster count), creates empty 8.3 placeholders until the room is there (each a one-slot entry, no cluster; FatFs
+zeroes each new folder cluster), removes them and drops G. A cut there: the recovery zeroes every folder cluster after
+the recorded count (first sector first) and removes the placeholders. A fixed FAT16 root never grows (FatFs answers
+"full", nothing is linked).
+
+**Where `f_sync` happens.** On every `f_close` (records, T) and inside every `f_rename`/`f_unlink`/`f_mkdir`/
+`f_chmod`/`f_utime` (`sync_fs`, then `disk_ioctl(CTRL_SYNC)`). `fsio_forget` writes its sector through FatFs's
+window and syncs the same way. The order of the sector writes inside one FatFs call is the one in the table; the
+sweep checks every prefix of it.
+
+**Conflict policy (M3).** "Do not replace" (onc 0) is decided at step 5, on the volume as it is after the drive was
+detached and re-mounted, not only at SEND_BEGIN; a file the machine saved in between makes the commit answer EXISTS
+and the received temp is removed (the machine's file is untouched). Numbering (onc 2) tries `name (k)` in the same lock
+hold as the rename.
+
+**Old leftovers.** An old firmware's `.hooploop/tmp/up-*` files are left alone on purpose: one may share its chain
+with a user's file after a cut in the old cross-folder rename, and deleting it would free that file's clusters.
+
+**Card faults.** A card whose writes fail is found by the write probe at mount and answers READ_ONLY to every change
+(review-2 I9). A card pulled during a send: the writes fail, the send is aborted, and the drive is presented as "no
+medium" until a card is mounted again (M4).
 
 ## 6. Pairing, bonds and identity
 
@@ -452,8 +534,8 @@ The USB setup channel follows OPEN/PASSKEY = enumerated, CLOSED = not enumerated
 | COMPLETE | SEND_COMMIT, size or CRC bad | IDLE | `CRC_MISMATCH`, temp deleted, host re-attached |
 | COMPLETE | SEND_COMMIT, size and CRC match | IDLE | rename to the path (on-conflict rule), host re-attached (outermost claim), receipt (stored path, bytes, CRC, generation); LCD check + name 3 s |
 
-A power cut in any state leaves only a temp file, removed at the next mount (5.8 item 4); the machine's view is the
-one it had before SEND_BEGIN.
+A power cut in any state is finished or rolled back by the next mount's recovery before the drive is presented
+(5.9): the machine sees either the old file or the new one under the name, never neither and never a torn one.
 
 The app marks a design "보냄" only from the receipt. After an unclear end (disconnect during commit) the app calls
 STAT on the path ("다시 확인") and compares size; it never resends by itself.

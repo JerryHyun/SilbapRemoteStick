@@ -20,8 +20,10 @@ bug in one of the two. Code: `main/proto_frame.*` (frame), `main/proto_cmd.*` (c
   - a `.` or `..` segment, or any segment that starts with `.`;
   - a backslash or a control byte.
 
-  Names starting with `.` belong to the stick (`.hooploop/tmp`; an old `.silbap` folder is left as it is): they are
-  never listed and cannot be addressed.
+  Names starting with `.` belong to the stick (`.hooploop`; an old `.silbap` folder is left as it is): they are
+  never listed and cannot be addressed, neither by their 8.3 alias (such as `HOOPLO~1`). The stick's own short-lived
+  files `~HLxxxxx.NEW`, `~HLxxxxx.OLD` and `~HLGxxxx.TMP` (x hex) are not listed either, and a path naming one is
+  `BAD_PATH`.
 - CRC-32 is zlib's `crc32()`: reflected polynomial 0xEDB88320, init and final xor 0xFFFFFFFF.
 
 ## 2. Frame
@@ -114,6 +116,18 @@ covers Just Works pairing and bonds the stick has evicted.
 
 When a phone has forgotten the stick but the stick still holds the old bond, re-pairing works only while the
 window is open.
+
+**Connection limits**
+
+The stick has two BLE connection slots, and a stranger in radio range needs no pairing to connect. So:
+
+- An unauthenticated connection is closed 60 s after it opened, frames or not, unless a pairing attempt is running.
+- An authenticated connection is closed after 60 s without a frame. An app that keeps the link open sends HELLO
+  (or any command) at least every 50 s.
+- At most one connection is unauthenticated: when a second unauthenticated device connects, the older one is closed
+  (unless it connected less than 3 s ago, the time a bonded phone needs to encrypt, or a pairing attempt is running;
+  then the newcomer is closed). One slot is always free for a bonded phone.
+- A response is never sent on a later connection that took the same slot.
 
 **Data writes**
 
@@ -230,11 +244,11 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | 0x21 | SEND_STATUS | bonded | xfer id (u8) | contiguous bytes (u32), state (u8: 1 receiving, 2 all bytes in) |
 | 0x22 | SEND_COMMIT | bonded, card | xfer id (u8) | receipt (section 4.3) |
 | 0x23 | SEND_ABORT | bonded | xfer id (u8) | – |
-| 0x24 | TEST_FILE | bonded, card | folder (path or "") | as SEND_COMMIT, for `TEST.TXT` (36 bytes, `HoopLoop Stitch: this stick works.\r\n`, replaced if present) |
+| 0x24 | TEST_FILE | bonded, card | folder (path or "") | as SEND_COMMIT, for `TEST.TXT` (36 bytes, `HoopLoop Stitch: this stick works.\r\n`; an older one of that size is replaced, any other `TEST.TXT` is kept and the test file is numbered `TEST (2).TXT`) |
 | 0x25 | SEND_CHUNK | bonded, card | xfer id (u8), offset (u32), bytes (at most 1019) | contiguous bytes (u32). For Wi-Fi and USB; BLE uses the Data characteristic |
 | 0x30 | WIFI_SET | bonded, not Wi-Fi | SSID (str 1..32), password (str: empty for an open network, else 8..64) | – (never echoed anywhere) |
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | Wi-Fi state (u8) |
-| 0x32 | APP_KEY_SET | bonded, not Wi-Fi | key (32 random bytes) | – (stored with this link's bond; on USB a new bond "USB") |
+| 0x32 | APP_KEY_SET | bonded, not Wi-Fi | key (32 random bytes) | – (stored with this link's bond; on USB the one bond "USB", replaced by a new key) |
 | 0x40 | CARD_STATE | bonded | – | card state (u8), card bytes (u64), exposed bytes (u64), profile (u8) |
 | 0x41 | CARD_PREPARE | bonded, not Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE) | card state (u8) |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 ask) | result (u8: 0 waiting, 1 the machine read past the root folder, 2 not read within 60 s) |
@@ -289,7 +303,11 @@ after its fields is `BAD_FRAME`.
    | crc32 | u32 | CRC of the bytes read back |
 
    Show the stored name when `name changed` is 1, with the reason. The EXISTS check for on-conflict 0 uses the
-   stored (FAT-safe) name.
+   stored (FAT-safe) name. It is made at SEND_BEGIN and again at the commit, on the card as it is then: a file the
+   machine saved in between makes the commit answer `EXISTS`, the received bytes are dropped and the machine's file
+   stays as it is. Ask the person, then send again with another on-conflict.
+   - `READ_ONLY`: the card refused writes. The stick tests every card with one small write when it mounts it; a
+     card that fails it answers `READ_ONLY` to every SEND_BEGIN, DELETE, MOVE and RENAME until it is replaced.
    - `XFER_INCOMPLETE` (body: the contiguous offset): bytes are missing. Send them and commit again.
    - `CRC_MISMATCH`: nothing was stored (also when the bytes read back from the card differ). Start again.
 4. The disk goes back to the machine on every ending:
@@ -331,6 +349,8 @@ up here.
 - Get the person's explicit consent first and show them the size. `confirm` must equal the card size in MiB,
   otherwise the answer is `BAD_FRAME` and nothing is written.
 - The machine loses the disk during the preparation and gets the new one afterwards.
+- Refused with `BUSY_STICK` while this link has a send open (end it with SEND_ABORT or the commit first), and with
+  `BUSY_OTHER_DEVICE` while another device sends.
 - Then use `READ_TEST`:
   1. Send `start = 1`.
   2. Ask the person to open the machine's USB file list.
@@ -427,7 +447,8 @@ DELETE and MOVE results per item use the same codes (section 4.5).
 
 - At most 8. When a ninth device pairs, the BLE bond used least recently is dropped, but only after the ninth
   device's pairing succeeded and its keys are being stored. A failed ninth pairing drops nothing.
-- The USB bond (from `APP_KEY_SET` on the cable) is not dropped for a BLE newcomer.
+- The USB bond (from `APP_KEY_SET` on the cable) is not dropped for a BLE newcomer, and a new `APP_KEY_SET` on USB
+  replaces it (there is one USB bond).
 - A Wi-Fi app key belongs to its bond and goes with it.
 
 ## 7. The machine and the disk
@@ -458,6 +479,7 @@ DELETE and MOVE results per item use the same codes (section 4.5).
 | IDENTIFY | 3 s |
 | READ_TEST | 60 s |
 | Wi-Fi handshake read / idle | 10 s / 60 s |
+| BLE unauthenticated / authenticated idle | 60 s from connect / 60 s without a frame |
 | Bonds | 8, LRU |
 | BLE connections | 2, one sender at a time |
 | READ_TEST counts | a read past the root folder's first cluster, ≥ 3 s after the start |
@@ -473,4 +495,7 @@ DELETE and MOVE results per item use the same codes (section 4.5).
 - MOVE never overwrites (`EXISTS` per item).
 - BLE chunks and notifications are capped by the 512-byte attribute limit.
 - `VERSION` answers carry the stick's version; nonzero request or LIST flags are `BAD_FRAME`.
+- Review 2 (same version number, behaviour only): BLE connection limits (3.1); commit-time EXISTS check; READ_ONLY
+  from the mount's write probe; CARD_PREPARE refused during the link's own send; `~HL*` names and 8.3 aliases of the
+  stick's folder are `BAD_PATH`; the USB bond is replaced in place by a new APP_KEY_SET and never evicted.
 - mDNS TXT `v=2`; BLE name `HoopLoop Stick XXXX`.
