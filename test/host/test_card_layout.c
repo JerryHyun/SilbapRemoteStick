@@ -358,9 +358,24 @@ static int dump_mbr(int prof, const char *sectors) {
     return 0;
 }
 
+/* Review I6: READ_TEST ignores the reads that come with the re-attach (enumeration, mount: within the settle time) and
+ * reads of the root's first cluster; a read past it after the settle time counts; 60 s without one is "not read". */
+static void test_read_test_ignores_enumeration_reads(void) {
+    T_EQ_INT(card_rt_watch_lba(16384, 8), 16392);
+    uint32_t t0 = 50000;
+    T_EQ_INT(card_rt_result(t0, t0 + 1000, 0), 0);
+    T_EQ_INT(card_rt_result(t0, t0 + 2000, t0 + 800), 0);          /* the host enumerating after the re-attach */
+    T_EQ_INT(card_rt_result(t0, t0 + 9000, t0 + 800), 0);          /* still only that */
+    T_EQ_INT(card_rt_result(t0, t0 + 9000, t0 - 500), 0);          /* before the start */
+    T_EQ_INT(card_rt_result(t0, t0 + 9000, t0 + 8000), 1);         /* the person opened the USB list */
+    T_EQ_INT(card_rt_result(t0, t0 + CARD_RT_LIMIT_MS + 1, t0 + 900), 2);
+    T_EQ_INT(card_rt_result(0xFFFFF000u, 0x2000u, 0x1000u), 1);    /* across the 32-bit wrap */
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--mbr") == 0) return dump_mbr(atoi(argv[2]), argv[3]);
     T_RUN(test_plan_limits);
+    T_RUN(test_read_test_ignores_enumeration_reads);
     T_RUN(test_plan_numbers);
     T_RUN(test_sectors);
     T_RUN(test_write_order);

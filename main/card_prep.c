@@ -90,9 +90,10 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) 
     refresh_status_t st;
     refresh_status(&st);
     bool claimed = false;
-    if (st.sd_ok && st.fs_ok) {                  /* the machine sees a disk: take it away properly first */
-        proto_result_t rc = store_fs_result(fs_claim());
-        if (rc != PR_OK) return rc;
+    if (st.sd_ok) {                              /* the machine sees a disk, usable or not: unplug it first (I3) */
+        dg_result_t g = refresh_exclusive_begin_prep();
+        if (g != DG_GO) return g == DG_BUSY_HOST ? PR_BUSY_MACHINE : g == DG_BUSY_WRITER ? PR_BUSY_OTHER_DEVICE
+                                                                                         : PR_BUSY_STICK;
         claimed = true;
     }
     prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .why = ESP_FAIL };
@@ -107,7 +108,7 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) 
         usb_msc_set_volume(sdcard_volume());
     }
     s_class_ms = 0;
-    if (claimed) fs_release();                   /* re-attach: the machine sees the new disk */
+    if (claimed) refresh_exclusive_end();        /* re-mount, then plug in: the machine sees the new disk */
     return rc;
 }
 
@@ -121,14 +122,20 @@ static proto_result_t info(void *ctx, uint64_t *card_bytes, uint64_t *exposed, u
     return PR_OK;
 }
 
-/* READ_TEST: after the app asked the person to open the machine's USB list, has the host read the last sectors of
- * the volume (a machine that cannot handle the layout never gets there)? Stamped by usb_msc reads. */
+/* READ_TEST: after the app asked the person to open the machine's USB list, did the machine read past the root
+ * directory? (card_rt_result: enumeration reads do not count; review I6.) */
 static uint8_t read_test(void *ctx, bool start) {
     (void)ctx;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-    if (start) { s_read_test_start = now; s_read_test = 0; return 0; }
-    if (s_read_test == 0 && usb_msc_last_read_ms() > s_read_test_start) s_read_test = 1;
-    if (s_read_test == 0 && now - s_read_test_start > 60000) s_read_test = 2;
+    if (start) {
+        uint32_t data_lba, spc;
+        if (sdcard_data_area(&data_lba, &spc) != ESP_OK) { s_read_test = 2; return 2; }   /* nothing to read */
+        usb_msc_watch_lba(card_rt_watch_lba(data_lba, spc));
+        s_read_test_start = now;
+        s_read_test = 0;
+        return 0;
+    }
+    if (s_read_test == 0) s_read_test = card_rt_result(s_read_test_start, now, usb_msc_deep_read_ms());
     return s_read_test;
 }
 

@@ -12,6 +12,8 @@ void      sdcard_unmount(void);
 /* Raw card access with nothing mounted (classify). ESP_ERR_INVALID_STATE while a card is mounted: never unmounts. */
 esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx);
 /* Card preparation only, inside an exclusive section: unmounts a mounted card first. The caller mounts again. */
+/* The mounted volume's data area: first data LBA (volume-relative) and sectors per cluster (READ_TEST). */
+esp_err_t sdcard_data_area(uint32_t *data_lba, uint32_t *spc);
 esp_err_t sdcard_raw_prepare(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx);
 /* Drops FatFs's cached FAT and directory sectors by detaching and mounting the same FATFS object again.
  * The machine writes the volume as raw sectors over USB MSC, behind FatFs's back, so without this the web's

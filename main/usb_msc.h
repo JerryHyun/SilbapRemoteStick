@@ -11,6 +11,8 @@ void      usb_msc_set_state(msc_state_t s);   /* state only: the volume is set b
  * sdcard_mount() and before usb_msc_set_state(MSC_READY). */
 void      usb_msc_set_volume(const card_vol_t *v);
 uint32_t  usb_msc_last_read_ms(void);         /* esp_timer ms of the last READ10 */
+void      usb_msc_watch_lba(uint32_t lba);    /* READ_TEST: stamp READ10s at or past this volume LBA from now */
+uint32_t  usb_msc_deep_read_ms(void);         /* the last such READ10 (0 = none since usb_msc_watch_lba) */
 uint32_t  usb_msc_last_write_ms(void);        /* esp_timer ms of the last WRITE10 */
 /* True when the host ejected the disk (START STOP UNIT LoEj=1 Start=0) or ALLOWed removal after PREVENTing it, and
  * has not written or re-enumerated since: the disk gate treats it as "the host let go" (disk_gate.h). */

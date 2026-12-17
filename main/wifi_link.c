@@ -20,6 +20,7 @@ static const char *TAG = "wifilink";
 #define NONCE        16
 #define TAG_LEN      16
 #define IDLE_S       60
+#define SEND_TIMEOUT_S 2
 
 static int s_sock = -1;
 static uint8_t s_session[32];
@@ -78,6 +79,9 @@ static int send_frame(int link, const uint8_t *f, size_t n) {
         uint8_t t[TAG_LEN];
         frame_tag('S', s_tx_ctr++, f, n, t);
         rc = wr(s_sock, f, n) && wr(s_sock, t, TAG_LEN) ? 0 : -1;
+        /* A peer that stops reading must not hold the protocol task (review I12): with SO_SNDTIMEO the send fails
+         * after 2 s and the session ends here; the receive loop then sees the shutdown and posts the link down. */
+        if (rc) shutdown(s_sock, SHUT_RDWR);
     }
     xSemaphoreGive(s_tx_mx);
     return rc;
@@ -107,8 +111,9 @@ static bool handshake(int s, uint8_t peer[7]) {
 static void serve(int s) {
     static uint8_t f[PF_HDR + PF_MAX_BODY + TAG_LEN];
     uint8_t peer[7];
-    struct timeval tv = { .tv_sec = 10 };
+    struct timeval tv = { .tv_sec = 10 }, stv = { .tv_sec = SEND_TIMEOUT_S };
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
     if (!handshake(s, peer)) { ESP_LOGW(TAG, "handshake refused"); return; }
     tv.tv_sec = IDLE_S;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);

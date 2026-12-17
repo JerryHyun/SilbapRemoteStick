@@ -373,7 +373,7 @@ static void replug(const char *why) {
  * with dg_decide() at the moment of the detach, so the quiet-window check and the detach cannot be split by a host
  * write arriving in between ticks. While a section is open this task does nothing else (no remount, no replug, no
  * count, no presence poll), so the writer's FatFs state is never dropped under it. */
-enum { EXCL_NONE = 0, EXCL_DETACH = 1, EXCL_ATTACH = 2 };
+enum { EXCL_NONE = 0, EXCL_DETACH = 1, EXCL_ATTACH = 2, EXCL_DETACH_PREP = 3 };
 static volatile int s_excl_req;               /* writer -> refresh task */
 static volatile int s_excl_res;               /* refresh task -> writer (dg_result_t) */
 static SemaphoreHandle_t s_excl_done;
@@ -384,9 +384,12 @@ static portMUX_TYPE s_wmux = portMUX_INITIALIZER_UNLOCKED;
 
 uint32_t refresh_generation(void) { return s_generation; }
 
-static dg_result_t excl_detach(uint32_t now) {
+/* prep: card preparation. The machine sees a disk whenever a card is in the slot, mounted or broken (FS_BROKEN keeps
+ * MSC READY), so the detach must happen whatever the volume's state (review I3); a failed re-mount is expected and
+ * not a refusal, since the card is about to be rewritten. */
+static dg_result_t excl_detach(uint32_t now, bool prep) {
     dg_input_t in = {
-        .disk_ok = s_sd_ok && s_fs_ok,
+        .disk_ok = prep ? s_sd_ok : s_sd_ok && s_fs_ok,
         .stick_busy = fs_inflight() != 0,     /* a WebDAV GET stream holds a FIL: a remount would break it */
         .host_released = usb_msc_host_released(),
         .last_host_write = usb_msc_last_write_ms(),
@@ -405,7 +408,7 @@ static dg_result_t excl_detach(uint32_t now) {
     /* Re-read the FAT the host may have changed since the last coherency re-mount: the writer must allocate from
      * the volume as it is now, not from FatFs's cached view. Taken under sdcard_lock, so an in-flight READ10 or
      * WRITE10 has finished first. */
-    if (sdcard_remount() != ESP_OK) {
+    if (!prep && sdcard_remount() != ESP_OK) {
         ESP_LOGW(TAG, "exclusive: re-mount failed; giving the disk back");
         fs_broken();
         uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
@@ -463,13 +466,13 @@ static dg_result_t excl_call(int req) {
 
 static uint32_t me(void) { return (uint32_t)(uintptr_t)xTaskGetCurrentTaskHandle(); }
 
-dg_result_t refresh_exclusive_begin(void) {
+static dg_result_t exclusive_begin(int req) {
     bool outer = false;
     portENTER_CRITICAL(&s_wmux);
     dg_result_t r = dg_writer_take(&s_writer, me(), &outer);
     portEXIT_CRITICAL(&s_wmux);
     if (r != DG_GO || !outer) return r;           /* refused, or a nested step of the same writer */
-    r = excl_call(EXCL_DETACH);
+    r = excl_call(req);
     if (r != DG_GO) {
         portENTER_CRITICAL(&s_wmux);
         dg_writer_give(&s_writer, me());
@@ -477,6 +480,8 @@ dg_result_t refresh_exclusive_begin(void) {
     }
     return r;
 }
+dg_result_t refresh_exclusive_begin(void) { return exclusive_begin(EXCL_DETACH); }
+dg_result_t refresh_exclusive_begin_prep(void) { return exclusive_begin(EXCL_DETACH_PREP); }
 
 void refresh_exclusive_end(void) {
     portENTER_CRITICAL(&s_wmux);
@@ -491,8 +496,8 @@ void refresh_exclusive_end(void) {
 /* Refresh task only: serves a pending request. Returns true while a section is open (the tick does nothing else). */
 static bool excl_serve(uint32_t now) {
     int req = s_excl_req;
-    if (req == EXCL_DETACH) {
-        s_excl_res = (int)excl_detach(now);
+    if (req == EXCL_DETACH || req == EXCL_DETACH_PREP) {
+        s_excl_res = (int)excl_detach(now, req == EXCL_DETACH_PREP);
         s_excl_req = EXCL_NONE;
         xSemaphoreGive(s_excl_done);
     } else if (req == EXCL_ATTACH) {

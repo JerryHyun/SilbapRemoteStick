@@ -22,6 +22,7 @@ static card_vol_t s_vol;                          /* the host-visible window; s_
 static bool s_vol_set;
 static volatile uint32_t s_last_read_ms;
 static volatile uint32_t s_last_write_ms;
+static volatile uint32_t s_watch_lba = UINT32_MAX, s_deep_read_ms;   /* READ_TEST (card_layout.h) */
 /* What the host has said about letting go (eject, PREVENT/ALLOW) since it last enumerated: the disk gate counts an
  * eject as "the host let go". Written from the TinyUSB task, read by the refresh task: two bools, no lock needed. */
 static dg_host_t s_host;
@@ -71,6 +72,8 @@ void usb_msc_set_volume(const card_vol_t *v) {
 }
 
 uint32_t usb_msc_last_read_ms(void) { return s_last_read_ms; }
+void usb_msc_watch_lba(uint32_t lba) { s_deep_read_ms = 0; s_watch_lba = lba; }
+uint32_t usb_msc_deep_read_ms(void) { return s_deep_read_ms; }
 uint32_t usb_msc_last_write_ms(void) { return s_last_write_ms; }
 bool usb_msc_host_released(void) { return s_host.released; }
 /* Force the DWC2 controller's view of VBUS, the way robbellie/embroidery-stick does it
@@ -117,6 +120,7 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t pc, bool start, bool eject) {
  * interleave a transfer with them; the callback is not re-entered while it runs. */
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf, uint32_t n) {
     s_last_read_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (lba >= s_watch_lba) s_deep_read_ms = s_last_read_ms ? s_last_read_ms : 1;
     if (s_state != MSC_READY || !__atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE)) {
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return -1;
     }

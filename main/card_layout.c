@@ -310,3 +310,12 @@ int card_write_list(const card_plan_t *p, card_write_t *out, int max) {
 #undef W
     return n;
 }
+
+uint32_t card_rt_watch_lba(uint32_t data_lba, uint32_t sectors_per_cluster) { return data_lba + sectors_per_cluster; }
+
+uint8_t card_rt_result(uint32_t start_ms, uint32_t now_ms, uint32_t deep_read_ms) {
+    if (deep_read_ms && (int32_t)(deep_read_ms - start_ms) >= (int32_t)CARD_RT_SETTLE_MS &&
+        (int32_t)(now_ms - deep_read_ms) >= 0)
+        return 1;
+    return now_ms - start_ms > CARD_RT_LIMIT_MS ? 2 : 0;
+}

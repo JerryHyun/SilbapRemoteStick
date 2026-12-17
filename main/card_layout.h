@@ -118,3 +118,15 @@ typedef struct {
 
 /* Fills out[] and returns the number of ops, or -1 when max is too small or the plan is bad. */
 int card_write_list(const card_plan_t *p, card_write_t *out, int max);
+
+/* ---- READ_TEST (protocol.md 4.4; review I6) ----
+ * "The machine read the disk" means a READ10 beyond the root directory's first cluster (data LBA + one cluster),
+ * at least CARD_RT_SETTLE_MS after the start: enumeration and mounting read the MBR, the VBR, the FAT and the root's
+ * first cluster on their own within about a second of the re-attach, and must not count. The person opening the
+ * machine's USB file list reads a folder (EMB/Embf) or a file entry past it. */
+#define CARD_RT_SETTLE_MS 3000u
+#define CARD_RT_LIMIT_MS  60000u
+/* The first volume LBA that counts: data start + sectors per cluster. */
+uint32_t card_rt_watch_lba(uint32_t data_lba, uint32_t sectors_per_cluster);
+/* 0 waiting, 1 read, 2 not read in 60 s. deep_read_ms: the last READ10 at or past the watch LBA (0 = none). */
+uint8_t card_rt_result(uint32_t start_ms, uint32_t now_ms, uint32_t deep_read_ms);

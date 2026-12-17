@@ -42,6 +42,9 @@ void refresh_led_reset(void);
  * generation. Call from a task other than the refresh task, never under sdcard_lock. Blocks for the detach or
  * the re-attach (a re-mount and at most the 500 ms hold). */
 dg_result_t refresh_exclusive_begin(void);
+/* Card preparation: detaches whenever a card is in the slot, also with a broken volume (no re-mount first). Ended by
+ * refresh_exclusive_end, which re-mounts and plugs the disk back in. */
+dg_result_t refresh_exclusive_begin_prep(void);
 void        refresh_exclusive_end(void);
 /* Changes after every exclusive section and every card (re)insert: a listing cursor from an older generation is
  * stale. */

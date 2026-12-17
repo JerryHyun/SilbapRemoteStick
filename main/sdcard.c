@@ -567,3 +567,12 @@ const char *sdcard_ff_drive(void) {
 
 void sdcard_lock(void)   { ensure_mutex(); xSemaphoreTakeRecursive(s_mutex, portMAX_DELAY); }
 void sdcard_unlock(void) { xSemaphoreGiveRecursive(s_mutex); }
+
+esp_err_t sdcard_data_area(uint32_t *data_lba, uint32_t *spc) {
+    ensure_mutex();
+    sdcard_lock();
+    esp_err_t e = s_fs && mounted() ? ESP_OK : ESP_ERR_INVALID_STATE;
+    if (e == ESP_OK) { *data_lba = (uint32_t)s_fs->database; *spc = s_fs->csize; }   /* volume-relative (the window) */
+    sdcard_unlock();
+    return e;
+}
