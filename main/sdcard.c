@@ -248,17 +248,16 @@ static esp_err_t card_mount(void);
 
 esp_err_t sdcard_mount(void) {
     ensure_mutex();
-    if (mounted()) return ESP_OK;
-    esp_err_t e = card_mount();
+    sdcard_lock();                       /* the refresh task and card preparation (applink task) both mount */
+    esp_err_t e = mounted() ? ESP_OK : card_mount();
 #if CONFIG_SILBAP_INTERNAL_DISK
     if (e != ESP_OK) {
-        sdcard_lock();
         esp_err_t ie = internal_mount();
-        sdcard_unlock();
-        if (ie == ESP_OK) return ESP_OK;
-        ESP_LOGE(TAG, "internal disk not mounted: %s", esp_err_to_name(ie));
+        if (ie == ESP_OK) e = ESP_OK;
+        else ESP_LOGE(TAG, "internal disk not mounted: %s", esp_err_to_name(ie));
     }
 #endif
+    sdcard_unlock();
     return e;
 }
 
