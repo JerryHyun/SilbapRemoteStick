@@ -459,6 +459,31 @@ static void test_transient_errors(void) {
     T_EQ_INT(move_transient(false), 0);
 }
 
+/* review-4 S2: a commit that reports failure must not have saved the design (the app and the LCD would say "failed"
+ * for a design that is on the card). A write error at every write of a replace. */
+static void test_failed_commit_not_saved(void) {
+    s_f32 = true; s_nb = 14;
+    rd_img_t *b = fresh_send();
+    rd_img_t *img = rd_clone(b);
+    rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
+    T_EQ_INT(replace_op(), FS_OK);
+    long total = rd_writes();
+    unmount(); rd_free(img);
+    int wrong = 0;
+    for (long k = 0; k < total; k++) {
+        img = rd_clone(b);
+        rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
+        rd_fail_once(k);
+        int rc = replace_op();
+        rd_fail_once(-1);
+        if (rc && is(TGT, s_new, sizeof s_new) == 1) { wrong++; printf("  fail at %ld/%ld: rc %d, yet saved\n", k, total, rc); }
+        unmount();
+        rd_free(img);
+    }
+    rd_free(b);
+    T_EQ_INT(wrong, 0);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     fsio_set_root("0:");
@@ -469,6 +494,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof s_later; i++) s_later[i] = (uint8_t)(i * 3 + 9);
     T_RUN(test_cut_every_sector);
     T_RUN(test_transient_errors);
+    T_RUN(test_failed_commit_not_saved);
     T_RUN(test_in_use_alias);
     T_RUN(test_move_into_itself);
     T_RUN(test_torn_sectors);

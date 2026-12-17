@@ -456,6 +456,12 @@ int fc_commit(fc_up_t *u, const char *name, bool replace, int64_t mtime, bool *r
         LOGW("commit step failed (%d); the folder is cleaned by name", rc);
         s_left = true;
         if (clean_folder(dir) == FS_OK) s_left = false;
+        /* the step may have landed after all: the new file under the name is a saved design (review-4 S2) */
+        if (fsio_stat(n, &sn) == FS_OK && !sn.is_dir && sn.cluster == st.cluster && sn.size == st.size &&
+            sn.stamp == st.stamp) {
+            if (replaced) *replaced = had;
+            return FS_OK;
+        }
         return rc;
     }
     up_end(u);
