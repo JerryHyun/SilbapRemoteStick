@@ -1,6 +1,5 @@
 /* fsio over a POSIX folder, for the host tests that run the protocol and fsops on a temp directory. POSIX rename is
- * atomic and never leaves two names on one file, so the cases fsio_forget exists for do not arise here; the FatFs
- * behaviour is tested by test_fcommit.c on the real FatFs. "cluster" is the inode; a folder never grows (layout 0). */
+ * atomic; the FatFs behaviour is tested by test_fcommit.c on the real FatFs. "cluster" is the inode; a folder never grows (layout 0). */
 #include "fsio.h"
 #include <dirent.h>
 #include <errno.h>
@@ -104,8 +103,6 @@ int fsio_unlink(const char *path) {
     if (stat(p, &s) == 0 && S_ISDIR(s.st_mode)) return rmdir(p) ? map(errno) : FS_OK;   /* f_unlink: empty folders too */
     return unlink(p) ? map(errno) : FS_OK;
 }
-/* POSIX rename is atomic: the two-entry state fsio_forget exists for never occurs here. */
-int fsio_forget(const char *path) { return fsio_unlink(path); }
 int fsio_set_hidden(const char *path, bool hidden) { (void)path; (void)hidden; return FS_OK; }
 int fsio_set_mtime(const char *path, int64_t t) {
     char p[1024];
@@ -127,7 +124,7 @@ int fsio_real_name(const char *path, char *out, size_t sz) {
     snprintf(out, sz, "%s", b ? b + 1 : path);
     return FS_OK;
 }
-int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size), void *ctx) {
+int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size, bool is_dir), void *ctx) {
     char p[1024];
     if (!mk(p, sizeof p, dir)) return FS_EINVAL;
     DIR *d = opendir(p);
@@ -138,8 +135,8 @@ int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t 
         char q[1300];
         struct stat s;
         snprintf(q, sizeof q, "%s/%s", p, e->d_name);
-        if (stat(q, &s) || S_ISDIR(s.st_mode)) continue;
-        if (!fn(ctx, e->d_name, (uint64_t)s.st_size)) break;
+        if (stat(q, &s)) continue;
+        if (!fn(ctx, e->d_name, (uint64_t)s.st_size, S_ISDIR(s.st_mode))) break;
     }
     closedir(d);
     return FS_OK;
@@ -150,4 +147,3 @@ int fsio_dir_layout(const char *dir, uint32_t *nclus, uint8_t **slots, size_t *n
     return FS_OK;
 }
 int fsio_dir_extend(const char *dir) { (void)dir; return FS_OK; }
-int fsio_set_dotdot(const char *dir, const char *parent) { (void)dir; (void)parent; return FS_OK; }

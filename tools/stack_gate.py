@@ -56,7 +56,7 @@ INDIRECT = {
     "fs_claim": ["fsops_esp.c:claim"], "fs_release": ["fsops_esp.c:release"],
     "fs_upload_begin": ["fsops_esp.c:free_bytes"],
     "fsops.c:rm_tree": [], "fs_upload_read_back": ["store_fs.c:crc_step"],
-    "fsio_list": ["fcommit.c:rem_fn"],
+    "fsio_list": ["fcommit.c:find_work", "fcommit.c:nth_dir"],
     "store_fs.c:lk": ["sdcard_lock"], "store_fs.c:ul": ["sdcard_unlock"],
     "store_fs.c:generation": ["refresh_generation"],
     "store_fs.c:space": ["applink.c:total_bytes", "applink.c:free_bytes"],

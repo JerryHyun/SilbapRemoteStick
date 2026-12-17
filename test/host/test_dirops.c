@@ -1,15 +1,14 @@
-/* Directory changes (fcommit.h fc_relink / fc_mkdir / fc_remove) and the record rules on the real FatFs over the
- * power-cut RAM disk, the same way test_fcommit.c treats the send (review-3 M2, M3, I4):
+/* Directory changes (fcommit.h fc_relink / fc_mkdir / fc_remove) and name-based recovery on the real FatFs over the
+ * power-cut RAM disk under the metadata journal, the same way test_fcommit.c treats the send (review-3 M2, M3, I4):
  *  - every case is cut at EVERY sector write, then the next boot recovers (fc_recover), and that recovery is cut at
  *    every one of its writes and recovered again (a second cut: recovery must be idempotent);
  *  - after each run the volume must pass fatcheck (no cross-link, every chain right), no folder may show the stale
- *    "GARBAGE" entries the free clusters are pre-filled with, no work file (~HL...) or record may be left, the object
+ *    "GARBAGE" entries the free clusters are pre-filled with, no work file (~HL...) may be left, the object
  *    must be under exactly one of its names with its content, and every other file must be untouched;
  *  - transient write errors (the k-th write fails, the card lives on) at every write of a replace and a move, with the
- *    machine saving into the same folder afterwards: the record is finished before the host gets the card (fc_settle),
- *    and a record that survives anyway never touches the machine's later files;
- *  - the same sweeps with a TORN sector at the cut (half new / all 0xFF / all 0x00): counted and printed, asserted
- *    only where the design claims safety (see design.md "What the cut model covers"). */
+ *    machine saving into the same folder afterwards: the folder is cleaned before the host gets the card (fc_settle),
+ *    and the machine's later files are never touched;
+ *  - the same sweeps with a TORN sector at the cut (half new / all 0xFF / all 0x00): the journal makes each whole. */
 #include <stdlib.h>
 #include "fatcheck.h"
 #include "fcommit.h"
@@ -186,7 +185,6 @@ static const case_t CASES[] = {
 #define NCASES (int)(sizeof CASES / sizeof CASES[0])
 
 /* The invariant after recovery; returns the number of violations and prints the first. */
-static int s_dual;
 static int verify(const case_t *c, bool done, const char *where, bool quiet) {
     int bad = 0;
     fatcheck_t fc;
@@ -198,8 +196,6 @@ static int verify(const case_t *c, bool done, const char *where, bool quiet) {
         int g = count(dirs[i], "GARBAGE"), r = count(dirs[i], "~HL");
         if (g || r) { bad++; if (!quiet) printf("  %s: /%s has %d stale entries, %d work files\n", where, dirs[i], g, r); }
     }
-    int recs = count(".hooploop", "RECV") + count(".hooploop", "COMMIT") + count(".hooploop", "MOVE");
-    if (recs) { bad++; if (!quiet) printf("  %s: %d record(s) left\n", where, recs); }
     FILINFO hf;   /* review-3 minor: machines that list folders must not show the stick's folder */
     if (!strstr(where, "uncut") && (f_stat("0:/.hooploop", &hf) != FR_OK || !(hf.fattrib & AM_HID)))   /* set by the mount's recovery */ { bad++; if (!quiet) printf("  %s: .hooploop not hidden\n", where); }
     if (!c->ok(done)) {
@@ -209,13 +205,6 @@ static int verify(const case_t *c, bool done, const char *where, bool quiet) {
     if (!others_ok()) { bad++; if (!quiet) printf("  %s: another file changed\n", where); }
     unmount();
     return bad;
-}
-
-/* After a cut: two directory entries on one chain (what fsio_forget exists for)? */
-static void note_dual(void) {
-    fatcheck_t fc;
-    fatcheck(rdcb, rd_current(), 0, &fc);
-    if (fc.crosslinks) s_dual++;
 }
 
 static long s_runs;
@@ -245,7 +234,7 @@ static int sweep(const case_t *c, int tear, bool quiet) {
         bool done = rc == FS_OK && !rd_dead();
         unmount(); rd_revive();
         rd_img_t *after = rd_clone(img);
-        mount(); note_dual(); rd_reset_count();
+        mount(); rd_reset_count();
         fc_init(".hooploop");
         int rr = fc_recover();
         long rw = rd_writes();
@@ -291,15 +280,10 @@ static void test_cut_every_sector(void) {
             T_EQ_INT(bad, 0);
         }
     }
-    printf("  %ld cut runs; %d cuts left two entries on one chain before recovery\n", s_runs, s_dual);
-    /* Without the metadata journal the sweep must reach the rename window the record exists for. With it, f_rename's
-     * one sync is one atomic group and the window cannot be seen: the record logic is then proved by the
-     * RD_NOJOURNAL=1 run of this test (ctest test_dirops_nojournal), which is also the internal-flash variant. */
-    if (getenv("RD_NOJOURNAL")) T_CHECK(s_dual > 0);
+    printf("  %ld cut runs\n", s_runs);
 }
 
-/* Torn sectors: not part of the guarantee (a torn FAT or directory sector can destroy entries no software can bring
- * back); measured so the documentation states what happens. */
+/* Torn sectors: the metadata journal turns a torn FAT or directory sector into a whole one. */
 static void test_torn_sectors(void) {
     s_f32 = true; s_nb = 14;
     static const int modes[] = { RD_TEAR_HALF, RD_TEAR_FF, RD_TEAR_00 };
@@ -312,11 +296,11 @@ static void test_torn_sectors(void) {
             tot += bad;
         }
         printf("  torn %s: %d bad cut point(s) over all cases\n", mn[m], tot);
-        if (!getenv("RD_NOJOURNAL")) T_EQ_INT(tot, 0);   /* the metadata journal makes a torn sector a whole one */
+        T_EQ_INT(tot, 0);
     }
 }
 
-/* ---- transient write errors and stale records ---- */
+/* ---- transient write errors ---- */
 static const char *TGT = "EMB/Embf/장미 Rose design long name.JEF";
 static uint8_t s_old[1500], s_new[2600], s_later[900];
 static rd_img_t *fresh_send(void) {
@@ -336,8 +320,8 @@ static int replace_op(void) {
     if (rc) { fc_abort(u); return rc; }
     return fc_commit(u, "장미 Rose design long name.JEF", true, 1765000000, NULL);
 }
-/* settle: fc_settle runs before the host gets the card (fsops fs_release); without it, a record survives into the
- * machine's time. machine_replaces: the machine then deletes the design and saves its own under the same name. */
+/* settle: fc_settle runs before the host gets the card (fsops fs_release); without it, a work file may survive into
+ * the machine's time. machine_replaces: the machine then deletes the design and saves its own under the same name. */
 static int transient(int (*op)(void), bool settle, bool machine_replaces, bool want_new_or_old) {
     int bad = 0;
     rd_img_t *b = fresh_send();
@@ -367,16 +351,16 @@ static int transient(int (*op)(void), bool settle, bool machine_replaces, bool w
         int rr = fc_recover();
         int t_new = is(TGT, s_new, sizeof s_new), t_old = is(TGT, s_old, sizeof s_old), t_m = is(TGT, s_later, sizeof s_later);
         int later = is("EMB/Embf/MACHINE.JEF", s_later, sizeof s_later);
-        int work = count("EMB/Embf", "~HL"), recs = count(".hooploop", "RECV") + count(".hooploop", "COMMIT") + count(".hooploop", "MOVE");
+        int work = count("EMB/Embf", "~HL");
         unmount();
         fatcheck_t fc;
         fatcheck(rdcb, img, 0, &fc);
-        bool ok = rr == FS_OK && later == 1 && !fc.errors && !recs && (machine_replaces ? t_m == 1 : (t_new == 1 || (want_new_or_old && t_old == 1)));
+        bool ok = rr == FS_OK && later == 1 && !fc.errors && (machine_replaces ? t_m == 1 : (t_new == 1 || (want_new_or_old && t_old == 1)));
         if (settle) ok = ok && !work;           /* settled: nothing of the stick's is left for the machine to see */
         if (!ok) {
             bad++;
-            printf("  fail-once at write %ld/%ld (settle=%d machine=%d): rec=%d target new=%d old=%d machine's=%d later=%d work=%d records=%d fatcheck=%d %s\n",
-                   k, total, (int)settle, (int)machine_replaces, rr, t_new, t_old, t_m, later, work, recs, fc.errors, fc.first_error);
+            printf("  fail-once at write %ld/%ld (settle=%d machine=%d): rec=%d target new=%d old=%d machine's=%d later=%d work=%d fatcheck=%d %s\n",
+                   k, total, (int)settle, (int)machine_replaces, rr, t_new, t_old, t_m, later, work, fc.errors, fc.first_error);
         }
         rd_free(img);
     }
@@ -405,99 +389,19 @@ static int move_transient(bool settle) {
         mount(); fc_init(".hooploop");
         int rr = fc_recover();
         int src = is(TGT, s_later, sizeof s_later), moved = is("C/장미 Rose design long name.JEF", s_old, sizeof s_old);
-        int recs = count(".hooploop", "MOVE");
         unmount();
         fatcheck_t fc;
         fatcheck(rdcb, img, 0, &fc);
-        if (!(rr == FS_OK && src == 1 && !fc.errors && !recs && (moved == 1 || moved == 0))) {
+        if (!(rr == FS_OK && src == 1 && !fc.errors && (moved == 1 || moved == 0))) {
             bad++;
-            printf("  move fail-once at %ld/%ld (settle=%d): rec=%d machine's=%d moved=%d records=%d fatcheck=%d %s\n",
-                   k, total, (int)settle, rr, src, moved, recs, fc.errors, fc.first_error);
+            printf("  move fail-once at %ld/%ld (settle=%d): rec=%d machine's=%d moved=%d fatcheck=%d %s\n",
+                   k, total, (int)settle, rr, src, moved, fc.errors, fc.first_error);
         }
         rd_free(img);
     }
     rd_free(b);
     return bad;
 }
-/* Self-attack: a replace cut at every sector, then the card taken to a PC before the stick mounts it again, and the
- * PC changes the stick's leftover files (appends to the parked ~HL…OLD and to the temp, which are plain files to it).
- * The records no longer match the card; recovery must not free any chain another entry still uses (without the
- * journal a cut can leave the temp and the name on one chain), and every design must stay readable. */
-static uint32_t crc_of(const char *path) {
-    FIL f; UINT r; uint8_t b[512]; uint32_t c = 0x811C9DC5u; char a[300]; snprintf(a, sizeof a, "0:/%s", path);
-    if (f_open(&f, a, FA_READ) != FR_OK) return 0;
-    while (f_read(&f, b, sizeof b, &r) == FR_OK && r) for (UINT i = 0; i < r; i++) c = (c ^ b[i]) * 16777619u;
-    f_close(&f);
-    return c;
-}
-/* The contents (FNV hashes) of every file in a folder. */
-static int contents(const char *dir, uint32_t *out, int max, bool skip_temp) {
-    FF_DIR d; FILINFO fi; int n = 0; char a[300], p[300]; snprintf(a, sizeof a, "0:/%s", dir);
-    if (f_opendir(&d, a) != FR_OK) return 0;
-    while (n < max && f_readdir(&d, &fi) == FR_OK && fi.fname[0])
-        if (!(fi.fattrib & AM_DIR) && !(skip_temp && !strncasecmp(fi.fname, "~HL", 3) && strstr(fi.fname, ".NEW"))) { snprintf(p, sizeof p, "%s/%s", dir, fi.fname); out[n++] = crc_of(p); }
-    f_closedir(&d);
-    return n;
-}
-static void test_card_elsewhere(void) {
-    s_f32 = true; s_nb = 14;
-    int bad = 0;
-    rd_img_t *b = fresh_send();
-    rd_img_t *img = rd_clone(b);
-    rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
-    T_EQ_INT(replace_op(), FS_OK);
-    long total = rd_writes();
-    unmount(); rd_free(img);
-    for (long k = 0; k <= total; k++) {
-        img = rd_clone(b);
-        rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
-        rd_cut_after(k);
-        (void)replace_op();
-        unmount(); rd_revive();
-        /* the PC */
-        mount();
-        FF_DIR d; FILINFO fi; int touched = 0;
-        uint32_t before[16]; int nb = 0;
-        if (f_opendir(&d, "0:/EMB/Embf") == FR_OK) {
-            static char names[8][300]; int nn = 0;
-            while (f_readdir(&d, &fi) == FR_OK && fi.fname[0] && nn < 8)
-                if (!strncasecmp(fi.fname, "~HL", 3)) snprintf(names[nn++], 300, "0:/EMB/Embf/%s", fi.fname);
-            f_closedir(&d);
-            for (int i = 0; i < nn; i++) {
-                FIL f; UINT w;
-                if (f_open(&f, names[i], FA_WRITE | FA_OPEN_APPEND) == FR_OK) { f_write(&f, s_later, 100, &w); f_close(&f); touched++; }
-            }
-        }
-        /* Before the commit record exists, the temp is an unfinished send the R record owns: removing it is right. */
-        FILINFO cf;
-        size_t clen = 4 + 1 + 4 + 2 + strlen("EMB/Embf") + 2 + strlen("장미 Rose design long name.JEF") + 2 + 2 + 13 + 13 + 4;
-        bool c_whole = f_stat("0:/.hooploop/COMMIT.JNL", &cf) == FR_OK && cf.fsize == clen;   /* written and closed */
-        nb = contents("EMB/Embf", before, 16, !c_whole);
-        unmount();
-        /* back in the stick */
-        mount(); fc_init(".hooploop");
-        int rr = fc_recover();
-        int t_new = is(TGT, s_new, sizeof s_new), t_old = is(TGT, s_old, sizeof s_old);
-        uint32_t after[16];
-        int na = contents("EMB/Embf", after, 16, false), kept = 0;
-        for (int i = 0; i < nb; i++) for (int j = 0; j < na; j++) if (before[i] == after[j]) { kept++; break; }
-        unmount();
-        fatcheck_t fc;
-        fatcheck(rdcb, img, 0, &fc);
-        /* Untouched by the PC: the name holds the new or the old design. Changed by the PC: the records no longer
-         * match, and every file the PC left (its contents, under whatever name) is still there. */
-        bool ok = rr == FS_OK && !fc.errors && !fc.crosslinks && (touched ? kept == nb : (t_new == 1 || t_old == 1));
-        if (!ok) {
-            bad++;
-            printf("  card elsewhere, cut %ld/%ld (%d leftover(s) changed): rec=%d new=%d old=%d fatcheck=%d/%d %s\n",
-                   k, total, touched, rr, t_new, t_old, fc.errors, fc.crosslinks, fc.first_error);
-        }
-        rd_free(img);
-    }
-    rd_free(b);
-    T_EQ_INT(bad, 0);
-}
-
 /* Self-attack on I5: the folder a send writes into, named by its 8.3 alias (or another case), is the same folder. */
 static void test_in_use_alias(void) {
     s_f32 = true; s_nb = 14;
@@ -515,8 +419,6 @@ static void test_in_use_alias(void) {
     T_CHECK(!fc_path_in_use("A"));
     T_CHECK(!fc_path_in_use("Embroidery designs/other"));
     T_EQ_INT(fc_remove("EMBROI~1/ROSESA~1"), FS_EINUSE);
-    FILINFO hf;                                  /* a fresh card's first send made the folder: hidden from the start */
-    T_CHECK(f_stat("0:/.hooploop", &hf) == FR_OK && (hf.fattrib & AM_HID));
     fc_abort(u);
     unmount();
     rd_free(b);
@@ -544,41 +446,7 @@ static void test_move_into_itself(void) {
     T_EQ_INT(fc.errors, 0);
     mount();
     T_CHECK(isdir("A/SUB/Deeper folder") && is("A/SUB/INSIDE.JEF", s_y, sizeof s_y) == 1);
-    T_EQ_INT(count(".hooploop", "MOVE"), 0);
     unmount();
-    rd_free(b);
-}
-
-/* review-3 I4: a record whose folder the machine removed meanwhile. Recovery must finish (nothing to act on) and
- * drop it, not fail at every mount and refuse every send. */
-static void test_record_folder_gone(void) {
-    s_f32 = true; s_nb = 14;
-    rd_img_t *b = fresh_send();
-    for (long k = 0;; k++) {
-        rd_img_t *img = rd_clone(b);
-        rd_use(img); rd_revive(); mount(); fc_init(".hooploop"); rd_reset_count();
-        rd_cut_after(k);
-        int rc = move_op();
-        unmount(); rd_revive(); mount();
-        bool rec = count(".hooploop", "MOVE") == 1;
-        if (rec) {
-            /* the machine removes the source folder and everything in it, and the destination folder */
-            char a[300];
-            f_unlink("0:/EMB/Embf/장미 Rose design long name.JEF");
-            snprintf(a, sizeof a, "0:/C/%s", "장미 Rose design long name.JEF"); f_unlink(a);
-            T_CHECK(f_unlink("0:/EMB/Embf") == FR_OK && f_unlink("0:/C") == FR_OK);
-            unmount(); mount(); fc_init(".hooploop");
-            T_EQ_INT(fc_recover(), FS_OK);
-            T_EQ_INT(count(".hooploop", "MOVE"), 0);
-            unmount();
-            rd_free(img);
-            break;
-        }
-        unmount();
-        rd_free(img);
-        T_CHECK(rc != FS_OK);                    /* the record exists before the move can finish */
-        if (rc == FS_OK) break;
-    }
     rd_free(b);
 }
 
@@ -601,10 +469,8 @@ int main(void) {
     for (size_t i = 0; i < sizeof s_later; i++) s_later[i] = (uint8_t)(i * 3 + 9);
     T_RUN(test_cut_every_sector);
     T_RUN(test_transient_errors);
-    T_RUN(test_record_folder_gone);
-    T_RUN(test_card_elsewhere);
     T_RUN(test_in_use_alias);
     T_RUN(test_move_into_itself);
-    if (!getenv("RD_NOJOURNAL") || getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);   /* measured only, without the journal */
+    T_RUN(test_torn_sectors);
     T_DONE();
 }

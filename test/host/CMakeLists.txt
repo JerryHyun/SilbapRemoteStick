@@ -119,10 +119,7 @@ if(EXISTS ${FATFS_SRC}/ff.c)
   target_link_libraries(test_fcommit hostff)
   add_test(NAME test_fcommit COMMAND test_fcommit)   # ~45 s; FC_SHARD=i/n runs a part of the sweep by hand
   set_tests_properties(test_fcommit PROPERTIES TIMEOUT 1200)
-  # The record logic alone (no metadata journal: the internal-flash variant), and the whole sweep with every cut a
-  # torn sector (the journal must turn each into a whole one).
-  add_test(NAME test_fcommit_nojournal COMMAND test_fcommit)
-  set_tests_properties(test_fcommit_nojournal PROPERTIES TIMEOUT 1200 ENVIRONMENT RD_NOJOURNAL=1)
+  # The whole sweep with every cut a torn sector (the journal must turn each into a whole one).
   foreach(t half ff 00)
     add_test(NAME test_fcommit_torn_${t} COMMAND test_fcommit)
     set_tests_properties(test_fcommit_torn_${t} PROPERTIES TIMEOUT 1800 ENVIRONMENT RD_TEAR=${t} LABELS long)
@@ -134,14 +131,12 @@ if(EXISTS ${FATFS_SRC}/ff.c)
   target_link_libraries(test_review3 hostff)
   add_test(NAME test_review3 COMMAND test_review3)
   set_tests_properties(test_review3 PROPERTIES TIMEOUT 600)
-  # Move, rename, mkdir, remove and the record rules, cut at every sector (and inside recovery), transient errors.
+  # Move, rename, mkdir, remove, cut (and torn) at every sector and inside recovery, transient errors.
   add_executable(test_dirops test_dirops.c fatcheck.c ../../main/fcommit.c ../../main/fsio_ff.c)
   target_include_directories(test_dirops PRIVATE ../../main)
   target_link_libraries(test_dirops hostff)
   add_test(NAME test_dirops COMMAND test_dirops)
   set_tests_properties(test_dirops PROPERTIES TIMEOUT 1200)
-  add_test(NAME test_dirops_nojournal COMMAND test_dirops)   # the record logic alone, and the torn measurement
-  set_tests_properties(test_dirops_nojournal PROPERTIES TIMEOUT 1200 ENVIRONMENT "RD_NOJOURNAL=1;DIROPS_TORN=1")
   # Review-4's proofs (mount-time folders, journal replay after a PC, write error then cut, ...).
   add_executable(test_review4 test_review4.c fatcheck.c ../../main/fcommit.c ../../main/fsio_ff.c)
   target_include_directories(test_review4 PRIVATE ../../main)

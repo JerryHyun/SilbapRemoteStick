@@ -9,9 +9,9 @@
  *   section where an interruption can cause a cross-link"): a cut between the two sector writes leaves two entries
  *   pointing at one chain; f_rename never replaces (FR_EXIST);
  * - f_unlink removes the entry first and frees the chain second: a cut in between leaves lost clusters (unused space
- *   that chkdsk reclaims), never a live file on freed clusters;
- * - f_open keeps fp->dir_sect / fp->dir_ptr (the sector and the place in the window of the file's short entry) and
- *   fp->obj.sclust (its first cluster). fsio_forget uses those to drop one entry without touching the FAT. */
+ *   that chkdsk reclaims), never a live file on freed clusters.
+ * Under the metadata journal (mjournal.h) each of those calls lands whole, so the two-entry state of a rename is never
+ * seen after a cut; without it (the internal-flash variant) it can be. */
 #include "fsio.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -209,7 +209,7 @@ int fsio_real_name(const char *path, char *out, size_t sz) {
     return map(r);
 }
 
-int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size), void *ctx) {
+int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size, bool is_dir), void *ctx) {
     static char p[P_CAP];
     if (!mk(p, dir)) return FS_EINVAL;
     FF_DIR *d = malloc(sizeof *d);
@@ -217,7 +217,7 @@ int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t 
     FRESULT r = d && fi ? f_opendir(d, p) : FR_NOT_ENOUGH_CORE;
     if (r == FR_OK) {
         while ((r = f_readdir(d, fi)) == FR_OK && fi->fname[0])
-            if (!(fi->fattrib & AM_DIR) && !fn(ctx, fi->fname, fi->fsize)) break;
+            if (!fn(ctx, fi->fname, fi->fsize, (fi->fattrib & AM_DIR) != 0)) break;
         f_closedir(d);
     }
     free(d);
@@ -237,7 +237,7 @@ static int dir_head(const char *dir, FATFS **fsp, DWORD *sclust) {
     if (r != FR_OK) return map(r);
     FATFS *fs = *fsp;
     if (*sclust == 0 && fs->fs_type == FS_FAT32) *sclust = (DWORD)fs->dirbase;   /* the FAT32 root */
-    if (fs->wflag) {                              /* see fsio_forget: FatFs owes the card nothing here */
+    if (fs->wflag) {                              /* FatFs owes the card nothing before raw folder access */
 #ifndef ESP_PLATFORM
         if (getenv("FC_DEBUG")) fprintf(stderr, "dir_head: window dirty\n");
 #endif
@@ -369,144 +369,4 @@ int fsio_dir_extend(const char *dir) {
 out:
     free(buf); free(zero);
     return rc;
-}
-
-int fsio_set_dotdot(const char *dir, const char *parent) {
-    FATFS *fs; DWORD d, pc;
-    int rc = dir_head(dir, &fs, &d);
-    if (rc) return rc;
-    if (dir_head(parent, &fs, &pc) != FS_OK) return FS_ENOENT;
-    if (fs->fs_type == FS_FAT32 && pc == (DWORD)fs->dirbase) pc = 0;   /* ".." of a folder in the root says 0 */
-    if (d < 2 || d >= fs->n_fatent) return FS_EINVAL;
-    size_t ss = SECTOR(fs);
-    BYTE *buf = malloc(ss);
-    if (!buf) return FS_EIO;
-    LBA_t sec = fs->database + (LBA_t)fs->csize * (d - 2);
-    if (disk_read(fs->pdrv, buf, sec, 1) != RES_OK) { free(buf); return FS_EIO; }
-    BYTE *e = buf + DIR_SZ;                      /* "." then ".." */
-    if (e[0] != '.' || e[1] != '.') { free(buf); return FS_EIO; }
-    DWORD cur = (DWORD)e[26] | (DWORD)e[27] << 8 | (fs->fs_type == FS_FAT32 ? ((DWORD)e[20] | (DWORD)e[21] << 8) << 16 : 0);
-    if (cur != pc) {
-        e[26] = (BYTE)pc; e[27] = (BYTE)(pc >> 8);
-        if (fs->fs_type == FS_FAT32) { e[20] = (BYTE)(pc >> 16); e[21] = (BYTE)(pc >> 24); }
-        if (disk_write(fs->pdrv, buf, sec, 1) != RES_OK || disk_ioctl(fs->pdrv, CTRL_SYNC, NULL) != RES_OK) rc = FS_EIO;
-        if (fs->winsect == sec) fs->winsect = (LBA_t)0 - 1;
-    }
-    free(buf);
-    return rc;
-}
-
-/* The 8.3 name of a raw short entry as FatFs's get_fileinfo shows it (altname, or fname for an entry without a long
- * name): padding dropped, a '.' before a non-empty extension, OEM code page -> UTF-8. Single-byte code pages only (the
- * firmware uses 437); "" when a byte has no Unicode mapping. */
-static void sfn_render(const BYTE *e, char *out, size_t cap) {
-    size_t di = 0;
-    for (int si = 0; si < 11; si++) {
-        WCHAR wc = e[si];
-        if (wc == ' ') continue;
-        if (wc == 0x05) wc = DDEM;
-        if (si == 8 && di + 1 < cap) out[di++] = '.';   /* as get_fileinfo: before a non-blank extension */
-        if (wc >= 0x80) wc = ff_oem2uni(wc, FF_CODE_PAGE ? FF_CODE_PAGE : 437);
-        if (!wc) { out[0] = 0; return; }
-        char u[3]; size_t k = 0;
-        if (wc < 0x80) u[k++] = (char)wc;
-        else if (wc < 0x800) { u[k++] = (char)(0xC0 | wc >> 6); u[k++] = (char)(0x80 | (wc & 0x3F)); }
-        else { u[k++] = (char)(0xE0 | wc >> 12); u[k++] = (char)(0x80 | ((wc >> 6) & 0x3F)); u[k++] = (char)(0x80 | (wc & 0x3F)); }
-        if (di + k >= cap) { out[0] = 0; return; }
-        memcpy(out + di, u, k); di += k;
-    }
-    out[di] = 0;
-}
-
-/* Where the short entry of `path` is: its sector and byte offset. Files: FatFs's own lookup (f_open keeps both).
- * Folders: f_stat gives the 8.3 name, which is unique in its folder, and the parent folder is read for it. */
-static int locate(const char *path, FATFS **fsp, LBA_t *sect, size_t *off) {
-    static char p[P_CAP], want[40], got[40];
-    static FILINFO fi;
-    if (!mk(p, path)) return FS_EINVAL;
-    FRESULT r = f_stat(p, &fi);
-    if (r != FR_OK) return map(r);
-    if (!(fi.fattrib & AM_DIR)) {
-        FIL *fp = malloc(sizeof *fp);
-        if (!fp) return FS_EIO;
-        r = f_open(fp, p, FA_READ);
-        if (r != FR_OK) { free(fp); return map(r); }
-        *fsp = fp->obj.fs;
-        *sect = fp->dir_sect;
-        *off = (size_t)(fp->dir_ptr - (*fsp)->win);
-        f_close(fp);                             /* read-only: writes nothing, leaves the window as it is */
-        free(fp);
-        return FS_OK;
-    }
-    const char *w8 = fi.altname[0] ? fi.altname : fi.fname;         /* an 8.3 name: at most 12 characters */
-    if (strlen(w8) >= sizeof want) return FS_EINVAL;
-    memcpy(want, w8, strlen(w8) + 1);
-    const char *slash = strrchr(path, '/');
-    char *parent = p;                            /* reuse: the parent's volume-relative path */
-    snprintf(parent, P_CAP, "%.*s", slash ? (int)(slash - path) : 0, path);
-    FATFS *fs; DWORD c;
-    int rc = dir_head(parent, &fs, &c);
-    if (rc) return rc;
-    size_t ss = SECTOR(fs);
-    BYTE *buf = malloc(ss);
-    if (!buf) return FS_EIO;
-    rc = FS_ENOENT;
-    LBA_t fixed = c == 0 ? fs->dirbase : 0;
-    UINT fixed_n = c == 0 ? (UINT)((size_t)fs->n_rootdir * DIR_SZ / ss) : 0;
-    for (uint32_t n = 0; rc == FS_ENOENT && n < 65536; n++) {
-        UINT nsec = c ? fs->csize : fixed_n;
-        LBA_t s0 = c ? fs->database + (LBA_t)fs->csize * (c - 2) : fixed;
-        bool end = false;
-        for (UINT k = 0; k < nsec && !end && rc == FS_ENOENT; k++) {
-            if (disk_read(fs->pdrv, buf, s0 + k, 1) != RES_OK) { rc = FS_EIO; break; }
-            for (size_t o = 0; o < ss; o += DIR_SZ) {
-                BYTE *e = buf + o;
-                if (e[0] == 0) { end = true; break; }
-                if (e[0] == DDEM || e[0] == '.' || (e[11] & ATTR_LFN) == ATTR_LFN || (e[11] & 0x08)) continue;
-                sfn_render(e, got, sizeof got);
-                if (got[0] && !strcasecmp(got, want)) { *fsp = fs; *sect = s0 + k; *off = o; rc = FS_OK; break; }
-            }
-        }
-        if (end || !c || rc != FS_ENOENT) break;
-        c = next_clust(fs, c, buf);
-        if (!c) { rc = FS_EIO; break; }
-        if (is_end(fs, c)) break;
-    }
-    free(buf);
-    return rc;
-}
-
-int fsio_forget(const char *path) {
-    FATFS *fs; LBA_t sect; size_t off;
-    int rc = locate(path, &fs, &sect, &off);
-    if (rc) return rc;
-    /* Every f_* call before this one ended in sync_fs/sync_window or wrote nothing, so the window is clean (every
-     * caller syncs first: fcommit only calls this between whole f_* operations). A dirty window here would be a FAT or
-     * directory sector FatFs still owes the card: refuse rather than guess. */
-    if (fs->wflag || off % DIR_SZ || off + DIR_SZ > SECTOR(fs)) return FS_EIO;
-    if (fs->winsect != sect) {
-        if (disk_read(fs->pdrv, fs->win, sect, 1) != RES_OK) { fs->winsect = (LBA_t)0 - 1; return FS_EIO; }
-        fs->winsect = sect;
-    }
-    BYTE *e = fs->win + off;
-    if (e[0] == 0 || e[0] == DDEM || (e[11] & ATTR_LFN) == ATTR_LFN) return FS_EINVAL;
-    /* Long-name parts precede their short entry and carry the checksum of its 8.3 name. The matching parts that sit
-     * in this sector go with the short entry, in the same single sector write. Parts in the previous sector are not
-     * touched: for a torn remnant (fcommit.c) they are already gone, because FatFs removes a long entry front to
-     * back and the cut fell between two sector writes; anywhere else they stay as orphaned parts, which FAT drivers
-     * skip (their checksum matches no short entry). */
-    BYTE sum = 0;
-    for (int i = 0; i < 11; i++) sum = (BYTE)(((sum & 1) << 7) + (sum >> 1) + e[i]);
-    size_t first = off;
-    while (first >= DIR_SZ) {
-        BYTE *q = fs->win + first - DIR_SZ;
-        if (q[0] == DDEM || q[0] == 0 || (q[11] & ATTR_LFN) != ATTR_LFN || q[13] != sum) break;
-        first -= DIR_SZ;
-        if (q[0] & 0x40) break;                  /* the first part of the long name */
-    }
-    for (size_t k = first; k < off; k += DIR_SZ) fs->win[k] = DDEM;
-    e[0] = DDEM;
-    if (disk_write(fs->pdrv, fs->win, sect, 1) != RES_OK) { fs->winsect = (LBA_t)0 - 1; return FS_EIO; }
-    if (disk_ioctl(fs->pdrv, CTRL_SYNC, NULL) != RES_OK) return FS_EIO;
-    return FS_OK;
 }

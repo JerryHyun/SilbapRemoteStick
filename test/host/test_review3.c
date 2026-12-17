@@ -147,13 +147,13 @@ static void p3_move_into_full_folder(void) {
     rd_free(b);
 }
 
-/* P4: the reserved-name test is case-sensitive for .NEW/.OLD, case-insensitive for the placeholders. */
+/* P4: the reserved-name test, in any case (FAT looks names up case-insensitively). */
 static void p4_reserved_case(void) {
     T_CHECK(fc_reserved_name("~HL0001A.NEW"));
     T_CHECK(fc_reserved_name("~hl0001a.new"));      /* FAT: the same entry */
     T_CHECK(fc_reserved_name("~HL0001A.new"));
     T_CHECK(fc_reserved_name("~hl0001a.new. "));    /* FAT drops trailing dots and spaces: the same entry */
-    T_CHECK(fc_reserved_name("~Hlg00aB.Tmp"));
+    T_CHECK(fc_reserved_name("~Hl00aBc~Rose.jef"));   /* a parked old file */
     T_CHECK(!fc_reserved_name("~HL0001A.NEWS"));
     T_CHECK(!fc_reserved_name("~HL0001.NEW"));
     T_CHECK(!fc_reserved_name("x~HL0001A.NEW"));

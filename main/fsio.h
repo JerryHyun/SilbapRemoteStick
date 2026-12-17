@@ -18,13 +18,12 @@ typedef struct {
     bool     read_only;                 /* FAT AM_RDO: unlink refuses it, so a replace must not start */
     bool     hidden;                    /* FAT AM_HID */
     uint64_t size;
-    /* The first cluster of the file's chain (FatFs: FIL.obj.sclust), 0 for an empty file or a folder. Two directory
-     * entries with the same non-zero cluster share one chain (a rename cut between its two directory writes, see
-     * fcommit.c). POSIX backend: the inode, which plays the same role. */
+    /* The first cluster of the file's chain (FatFs: FIL.obj.sclust), 0 for an empty file. POSIX backend: the inode,
+     * which plays the same role. */
     uint32_t cluster;                   /* folders too: the folder's own first cluster */
     /* The entry's write date and time (FAT: fdate << 16 | ftime; POSIX: mtime seconds). A rename copies it with the
-     * cluster and the size, so (cluster, size, stamp) identifies one object across its renames: what the records
-     * check before recovery acts (fcommit.c), and what tells two empty files apart. */
+     * cluster and the size, so (cluster, size, stamp) identifies one object across its renames (fc_commit reads a
+     * failed step's outcome from it). */
     uint32_t stamp;
 } fsio_stat_t;
 
@@ -40,18 +39,15 @@ int  fsio_close(fsio_file_t *f);
 int  fsio_stat(const char *path, fsio_stat_t *st);          /* FS_ENOENT when absent */
 int  fsio_rename(const char *from, const char *to);         /* never replaces: FS_EEXIST when `to` exists */
 int  fsio_unlink(const char *path);                         /* removes the entry and frees its chain */
-/* Removes the directory entry WITHOUT freeing its cluster chain: the only safe way to drop one of two entries that
- * share a chain (unlink would free the clusters under the surviving one). Files and folders. One sector write: the
- * short entry and its long-name parts in the same sector (fsio_ff.c says why parts elsewhere are left). */
-int  fsio_forget(const char *path);
 int  fsio_set_hidden(const char *path, bool hidden);
 int  fsio_set_mtime(const char *path, int64_t unix_s);
 int  fsio_mkdir(const char *path);                          /* FS_EEXIST when it exists */
 /* The entry's long name as stored (FatFs f_stat fname), for a path that may be written as its 8.3 alias. */
 int  fsio_real_name(const char *path, char *out, size_t sz);
-/* Calls fn for each file of a folder (not folders, not "." / ".."), with its name as FatFs reports it (the long name,
- * or the 8.3 name of an entry whose long-name parts are gone) and size; stops when fn returns false. */
-int  fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size), void *ctx);
+/* Calls fn for each entry of a folder (files and folders, not "." / ".."), with its name as FatFs reports it (the long
+ * name, or the 8.3 name of an entry whose long-name parts are gone), size and kind; stops when fn returns false. Do
+ * not change the folder from fn. */
+int  fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size, bool is_dir), void *ctx);
 /* A folder's slot map, read from the card: *nclus = clusters in its chain (0 = a fixed FAT12/16 root, which never
  * grows), slots[i] = 1 for a used 32-byte slot, 0 for a free one (never used, or deleted). *slots is malloc'd. */
 int  fsio_dir_layout(const char *dir, uint32_t *nclus, uint8_t **slots, size_t *nslots);
@@ -61,6 +57,3 @@ int  fsio_dir_layout(const char *dir, uint32_t *nclus, uint8_t **slots, size_t *
  * free slots. FatFs itself links a new folder cluster BEFORE it zeroes it, so it must never be left to grow a folder.
  * FS_ENOSPC: no free cluster, or a fixed FAT12/16 root. POSIX: nothing to do. */
 int  fsio_dir_extend(const char *dir);
-/* A folder's ".." entry made to point at `parent` (volume-relative, "" = root); idempotent. The last step of moving a
- * folder to another parent, which FatFs writes in the middle of f_rename. POSIX: nothing to do. */
-int  fsio_set_dotdot(const char *dir, const char *parent);

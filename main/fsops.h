@@ -26,15 +26,15 @@ void fs_release(void);
 #define FS_HEADROOM   (1024 * 1024)      /* uploads keep this much free space */
 #define FS_MAX_CONFLICT 999              /* "name (999).ext" is the last try */
 /* root: mount point ("/sd") for the POSIX steps; stick_rel: the stick's folder relative to the volume (".hooploop"),
- * where fcommit keeps its records. The file-commit steps go through fsio (fsio.h), whose root the caller sets with
+ * made at mount (hidden; the write probe lives there). The file-commit steps go through fsio (fsio.h), whose root the caller sets with
  * fsio_set_root (firmware: the FatFs drive, at every mount). Strings are copied. */
 void fs_init(const char *root, const char *stick_rel, const fs_hooks_t *h);
 /* Creates rel; its last segment passes wc_sd_safe_name first. FS_EEXIST if it exists, FS_ENOENT without a parent.
  * Does not close catalog files (nothing the disk serves is touched) but does request a refresh. */
 int  fs_mkdir(const char *rel);
 /* Renames rel inside its folder. new_name passes wc_sd_safe_name first (FS_EINVAL if rejected). FS_EEXIST if the
- * name is taken by another entry, FS_EBUSY for the open upload's folder or one above it. Journaled (fcommit.h
- * fc_relink): a case-only change ("rose.jef" -> "Rose.jef") goes through a reserved name that recovery finishes. */
+ * name is taken by another entry, FS_EBUSY for the open upload's folder or one above it. One f_rename
+ * (fcommit.h fc_relink), whole under the metadata journal, a case-only change ("rose.jef" -> "Rose.jef") too. */
 int  fs_rename(const char *rel, const char *new_name);
 /* Moves rel into dst_dir_rel under the same name. FS_EINTO_SELF if dst is rel or inside it, FS_EEXIST if the
  * name is taken there, FS_ENOENT if rel or the folder is missing (or dst is not a folder). Moving to the folder
@@ -82,7 +82,7 @@ void fs_inflight_enter(void);
 void fs_inflight_leave(void);
 extern uint32_t fs_stat_probes;          /* diagnostics/tests: name probes made by fs_upload_commit */
 /* At every mount, before the host sees the volume: finishes or rolls back a commit a power cut, a link loss or a
- * card pull interrupted (fcommit.h, design.md "File commit"). FS_OK when nothing is left to do. */
+ * card pull interrupted (fcommit.h, design.md 5.9). FS_OK when nothing is left to do. */
 int  fs_recover(void);
 /* At every mount, after fs_recover (review-2 I9): one write probe. When the card refuses writes, every later change
  * (upload, delete, rename, move, mkdir) answers FS_EROFS until the next mount finds it writable. */

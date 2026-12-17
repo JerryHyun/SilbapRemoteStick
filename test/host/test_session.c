@@ -373,7 +373,7 @@ static void j_link_loss(void) {
     uint8_t id;
     T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
     T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
-    T_CHECK(!attached); T_EQ_INT(count_tmp(), 2);                 /* the temp and its record */
+    T_CHECK(!attached); T_EQ_INT(count_tmp(), 1);                 /* the temp (no record) */
     pc_link_end(&S, &d.l);                                       /* BLE disconnect */
     T_CHECK(attached); T_CHECK(!exists("B.JEF")); T_EQ_INT(count_tmp(), 0);
     T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
@@ -396,7 +396,7 @@ static void j_power_cut(void) {
     uint8_t id;
     T_EQ_INT(begin(&d, "EMB/Embf/C.JEF", 5000, 0, 1, &id), PR_OK);   /* replace */
     T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
-    T_EQ_INT(count_tmp(), 2);                                    /* the temp and its record */
+    T_EQ_INT(count_tmp(), 1);                                    /* the temp (no record) */
     /* the power goes: no abort, no link end; the next boot mounts and recovers */
     fs_init(root, ".hooploop", &H);
     T_EQ_INT(fs_recover(), FS_OK);

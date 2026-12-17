@@ -317,7 +317,7 @@ static void s_restart_ends_sends(void) {
     uint8_t id; uint16_t chunk;
     T_EQ_INT(begin(0, "EMB/Embf/R.JEF", 20000, 0, 0, &id, &chunk), PR_OK);
     data(0, id, 0, design, chunk);
-    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 2);
+    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 1);             /* the temp (no record) */
     alc_end_all();
     T_CHECK(fd_attached); T_EQ_INT(fd_count_tmp(), 0); T_CHECK(!fd_exists("EMB/Embf/R.JEF"));
     start(); T_EQ_INT(cmd(0, PC_HELLO), -1);                     /* nothing more is handled */
@@ -433,7 +433,7 @@ static void s_link_loss(void) {
     uint8_t id; uint16_t chunk;
     T_EQ_INT(begin(0, "B.JEF", 20000, 0, 0, &id, &chunk), PR_OK);
     data(0, id, 0, design, chunk);
-    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 2);             /* the temp and its record */
+    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 1);             /* the temp (no record) */
     uint32_t old = gen[0];
     alc_down(0, old);
     T_CHECK(fd_attached); T_EQ_INT(fd_count_tmp(), 0); T_CHECK(!fd_exists("B.JEF"));

@@ -4,11 +4,11 @@
  *   f_rename), mapped to EEXIST by vfs/vfs_fat.c fresult_to_errno; so every target is probed with stat first,
  *   under the lock, and conflicts are resolved here;
  * - name lookups are case-insensitive, so stat("Rose.jef") finds "rose.jef". vfs_fat_stat leaves st_ino 0
- *   (update_stat_struct memsets the struct), so fs_rename lets fc_relink decide on FAT (a case-only change goes
- *   through a reserved name, fcommit.c) and compares inodes on a POSIX host, where rename would replace the target;
- * - every change of a directory entry (mkdir, rename, move, remove) goes through fcommit's journaled or ordered
- *   primitives (fc_mkdir, fc_relink, fc_remove), never through the POSIX calls, so the folder that gains an entry is
- *   given room first and a cut never leaves two entries on one chain (review-3 M2);
+ *   (update_stat_struct memsets the struct), so fs_rename lets fc_relink decide on FAT (a case-only change is one
+ *   f_rename) and compares inodes on a POSIX host, where rename would replace the target;
+ * - every change of a directory entry (mkdir, rename, move, remove) goes through fcommit's primitives (fc_mkdir,
+ *   fc_relink, fc_remove), never through the POSIX calls, so the folder that gains an entry is given room first
+ *   (review-3 M2);
  * - utime() is implemented (vfs/vfs_fat.c vfs_fat_utime -> f_utime: local time, 2 s steps, 1980 or later);
  * - readdir fills d_type (vfs_fat_readdir_r: DT_DIR / DT_REG); opendir takes no file slot (ff_memalloc), and an
  *   upload keeps exactly one fd open (max_files is 6). */
@@ -28,7 +28,7 @@
 #include "fsio.h"
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
-#define LOGE_SETTLE() ESP_LOGE("fsops", "records left on the card; recovery runs again at the next mount")
+#define LOGE_SETTLE() ESP_LOGE("fsops", "work files left on the card; recovery runs again at the next mount")
 #else
 #define LOGE_SETTLE() ((void)0)
 #endif
@@ -73,8 +73,8 @@ int fs_claim(void) {
     if (s_vol_ro) return FS_EROFS;                        /* before the host is detached for nothing */
     return s_h.claim ? s_h.claim() : FS_OK;
 }
-/* Before the host may get the card back: no record of the stick's may outlive the operation that wrote it (a failed
- * drop, a step that failed half-way), or recovery would later act on a card the machine has changed (review-3 I4).
+/* Before the host may get the card back: no work file of the stick's may outlive the operation that made it (a step
+ * that failed half-way), or the machine would see it and recovery would later act on a card it has changed (review-3 I4).
  * Nothing to do (no card access) in the normal case. */
 void fs_release(void) {
     if (!s_ready) return;
@@ -172,7 +172,7 @@ static int rename_impl(const char *rel, const char *new_name) {
     else if (fc_path_in_use(w->a + strlen(s_root) + 1)) rc = FS_EINUSE;   /* the open send's folder (review-3 I5) */
     else if (stat(w->b, &sb) == 0 && sa.st_ino != 0 && (sa.st_ino != sb.st_ino || sa.st_dev != sb.st_dev))
         rc = FS_EEXIST;                                  /* POSIX host: another entry, which rename would replace */
-    else { close_cat(); rc = fc_relink(w->rel, base, w->rel, w->name); }   /* journaled (fcommit.h) */
+    else { close_cat(); rc = fc_relink(w->rel, base, w->rel, w->name); }   /* one f_rename (fcommit.h) */
     unlock();
     if (rc == FS_OK && !same) changed();
 out:
@@ -213,7 +213,7 @@ static int move_impl(const char *rel, const char *dst_dir_rel) {
     else if (same) rc = FS_OK;
     else if (fc_path_in_use(w->a + strlen(s_root) + 1)) rc = FS_EINUSE;   /* the open send's folder (review-3 I5) */
     else if (stat(w->b, &st) == 0) rc = FS_EEXIST;
-    else { close_cat(); rc = fc_relink(w->rel, base, w->dst, base); }   /* journaled, destination given room first */
+    else { close_cat(); rc = fc_relink(w->rel, base, w->dst, base); }   /* destination given room first */
     unlock();
     if (rc == FS_OK && !same) changed();
 out:
@@ -461,7 +461,7 @@ int fs_upload_read_back(fs_upload_t *u, void (*fn)(void *ctx, const uint8_t *p, 
     return rc;
 }
 
-/* One lock hold for the whole fcommit procedure: the steps between its records must not interleave with anything
+/* One lock hold for the whole fcommit procedure: its renames must not interleave with anything
  * else on this volume (the host is detached; the lock keeps the stick's own readers out). */
 static int commit_as(fs_upload_t *u, const char *name, bool replace, int64_t mtime, bool *replaced) {
     lock();

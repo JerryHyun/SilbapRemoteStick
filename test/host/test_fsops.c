@@ -220,7 +220,7 @@ static void test_conflict_many_and_cleanup_keeps(void) {
     fs_upload_t *u2;
     T_EQ_INT(fs_upload_begin("", "s.jef", 0, &u), FS_OK);
     T_EQ_INT(fs_upload_begin("", "t.jef", 0, &u2), FS_EBUSY);   /* one upload at a time (fcommit) */
-    T_EQ_INT(count_tmp(), 2);                                  /* its temp and its record */
+    T_EQ_INT(count_tmp(), 1);                                  /* its temp: no record */
     fs_recover(); T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("s.jef"));   /* a power cut: the next mount cleans up */
     fs_upload_abort(u);                                        /* the stale handle: nothing left to remove */
 }

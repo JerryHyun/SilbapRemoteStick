@@ -40,5 +40,5 @@ void fs_esp_init(void) {
         .claim = claim,
         .release = release,
     };
-    fs_init(SD_MOUNT, ".hooploop", &h);       /* fcommit records live in SILBAP_DIR */
+    fs_init(SD_MOUNT, ".hooploop", &h);       /* the stick's folder (write probe) is SILBAP_DIR */
 }

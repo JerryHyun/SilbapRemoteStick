@@ -6,10 +6,9 @@
  *   - the volume is structurally sound (test/host/fatcheck.c): no cross-linked cluster, every chain matches its size;
  *   - the target name holds exactly one intact file: the old content or the new one (a new-file send: none or new),
  *     never neither for a replace, never a mixture;
- *   - every other file is untouched; no reserved name (~HLxxxxx.NEW/.OLD) and no record (.hooploop RECV.JNL, COMMIT.JNL) is left.
- * Recovery itself is then cut at each of its writes and recovered again (a cut during the next boot).
- * The sweep also counts how often the cut left two entries on one chain (the FatFs rename window), so the test proves
- * it reached the case fsio_forget exists for. */
+ *   - every other file is untouched; no work name (~HLxxxxx.NEW, ~HLxxxxx~NAME) is left.
+ * Recovery itself is then cut at each of its writes and recovered again (a cut during the next boot). Run with each
+ * cut a torn sector too (RD_TEAR, the long tests): the metadata journal makes every one of them a whole one. */
 #include <stdlib.h>
 #include "fatcheck.h"
 #include "fcommit.h"
@@ -140,7 +139,7 @@ static int op(int kind) {
     return rc;
 }
 
-static int s_dual_states, s_runs, s_grew;
+static int s_runs, s_grew;
 
 /* Clusters in the folder's chain (FAT32/16 via FatFs's own FAT reader: f_lseek over a directory is not offered, so
  * count by reading the FAT from the image). */
@@ -166,20 +165,6 @@ static int dir_clusters(const char *dir) {
     return n;
 }
 
-/* After a cut: did two entries share a chain (the rename window)? Looks at every ~HL name against the target. */
-static void note_dual(void) {
-    FF_DIR d; FILINFO fi;
-    fsio_stat_t tn, x;
-    if (fsio_stat(DIRP "/장미 Rose design long name.JEF", &tn) != FS_OK || !tn.cluster) return;
-    if (f_opendir(&d, "0:/" DIRP) != FR_OK) return;
-    while (f_readdir(&d, &fi) == FR_OK && fi.fname[0]) {
-        if (!fc_reserved_name(fi.fname)) continue;
-        char p[300]; snprintf(p, sizeof p, DIRP "/%s", fi.fname);
-        if (fsio_stat(p, &x) == FS_OK && x.cluster == tn.cluster) { s_dual_states++; break; }
-    }
-    f_closedir(&d);
-}
-
 /* The invariant after recovery. done: the operation returned FS_OK before the cut. */
 static void check(int kind, bool with_old, bool done, const char *where) {
     rd_img_t *img = rd_current();
@@ -200,7 +185,6 @@ static void check(int kind, bool with_old, bool done, const char *where) {
     T_CHECK(ok);
     for (int i = 0; i < s_nfill; i++) T_EQ_INT(is(s_filler[i], s_fill_bytes[i], sizeof s_fill_bytes[i]), 1);
     T_EQ_INT(count_prefix(DIRP, FC_TEMP_PREFIX), 0);
-    T_EQ_INT(count_prefix(".hooploop", "RECV") + count_prefix(".hooploop", "COMMIT"), 0);
     unmount();
 }
 
@@ -231,7 +215,7 @@ static void sweep(bool fat32, int fill, int kind) {
         rd_revive();
         /* the next boot, with its own cut points: recovery cut at j, then recovered again in full */
         rd_img_t *after = rd_clone(img);
-        mount(); note_dual(); rd_reset_count();
+        mount(); rd_reset_count();
         T_EQ_INT(fc_recover(), FS_OK);
         long rw = rd_writes();
         unmount();
@@ -301,11 +285,7 @@ static void test_sweeps(void) {
         }
     s_nl = sizeof s_new;
     s_nsfn = 0;
-    printf("  %d cut runs, %d left two entries on one chain before recovery; the folder grew a cluster in %d sweeps\n",
-           s_runs, s_dual_states, s_grew);
-    /* the sweep reached the FatFs rename window; with the metadata journal a rename is one atomic group and the
-     * window cannot be seen (the RD_NOJOURNAL=1 run proves the record logic for it) */
-    if (sn == 1 && getenv("RD_NOJOURNAL")) T_CHECK(s_dual_states > 0);
+    printf("  %d cut runs; the folder grew a cluster in %d sweeps\n", s_runs, s_grew);
 }
 
 /* A name that exists at commit time: fail-if-exists keeps the upload (the caller aborts), the file is untouched. */
@@ -315,20 +295,6 @@ static void test_fail_if_exists(void) {
     T_EQ_INT(op(OP_NEW), FS_EEXIST);
     unmount();
     check(OP_ABORT, true, true, "fail-if-exists");
-    rd_free(b);
-}
-
-/* forget drops an entry and leaves its chain allocated (lost clusters, never freed under another entry). */
-static void test_forget_keeps_the_chain(void) {
-    rd_img_t *b = base(true, 0, true);
-    rd_use(b); rd_revive(); mount();
-    T_EQ_INT(fsio_forget(DIRP "/장미 Rose design long name.JEF"), FS_OK);
-    T_EQ_INT(is(DIRP "/장미 Rose design long name.JEF", s_old, sizeof s_old), 0);
-    unmount();
-    fatcheck_t fc;
-    fatcheck(rdcb, b, 0, &fc);
-    T_EQ_INT(fc.errors, 0);
-    T_EQ_INT(fc.lost, 3);                        /* 1500 bytes in 512-byte clusters: still allocated */
     rd_free(b);
 }
 
@@ -353,9 +319,41 @@ static void test_alias_of_stick_folder(void) {
     T_EQ_STR(real, ".hooploop");
     T_EQ_INT(fsio_real_name(DIRP, real, sizeof real), FS_OK);
     T_EQ_STR(real, "Embf");
-    T_CHECK(fc_reserved_name("~HL0001A.NEW")); T_CHECK(fc_reserved_name("~hlg0003.tmp"));
+    T_CHECK(fc_reserved_name("~HL0001A.NEW")); T_CHECK(fc_reserved_name("~hl0001a.new. "));
+    T_CHECK(fc_reserved_name("~HL0001A~장미 Rose.JEF")); T_CHECK(fc_reserved_name("~hl0001a~x"));
     T_CHECK(!fc_reserved_name("ROSE.JEF")); T_CHECK(!fc_reserved_name("~ROSE.JEF"));
+    T_CHECK(!fc_reserved_name("~HL0001A~")); T_CHECK(!fc_reserved_name("~HLX001A~rose.jef"));
     unmount();
+    rd_free(b);
+}
+
+/* Recovery by name, in a folder below the root: a parked old file whose name is free goes back to it, one whose name
+ * holds the new file goes, a temp goes, a user's file that merely looks similar stays. Sends deeper than recovery
+ * looks are refused. */
+static void test_recover_by_name(void) {
+    rd_img_t *b = base(true, 0, false);
+    rd_use(b); rd_revive(); mount();
+    T_CHECK(f_mkdir("0:/A") == FR_OK && f_mkdir("0:/A/B") == FR_OK && f_mkdir("0:/A/B/C") == FR_OK);
+    put("A/B/C/~HL0000A~장미 Rose.jef", s_old, 700);       /* a replace cut before the new file took the name */
+    put("A/B/C/~HL0000B~Keep.jef", s_old, 600);           /* cut after: the new file has the name */
+    put("A/B/C/Keep.jef", s_new, 500);
+    put("A/B/C/~HL0000C.NEW", s_new, 400);                /* a send's temp */
+    put("A/B/~HLROSE~1.JEF", s_new, 300);                 /* not a work name */
+    T_EQ_INT(fc_recover(), FS_OK);
+    T_EQ_INT(is("A/B/C/장미 Rose.jef", s_old, 700), 1);
+    T_EQ_INT(is("A/B/C/Keep.jef", s_new, 500), 1);
+    T_EQ_INT(count_prefix("A/B/C", "~HL"), 0);
+    T_EQ_INT(is("A/B/~HLROSE~1.JEF", s_new, 300), 1);
+    T_CHECK(f_mkdir("0:/A/B/C/4") == FR_OK && f_mkdir("0:/A/B/C/4/5") == FR_OK && f_mkdir("0:/A/B/C/4/5/6") == FR_OK &&
+            f_mkdir("0:/A/B/C/4/5/6/7") == FR_OK && f_mkdir("0:/A/B/C/4/5/6/7/8") == FR_OK &&
+            f_mkdir("0:/A/B/C/4/5/6/7/8/9") == FR_OK);
+    fc_up_t *u;
+    T_EQ_INT(fc_begin("A/B/C/4/5/6/7/8", "x.jef", &u), FS_OK);   /* FC_MAX_DEPTH */
+    fc_abort(u);
+    T_EQ_INT(fc_begin("A/B/C/4/5/6/7/8/9", "x.jef", &u), FS_EINVAL);
+    unmount();
+    fatcheck_t fc; fatcheck(rdcb, b, 0, &fc);
+    T_EQ_INT(fc.errors, 0);
     rd_free(b);
 }
 
@@ -364,8 +362,8 @@ int main(void) {
     fsio_set_root("0:");
     fc_init(".hooploop");
     T_RUN(test_alias_of_stick_folder);
-    T_RUN(test_forget_keeps_the_chain);
     T_RUN(test_fail_if_exists);
+    T_RUN(test_recover_by_name);
     T_RUN(test_sweeps);
     T_DONE();
 }
