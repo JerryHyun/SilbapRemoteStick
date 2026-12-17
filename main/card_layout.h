@@ -61,6 +61,13 @@ int card_vbr_lba(const uint8_t sector0[512], uint32_t *lba);
  * boot sector of the matching FAT type that fits the entry. Returns the state; *out may be NULL. */
 int card_classify(const uint8_t sector0[512], const uint8_t *vbr, uint64_t card_bytes, card_class_t *out);
 
+/* Before preparing a card the stick could not mount (review-5 MUST-2): does the FAT or exFAT file system at LBA 0, or
+ * at MBR entry 0 whatever its type, hold anything in its root folder but the volume label? buf holds sector 0 on
+ * entry and is used for the reads. 1 = yes, or a read failed, or no end of the folder was seen (do not format);
+ * 0 = empty, or no FAT/exFAT boot sector there (blank, NTFS, GPT). rd returns 0 when the read succeeded. */
+typedef int (*card_read_fn)(void *ctx, uint32_t lba, uint8_t out[512]);
+int card_root_has_files(card_read_fn rd, void *ctx, uint8_t buf[512]);
+
 typedef struct {
     int profile;
     int fat_bits;             /* 16 or 32 */

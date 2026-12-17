@@ -76,6 +76,37 @@ int card_vbr_lba(const uint8_t sector0[512], uint32_t *lba) {
     return 1;
 }
 
+int card_root_has_files(card_read_fn rd, void *ctx, uint8_t b[512]) {
+    uint32_t vbr = 0, first, sectors;
+    if (!has_sig(b)) return 0;
+    if (!fat_bpb_type(b, NULL) && !is_exfat_or_ntfs(b)) {             /* an MBR: entry 0's boot sector */
+        if (!(vbr = le32(b + MBR_PART_TABLE + MBR_LBA_OFF))) return 0;
+        if (rd(ctx, vbr, b)) return 1;
+        if (!has_sig(b)) return 0;
+    }
+    int exfat = !memcmp(b + 3, "EXFAT   ", 8);
+    if (exfat) {
+        first = vbr + le32(b + 88) + ((le32(b + 96) - 2) << b[109]);
+        sectors = 1u << b[109];
+    } else {
+        if (!fat_bpb_type(b, NULL) || le16(b + 11) != 512) return 0;     /* NTFS, or no FAT here */
+        uint32_t spc = b[13], fsz = le16(b + 22) ? le16(b + 22) : le32(b + 36), nroot = le16(b + 17);
+        uint32_t data = vbr + le16(b + 14) + b[16] * fsz;
+        if (nroot) { first = data; sectors = (nroot * 32 + 511) / 512; }   /* FAT12/16: the fixed root */
+        else { first = data + (le32(b + 44) - 2) * spc; sectors = spc; }  /* FAT32: the root's first cluster */
+    }
+    if (sectors > 64) sectors = 64;
+    for (uint32_t s = 0; s < sectors; s++) {
+        if (rd(ctx, first + s, b)) return 1;
+        for (int i = 0; i < 512; i += 32) {
+            const uint8_t *e = b + i;
+            if (e[0] == 0) return 0;                                      /* the end of the folder */
+            if (exfat ? e[0] == 0x85 : !(e[0] == 0xE5 || e[11] == 0x0F || (e[11] & 0x08))) return 1;
+        }
+    }
+    return 1;
+}
+
 static int classified(card_class_t *out, int state, int profile, uint32_t lba, uint32_t sectors) {
     if (out) {
         out->state = state;

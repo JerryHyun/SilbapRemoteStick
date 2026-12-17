@@ -224,7 +224,7 @@ while its window is open (USB).
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | state (u8) |
 | 0x32 | APP_KEY_SET | bonded | key (32 bytes, app random) | – (stored with this bond; used by the Wi-Fi transport, 5.7) |
 | 0x40 | CARD_STATE | bonded | – | state (u8, 5.6), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state; `EXISTS` when the card holds any file (counted with the host away; review-4 S5): the stick never formats a card with designs on it, the person empties it on a PC first |
+| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state; `EXISTS` when the card holds any file (counted with the host away; review-4 S5; on a FAT/exFAT card the stick cannot mount, any root entry but the label, review-5 MUST-2): the stick never formats a card with designs on it, the person empties it on a PC first |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 result) | result (u8: 0 running, 1 read the list, 2 not read in 60 s) |
 
 Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, contiguous bytes}`,

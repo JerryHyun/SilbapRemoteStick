@@ -358,6 +358,9 @@ up here.
 - Get the person's explicit consent first and show them the size. `confirm` must equal the card size in MiB,
   otherwise the answer is `BAD_FRAME` and nothing is written.
 - The machine loses the disk during the preparation and gets the new one afterwards.
+- Refused with `EXISTS`, nothing written, when the card holds files: counted on a card the stick mounts; on a FAT or
+  exFAT card it cannot mount (another partition layout, a superfloppy) any entry in the root folder but the label
+  counts. Ask the person to empty the card on a computer first. A blank card is prepared.
 - Refused with `BUSY_STICK` while this link has a send open (end it with SEND_ABORT or the commit first), and with
   `BUSY_OTHER_DEVICE` while another device sends.
 - Then use `READ_TEST`:
