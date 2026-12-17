@@ -81,3 +81,6 @@ target_include_directories(test_restart_gate PRIVATE ../../main)
 add_test(NAME test_restart_gate COMMAND test_restart_gate)
 # Every firmware-initiated restart must go through safe_restart() (release-before-restart, GPIO0 strapping).
 add_test(NAME restart_guard COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/test_restart_guard.py ${CMAKE_SOURCE_DIR}/../..)
+add_executable(test_disk_gate test_disk_gate.c ../../main/disk_gate.c)
+target_include_directories(test_disk_gate PRIVATE ../../main)
+add_test(NAME test_disk_gate COMMAND test_disk_gate)
