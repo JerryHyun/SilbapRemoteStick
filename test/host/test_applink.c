@@ -513,9 +513,22 @@ static void s_forget_me_after_response(void) {
     T_EQ_INT(unpairs, 1); T_CHECK(sent_at < unpaired_at); T_EQ_INT(alc_bond_count(), 0);
 }
 
+/* review-3 minor: FORGET_ME (over BLE) leaves the same bond's open Wi-Fi session authenticated until it drops. After
+ * the answer, every other link that stood on that bond loses it too. */
+static void s_forget_me_deauths_wifi(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    up(AL_LINK_WIFI, true, a, 0);
+    start(); T_EQ_INT(cmd(AL_LINK_WIFI, PC_INFO), PR_OK);
+    start(); T_EQ_INT(cmd(0, PC_FORGET_ME), PR_OK);
+    start(); T_CHECK(cmd(AL_LINK_WIFI, PC_INFO) != PR_OK);
+}
+
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
     T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_bond_save_on_change); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
+    T_RUN(s_forget_me_deauths_wifi);
     T_DONE();
 }

@@ -10,6 +10,10 @@ static uint32_t s_identify_until;
 static uint8_t s_unpair_after[7];                         /* FORGET_ME: deleted after the response went out (M1) */
 static bool s_unpair_pending;
 static bool s_deauth_pending;                             /* FORGET_ALL: every link loses its bond after the answer */
+/* Bonds removed one at a time (FORGET_ME, an LRU eviction): links that stood on one lose it on the applink task, after
+ * the answer (review-3 minor: a Wi-Fi session stayed authenticated). Written under lk() from any task. */
+static uint8_t s_drop[2][7];
+static int s_ndrop;
 static bool s_identify;
 static bool s_ended;                                      /* alc_end_all: restarting, nothing more is handled */
 
@@ -28,6 +32,10 @@ static void ul(void) { if (E->unlock) E->unlock(); }
 static uint32_t now(void) { return E->now_ms(); }
 static void save(void) { if (E->save_bonds) E->save_bonds(&s_bonds); }
 static bool is_ble(const uint8_t a[7]) { return a[0] != BT_USB_TYPE; }
+static void drop_later(const uint8_t a[7]) {               /* lk() held */
+    if (s_ndrop < 2) memcpy(s_drop[s_ndrop++], a, 7);
+    else s_deauth_pending = true;                         /* cannot happen (one per command); fail closed */
+}
 
 /* ---- window and bonds ---- */
 void alc_window_open(void) { lk(); pw_open(&s_win, now()); ul(); }
@@ -47,6 +55,7 @@ void alc_passkey_result(bool ok, const uint8_t peer[7], const char *platform) {
     lk();
     if (ok && peer) {
         bt_add(&s_bonds, peer, platform, &ev, &did);      /* evicts the LRU only now, for a bond that exists */
+        if (did) drop_later(ev.addr);
         save();
     }
     pw_passkey_result(&s_win, now(), ok && peer);
@@ -116,7 +125,7 @@ static proto_result_t svc_forget_me(void *c, void *peer) {
     if (!peer) return PR_NOT_FOUND;
     lk();
     bool had = bt_remove(&s_bonds, peer);
-    if (had) save();
+    if (had) { save(); drop_later(peer); }
     ul();
     if (had && is_ble(peer)) { memcpy(s_unpair_after, peer, 7); s_unpair_pending = true; }
     return had ? PR_OK : PR_NOT_FOUND;
@@ -148,6 +157,7 @@ static proto_result_t svc_app_key(void *c, void *peer, const uint8_t key[32]) {
     }
     int i = bt_find(&s_bonds, peer);
     if (i >= 0) { memcpy(s_bonds.b[i].app_key, key, 32); s_bonds.b[i].has_key = true; }
+    if (did) drop_later(ev.addr);
     if (i >= 0 || did) save();
     ul();
     if (did && is_ble(ev.addr) && E->unpair) E->unpair(ev.addr);   /* the LRU bond that made room */
@@ -236,6 +246,32 @@ void alc_auth(int k, uint32_t gen, bool authed, const uint8_t peer[7], uint16_t 
     if (mtu_payload) s_links[k].l.mtu_payload = mtu_payload;
 }
 
+/* Links standing on a bond that is gone stop being authenticated (their send ends); BLE ones are closed. FORGET_ALL:
+ * every link. Applink task only, after the command's answer went out. */
+static void drop_bonds(void) {
+    uint8_t d[2][7];
+    lk();
+    bool all = s_deauth_pending;
+    int nd = s_ndrop;
+    memcpy(d, s_drop, sizeof d);
+    s_deauth_pending = false;
+    s_ndrop = 0;
+    ul();
+    if (!all && !nd) return;
+    for (int j = 0; j < AL_LINKS; j++) {
+        if (!s_links[j].up || j == AL_LINK_USB || !s_links[j].l.authed) continue;
+        bool hit = all;
+        for (int i = 0; i < nd && !hit; i++) hit = !memcmp(s_links[j].peer, d[i], 7);
+        if (!hit) continue;
+        uint8_t wj = open_xfer(j);
+        pc_link_end(S, &s_links[j].l);
+        ended(j, wj, false);
+        s_links[j].l.authed = false;
+        s_links[j].l.peer = NULL;
+        if (all && is_ble_link(j)) close_link(j);         /* one bond: NimBLE's unpair ends its BLE connection */
+    }
+}
+
 void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
     static uint8_t out[PF_HDR + PF_MAX_BODY];
     if (!live_gen(k, gen)) return;                       /* queued by a connection that has ended (I5) */
@@ -248,18 +284,7 @@ void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
         s_unpair_pending = false;
         if (E->unpair) E->unpair(s_unpair_after);
     }
-    if (s_deauth_pending) {                              /* FORGET_ALL, answered: no bond is left to stand on */
-        s_deauth_pending = false;
-        for (int j = 0; j < AL_LINKS; j++) {
-            if (!s_links[j].up || j == AL_LINK_USB || !s_links[j].l.authed) continue;
-            uint8_t wj = open_xfer(j);
-            pc_link_end(S, &s_links[j].l);
-            ended(j, wj, false);
-            s_links[j].l.authed = false;
-            s_links[j].l.peer = NULL;
-            if (is_ble_link(j)) close_link(j);
-        }
-    }
+    drop_bonds();
 }
 
 static void notify_ack(int k) {
@@ -283,6 +308,7 @@ void alc_data(int k, uint32_t gen, const uint8_t *data, size_t n) {
 void alc_tick(void) {
     uint32_t t = now();
     if (s_ended) return;
+    drop_bonds();                                        /* a bond evicted by a pairing on the BLE task */
     for (int k = 0; k < AL_LINKS; k++) {
         if (!s_links[k].up) continue;
         uint8_t w = open_xfer(k);
