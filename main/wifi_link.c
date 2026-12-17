@@ -1,11 +1,14 @@
-/* The app protocol over TCP on the local network (protocol.md "Wi-Fi"). One client at a time. A session starts
+/* The app protocol over TCP on the local network (protocol.md "Wi-Fi"). One session at a time; who gets the
+ * handshake slot is decided by wifi_accept.c (total deadline, newcomers displace slow unauthenticated peers). A session starts
  * with a key handshake: only a device that set an app key over BLE (APP_KEY_SET) gets in, and every frame then
  * carries a truncated HMAC-SHA-256 tag under a per-session key. Peers outside the station's subnet are refused. */
 #include "wifi_link.h"
+#include <errno.h>
 #include <string.h>
 #include "applink.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -13,7 +16,9 @@
 #include "mbedtls/md.h"
 #include "netif.h"
 #include "proto_cmd.h"
+#include "wifi_accept.h"
 #include "wifi_session.h"
+#include <fcntl.h>
 
 static const char *TAG = "wifilink";
 
@@ -76,29 +81,75 @@ static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
 
 static bool key_at(int i, uint8_t peer[7], uint8_t key[32]) { return applink_app_key_at(i, peer, key); }
 
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static wa_t s_wa;                                /* only the accept task touches it */
+
+static void close_all(const int *fds, int n) {
+    for (int i = 0; i < n; i++) { shutdown(fds[i], SHUT_RDWR); close(fds[i]); }
+}
+/* Takes one connection off the listen socket into the accept table (LAN only, and only when on). */
+static void take_one(int ls) {
+    struct sockaddr_in p;
+    socklen_t pl = sizeof p;
+    int s = accept(ls, (struct sockaddr *)&p, &pl);
+    if (s < 0) return;
+    if (!net_on() || !net_local_peer(p.sin_addr.s_addr)) { close(s); return; }
+    int cl[WA_SLOTS + 1];
+    close_all(cl, wa_arrive(&s_wa, s, p.sin_addr.s_addr, now_ms(), cl));
+}
+/* Waits up to `ms` for the listen socket and, if `s` >= 0, for `s`; returns select()'s answer. */
+static int wait_fds(int ls, int s, uint32_t ms, bool *ls_ready, bool *s_ready) {
+    fd_set rs;
+    FD_ZERO(&rs);
+    FD_SET(ls, &rs);
+    if (s >= 0) FD_SET(s, &rs);
+    struct timeval tv = { .tv_sec = (time_t)(ms / 1000), .tv_usec = (suseconds_t)(ms % 1000) * 1000 };
+    int r = select((s > ls ? s : ls) + 1, &rs, NULL, NULL, &tv);
+    *ls_ready = r > 0 && FD_ISSET(ls, &rs);
+    *s_ready = r > 0 && s >= 0 && FD_ISSET(s, &rs);
+    return r;
+}
+/* Reads n bytes inside the handshake's one total deadline. Newcomers are taken in meanwhile. False: closed, timed
+ * out, displaced (wa_preempt) or replaced by a reconnect of the same peer; the caller then ends this attempt. */
+static bool rd_dl(int ls, int s, void *p, size_t n) {
+    uint8_t *q = p;
+    while (n) {
+        uint32_t now = now_ms();
+        if (wa_current(&s_wa) != s || wa_timed_out(&s_wa, now) || wa_preempt(&s_wa, now)) return false;
+        bool lr, sr;
+        if (wait_fds(ls, s, wa_wake_ms(&s_wa, now) + 1, &lr, &sr) < 0) return false;
+        if (lr) take_one(ls);
+        if (sr) {
+            int r = recv(s, q, n, MSG_DONTWAIT);
+            if (r == 0 || (r < 0 && errno != EWOULDBLOCK && errno != EAGAIN)) return false;
+            if (r > 0) { q += r; n -= (size_t)r; }
+        }
+    }
+    return wa_current(&s_wa) == s;
+}
+
 /* Returns the bond address of the proven key, or false (wifi_session.c decides). */
-static bool handshake(int s, uint8_t peer[7]) {
+static bool handshake(int ls, int s, uint8_t peer[7]) {
     uint8_t m[4 + NONCE], nc[NONCE], ns[NONCE], proof[32], reply[32];
-    if (!rd(s, m, sizeof m) || memcmp(m, MAGIC, 4)) return false;
+    if (!rd_dl(ls, s, m, sizeof m) || memcmp(m, MAGIC, 4)) return false;
     memcpy(nc, m + 4, NONCE);
     esp_fill_random(ns, NONCE);
     memcpy(m + 4, ns, NONCE);
-    if (!wr(s, m, sizeof m) || !rd(s, proof, sizeof proof)) return false;
+    if (!wr(s, m, sizeof m) || !rd_dl(ls, s, proof, sizeof proof)) return false;
     xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     bool ok = ws_accept(&s_ws, nc, ns, proof, key_at, PAIR_MAX_BONDS, peer, reply);
     xSemaphoreGive(s_tx_mx);
     return ok && wr(s, reply, 32);
 }
 
-static void serve(int s) {
+static void serve(int s, const uint8_t peer[7]) {
     static uint8_t f[PF_HDR + PF_MAX_BODY + TAG_LEN];
-    uint8_t peer[7];
-    struct timeval tv = { .tv_sec = 10 }, stv = { .tv_sec = SEND_TIMEOUT_S };
+    struct timeval tv = { .tv_sec = IDLE_S }, stv = { .tv_sec = SEND_TIMEOUT_S };
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
-    if (!handshake(s, peer)) { ESP_LOGW(TAG, "handshake refused"); return; }
-    tv.tv_sec = IDLE_S;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    int off = 0;
+    ioctlsocket(s, FIONBIO, &off);               /* blocking again for the session's reads */
     xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     s_sock = s;
     s_gen = applink_up(AL_LINK_WIFI, send_frame, 0, true, peer);
@@ -126,18 +177,38 @@ static void task(void *arg) {
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(NET_APP_PORT), .sin_addr.s_addr = htonl(INADDR_ANY) };
     int one = 1;
     setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, 1) != 0) {
+    if (ls < 0 || bind(ls, (struct sockaddr *)&a, sizeof a) != 0 || listen(ls, WA_SLOTS) != 0) {
         ESP_LOGE(TAG, "listen on %d failed", NET_APP_PORT);
         vTaskDelete(NULL);
         return;
     }
+    fcntl(ls, F_SETFL, fcntl(ls, F_GETFL, 0) | O_NONBLOCK);
+    wa_init(&s_wa);
     for (;;) {
-        struct sockaddr_in p;
-        socklen_t pl = sizeof p;
-        int s = accept(ls, (struct sockaddr *)&p, &pl);
-        if (s < 0) { vTaskDelay(pdMS_TO_TICKS(500)); continue; }
-        if (!net_on() || !net_local_peer(p.sin_addr.s_addr)) { close(s); continue; }   /* LAN only, and only when on */
-        serve(s);
+        int cl[WA_SLOTS + 1];
+        if (wa_current(&s_wa) < 0) {
+            close_all(cl, wa_promote(&s_wa, now_ms(), cl));
+            if (wa_current(&s_wa) < 0) {         /* idle: wait for a connection */
+                bool lr, sr;
+                wait_fds(ls, -1, 1000, &lr, &sr);
+                if (lr) take_one(ls);
+                continue;
+            }
+        }
+        int s = wa_current(&s_wa);
+        struct timeval stv = { .tv_sec = 1 };
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &stv, sizeof stv);
+        int on = 1;
+        ioctlsocket(s, FIONBIO, &on);
+        uint8_t peer[7];
+        bool ok = handshake(ls, s, peer);
+        if (wa_current(&s_wa) != s) {            /* the same peer reconnected: its old fd is closed, go again */
+            continue;
+        }
+        wa_finish(&s_wa);
+        if (!ok) { ESP_LOGW(TAG, "handshake refused"); shutdown(s, SHUT_RDWR); close(s); continue; }
+        close_all(cl, wa_drop_waiting(&s_wa, cl));   /* during a session newcomers retry; none displaces it */
+        serve(s, peer);
         shutdown(s, SHUT_RDWR);
         close(s);
     }

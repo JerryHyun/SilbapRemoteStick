@@ -151,11 +151,20 @@ acknowledged offset when the acks stop (section 4.3).
 - The stick runs in station mode only.
 - It listens on TCP port **7301** and announces mDNS host `stick-xxxx.local` (lower-case ID) with service
   `_hooploop._tcp`, TXT `id=XXXX`, `v=2`.
-- It accepts only peers on its own subnet, and only while Wi-Fi is enabled. It serves one connection at a time.
+- It accepts only peers on its own subnet, and only while Wi-Fi is enabled. It serves one session at a time.
+- Who gets the handshake first (so a stranger on the network cannot keep your app out):
+  - The whole handshake has **one deadline of 2.5 s**, not one per read. A peer that dribbles bytes is cut then.
+  - Connections wait in a table of 4. A handshake that has run for 1 s gives way as soon as another connection waits.
+  - A peer address holds one entry: reconnecting replaces its own earlier connection and gains no turn.
+  - A session that is already authenticated is never displaced; connections that arrive during a session are refused
+    and must retry.
+  - Worst case before your handshake starts, with one other address trying to block you: **1 s** (k other addresses:
+    k seconds, up to 3; with 4 other addresses the table is full and you are refused: retry after 1 s).
+    A client should treat a connection closed before the first byte as "try again in about 1 s".
 
 **Handshake**
 
-Timeout: 10 s per read.
+Timeout: 2.5 s for the whole handshake (read and write steps together). After the handshake, 60 s idle.
 
 ```
 app   -> stick  "HLW1" (4 bytes ASCII), nc (16 random bytes)
