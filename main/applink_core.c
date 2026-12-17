@@ -70,6 +70,7 @@ bool alc_make_room(const uint8_t newcomer[7], uint8_t victim[7]) {
     if (i >= 0) {
         memcpy(victim, s_bonds.b[i].addr, 7);
         bt_remove(&s_bonds, victim);
+        drop_later(victim);                               /* its other sessions too (Wi-Fi), on the applink task */
         save();
     }
     ul();

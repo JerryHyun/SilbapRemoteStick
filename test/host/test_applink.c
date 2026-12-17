@@ -525,10 +525,28 @@ static void s_forget_me_deauths_wifi(void) {
     start(); T_CHECK(cmd(AL_LINK_WIFI, PC_INFO) != PR_OK);
 }
 
+/* Self-attack on 3fb862f: the bond a new BLE pairing evicts (alc_make_room, the path NimBLE takes) must not leave
+ * its Wi-Fi session authenticated either. */
+static void s_eviction_deauths_wifi(void) {
+    boot(PAIR_MAX_BONDS);
+    uint8_t a0[7], a1[7], nine[7] = { 1, 7, 7, 7, 7, 7, 7 }, v[7];
+    addr(a0, 0); addr(a1, 1);
+    T_CHECK(alc_bonded(a0));                                     /* a1 is the least recently used now */
+    up(AL_LINK_WIFI, true, a1, 0);
+    start(); T_EQ_INT(cmd(AL_LINK_WIFI, PC_INFO), PR_OK);
+    alc_window_open();
+    uint32_t pk;
+    T_CHECK(alc_passkey_start(&pk));
+    T_CHECK(alc_make_room(nine, v) && !memcmp(v, a1, 7));
+    alc_passkey_result(true, nine, "BLE");
+    alc_tick();
+    start(); T_CHECK(cmd(AL_LINK_WIFI, PC_INFO) != PR_OK);
+}
+
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
     T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_bond_save_on_change); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
-    T_RUN(s_forget_me_deauths_wifi);
+    T_RUN(s_forget_me_deauths_wifi); T_RUN(s_eviction_deauths_wifi);
     T_DONE();
 }
