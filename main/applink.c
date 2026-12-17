@@ -193,7 +193,7 @@ static void task(void *arg) {
             ESP_LOGI(TAG, "heap free %u, lowest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
                      (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
         }
-        s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
+        s_store.card_state = applink_dev_card_state();
         screen(now_ms());
     }
 }
@@ -266,7 +266,7 @@ void applink_start(void) {
     s_store.colour = s_colour;
     alc_init(&ENV, &s_store, &bonds, name);
     applink_dev_services(&s_store);              /* Wi-Fi, card preparation: filled by their modules */
-    s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
+    s_store.card_state = applink_dev_card_state();
     ESP_LOGI(TAG, "stick %s, colour %u, %d bonds", s_id, (unsigned)s_colour, alc_bond_count());
     /* 8 KiB: a command can run the file commit's recovery (fc_settle) under FatFs and the SD driver; the deepest
      * chain tools/stack_gate.py finds is ~4.1 KiB with the context frame, which 6 KiB held at 67 % (gate: 60 %). */

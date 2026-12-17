@@ -11,7 +11,7 @@
  * - f_unlink removes the entry first and frees the chain second: a cut in between leaves lost clusters (unused space
  *   that chkdsk reclaims), never a live file on freed clusters.
  * Under the metadata journal (mjournal.h) each of those calls lands whole, so the two-entry state of a rename is never
- * seen after a cut; without it (the internal-flash variant) it can be. */
+ * seen after a cut; without it it can be. */
 #include "fsio.h"
 #include <stdio.h>
 #include <stdlib.h>

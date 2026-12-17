@@ -9,13 +9,6 @@ config SILBAP_USB_SETUP
     help
         The app protocol over a USB serial interface for a PC without Bluetooth (design D6). Off by default:
         a composite MSC + CDC device has not been tried on the embroidery machines. Needs TINYUSB_CDC_ENABLED.
-config SILBAP_INTERNAL_DISK
-    bool "Internal flash disk when no usable card is present (stage 8), untested on hardware"
-    default n
-    help
-        With no card (or one without a usable volume) the stick shows a small FAT16 disk on the "disk" flash
-        partition; a prepared card takes priority. Needs partitions_internal.csv and 512-byte wear-levelling
-        sectors: build with sdkconfig.defaults.internal.
 choice SILBAP_SD_FREQ
     prompt "SD bus clock"
     default SILBAP_SD_FREQ_DEFAULT

@@ -40,7 +40,7 @@ setup access point.
 |---|---|
 | D1 | DIY hardware (users buy the dongle and card). No OTA. |
 | D2 | Settings live only in on-board NVS. The card holds designs only: no setup file, help file or logs on it. |
-| D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, offered only after a failed machine-read test. The rest of a large card is left unused. Later: with no card, internal flash is a small FAT16 disk; a prepared card takes priority. |
+| D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, offered only after a failed machine-read test. The rest of a large card is left unused. No internal-flash disk: the variant was removed before beta (review-5 Q3: no power-cut protection). |
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
 | D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
@@ -391,7 +391,6 @@ outcome read from the card (the new file under the name is a saved design, revie
 - Multi-sector writes torn (file data, a new folder's zeroing): written before anything points at them.
 - Cards that reorder writes across a completed busy wait, or damage neighbouring sectors of the erase block on power
   loss: no FAT-level design can defend against that.
-- The internal-flash variant has no journal: its renames are not atomic across a cut (do not ship it as is).
 
 **Card faults and swaps.** The write probe at mount answers READ_ONLY for a card that refuses writes; a card pulled
 during a send aborts it and the drive shows "no medium"; a card swapped while powered is found by the 2 s poll, the
@@ -629,11 +628,10 @@ Sizes are firmware days for one engineer, host tests included; the app side is s
 | 5 card preparation | Done: `card_layout` (tested against `mkcard.py`), `card_prep` (raw writes, size confirmation, re-mount), FAT16 0x0E accepted, READ_TEST | yes | layout yes; device glue no | no | real cards, power cut mid-prepare |
 | 6 Wi-Fi + USB setup | Done: Wi-Fi app carrier (STA only, off by default, key handshake, LAN only, mDNS). USB setup channel built behind `CONFIG_SILBAP_USB_SETUP` (default off: MSC only), compiles with 0 warnings | yes (both variants) | no (transport glue) | no | all of it; composite USB on machines first |
 | 7 remove web, WebDAV, setup AP | Done: app 1,505,920 B against 1,807,312 B with the web (stage 5 head), about 300 KB less even with the Wi-Fi link added; 13 web-only host tests removed with their code | yes | 22/22 | no | every app path again |
-| 8 internal no-card disk | Built behind `CONFIG_SILBAP_INTERNAL_DISK` (default off; `partitions_internal.csv`, `sdkconfig.defaults.internal`): FAT16 on wear levelling, a prepared card takes over. INFO disk kind 2 | yes (both variants) | protocol side yes | no | all of it |
+| 8 internal no-card disk | Removed and unsupported (review-5 Q3): it had no metadata journal, so a cut inside a rename could leave a name on freed clusters. The protocol's INFO disk kind 2 is never sent | no | – | no | – |
 
-Variants: default `idf.py build`; USB setup `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup"`;
-internal disk `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.internal"` (use a separate `-B` folder
-and `-D SDKCONFIG=<folder>/sdkconfig` for each). The wire spec is `protocol.md`.
+Variants: default `idf.py build`; USB setup `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup"`
+(use a separate `-B` folder and `-D SDKCONFIG=<folder>/sdkconfig` for it). The wire spec is `protocol.md`.
 
 Differences from the plan below, decided while building: READ_TEST counts a host read past the root folder's first
 cluster at least 3 s after the start (version 2; it counted any read before, which the re-attach itself caused); stream transports carry plain frames (the header's `len` delimits them, no extra length prefix) and
@@ -706,9 +704,11 @@ present.
 Content: delete the modules listed in section 4 "Goes"; 5 s button behaviour removed; NVS keys of the web removed.
 Size: 1 day. Owner checklist: every app path from stages 3-6 once more; flash size and boot time noted.
 
-### Stage 8 (later): internal flash disk when no card is present
+### Stage 8: internal flash disk when no card is present (removed)
 
-As in the earlier design note (FAT16 on a wear-levelled partition, prepared card takes priority). Size: 3 days.
+Built, then removed before beta (review-5 Q3): FAT16 on a wear-levelled partition had no metadata journal, so it was
+not safe against power cuts. Attaching the journal to it (about 15 lines) is possible later, after WL safe-mode cut
+tests.
 
 ## 12. Unverified without hardware
 

@@ -30,11 +30,10 @@ bool      sdcard_present(void); /* mounted and sdmmc_get_status() (CMD13) == ESP
  * until the next sdcard_unmount(). */
 const card_vol_t *sdcard_volume(void);
 #include "sdmmc_cmd.h"
-sdmmc_card_t *sdcard_card(void); /* NULL without a card (also while the internal disk is mounted) */
-/* Sector moves on the mounted volume (card window or internal disk), lba relative to it; caller holds sdcard_lock. */
+sdmmc_card_t *sdcard_card(void); /* NULL without a card */
+/* Sector moves on the mounted volume (the card window), lba relative to it; caller holds sdcard_lock. */
 esp_err_t sdcard_read(void *buf, uint32_t lba, uint32_t n);
 esp_err_t sdcard_write(const void *buf, uint32_t lba, uint32_t n);
-bool      sdcard_internal(void);   /* the internal flash disk is mounted (CONFIG_SILBAP_INTERNAL_DISK, no usable card) */
 void      sdcard_bench(void);   /* dev build: starts a task that benchmarks raw reads 10 s later (aligned DMA vs unaligned buffer) */
 /* Identity of the card the volume is currently mounted for, to notice a swap inside one poll interval.
  * This is the FAT volume serial from the boot sector, not the CID: sdmmc_card_init() fills card->cid once and

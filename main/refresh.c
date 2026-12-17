@@ -706,7 +706,7 @@ static void refresh_task(void *arg) {
             }
             /* No volume served from the slot: the app's card state (prepare or not) comes from this poll, never
              * from the protocol task (review-2 I10). */
-            if (!s_sd_ok || sdcard_internal()) card_prep_poll();
+            if (!s_sd_ok) card_prep_poll();
         }
         if (s_sd_ok) {
             uint32_t lr = usb_msc_last_read_ms();

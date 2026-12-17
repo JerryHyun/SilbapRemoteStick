@@ -62,7 +62,6 @@ esp_err_t sdcard_remount(void) {
 bool sdcard_present(void) { L("present"); return g_present; }
 const card_vol_t *sdcard_volume(void) { return g_vol_null ? NULL : &g_vol; }
 uint32_t sdcard_volume_serial(void) { return g_serial; }
-bool sdcard_internal(void) { return false; }
 const char *sdcard_ff_drive(void) { return "0:"; }
 void sdcard_lock(void) {}
 void sdcard_unlock(void) {}

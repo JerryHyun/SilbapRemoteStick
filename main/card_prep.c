@@ -107,9 +107,8 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) 
         refresh_status(&st);                     /* counted just now, with the host away (review-4 S5) */
         if (st.fs_ok && st.files) { refresh_exclusive_end(); return PR_EXISTS; }   /* never erase designs */
     }
-    prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .look = !st.fs_ok || sdcard_internal(), .why = ESP_FAIL };
+    prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .look = !st.fs_ok, .why = ESP_FAIL };
     esp_err_t e = sdcard_raw_prepare(prep_fn, &p);
-    if (sdcard_internal()) sdcard_unmount();     /* the prepared card takes over from the internal disk */
     proto_result_t rc = PR_OK;
     if (e != ESP_OK) rc = PR_CARD_ERROR;
     else if (p.why == ESP_ERR_INVALID_SIZE) rc = PR_BAD_FRAME;      /* the confirmation did not match the card */
@@ -157,7 +156,7 @@ static uint8_t read_test(void *ctx, bool start) {
 uint8_t card_prep_state(void) {
     refresh_status_t st;
     refresh_status(&st);
-    if (st.sd_ok && !sdcard_internal()) return st.fs_ok ? CARD_OK : CARD_FS_BROKEN;   /* internal: classify the slot */
+    if (st.sd_ok) return st.fs_ok ? CARD_OK : CARD_FS_BROKEN;
     return (uint8_t)s_class.state;
 }
 
