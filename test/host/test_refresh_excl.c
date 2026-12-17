@@ -73,6 +73,7 @@ void stack_mark(const char *where) { (void)where; }
 void fsio_set_root(const char *drive) { (void)drive; }
 int fs_recover(void) { L("recover"); return FS_OK; }
 int fs_probe_writable(void) { L("probe"); return FS_OK; }
+int fs_mkdir_at_mount(const char *rel) { (void)rel; L("mkdir"); return FS_OK; }
 uint32_t fs_inflight(void) { return g_inflight; }
 esp_err_t esp_vfs_fat_info(const char *p, uint64_t *t, uint64_t *f) { (void)p; *t = *f = 0; return ESP_OK; }
 
@@ -377,7 +378,7 @@ static void test_sd_inserted(void) {
     g_serial = 0x3333;
     T_CHECK(sd_inserted());
     /* mount, the card's own recovery and write probe, THEN the unit attention and volume, READY, THEN the bus cycle */
-    LOG_IS("mount recover probe ro0 media_changed vol st:READY vbus0 delay:500 vbus1");
+    LOG_IS("mount recover probe ro0 mkdir mkdir media_changed vol st:READY vbus0 delay:500 vbus1");
     T_CHECK(s_sd_ok); T_CHECK(s_fs_ok);
     T_EQ_INT(s_serial, 0x3333);
     T_EQ_INT(refresh_generation(), 1);
@@ -393,7 +394,7 @@ static void test_sd_inserted(void) {
     reset();                                           /* mounted without a volume window: unmounted again */
     s_sd_ok = false; g_vol_null = true;
     T_CHECK(!sd_inserted());
-    LOG_IS("mount recover probe ro0 unmount");
+    LOG_IS("mount recover probe ro0 mkdir mkdir unmount");
     T_CHECK(!strstr(g_log, "media_changed"));
 }
 
