@@ -454,6 +454,7 @@ static void excl_attach(void) {
 /* Runs on the writer's task: hands one request to the refresh task and waits for its answer. */
 static dg_result_t excl_call(int req) {
     if (!s_task || !s_excl_done) return DG_NO_DISK;
+    if (xTaskGetCurrentTaskHandle() == s_task) return DG_BUSY_STICK;   /* would wait for itself */
     s_excl_req = req;
     xTaskNotifyGive(s_task);
     xSemaphoreTake(s_excl_done, portMAX_DELAY);   /* the refresh task always answers: at most a remount + 2 s */
