@@ -22,3 +22,6 @@ bool      usb_msc_host_released(void);
  * (see usb_msc.c). Releasing D+ alone, the old tud_disconnect() approach, is debounced away by some host
  * stacks and they never re-read. The caller must wait >= RP_REPLUG_MIN_MS between off and on. */
 void      usb_msc_vbus(bool on);
+/* A different medium is being served (card swapped, or the slot was empty): the next host command gets UNIT
+ * ATTENTION 06/28/00 once (disk_gate.h dg_media_gate). */
+void      usb_msc_media_changed(void);

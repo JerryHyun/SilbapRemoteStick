@@ -111,7 +111,26 @@ static void test_wrap(void) {
     T_EQ_INT(dg_decide(&i, 0xFFFFFF00u + DG_QUIET_MS), DG_GO);
 }
 
+/* review-3 I2: a card swapped without unplugging the stick. The host must not keep the old card's FAT: every
+ * command answers NO MEDIUM while the slot is empty, and the first command after the new card is served reports
+ * UNIT ATTENTION "medium may have changed" (06/28/00) once, whichever command it is. */
+static void test_media_change(void) {
+    dg_media_t m = {0};
+    T_EQ_INT(dg_media_gate(&m, true, true), DG_CMD_OK);            /* boot card: nothing to report */
+    T_EQ_INT(dg_media_gate(&m, false, false), DG_CMD_NO_MEDIUM);   /* pulled */
+    dg_media_changed(&m);                                          /* a new card is mounted */
+    T_EQ_INT(dg_media_gate(&m, true, false), DG_CMD_BUSY);         /* not served yet: no attention consumed */
+    T_EQ_INT(dg_media_gate(&m, true, true), DG_CMD_CHANGED);       /* the first command (TUR, READ or WRITE) */
+    T_EQ_INT(dg_media_gate(&m, true, true), DG_CMD_OK);            /* once */
+    /* a second swap before the host asked anything still reports once */
+    dg_media_changed(&m); dg_media_changed(&m);
+    T_EQ_INT(dg_media_gate(&m, false, false), DG_CMD_NO_MEDIUM);
+    T_EQ_INT(dg_media_gate(&m, true, true), DG_CMD_CHANGED);
+    T_EQ_INT(dg_media_gate(&m, true, true), DG_CMD_OK);
+}
+
 int main(void) {
+    T_RUN(test_media_change);
     T_RUN(test_quiet_window); T_RUN(test_eject_shortens_wait); T_RUN(test_prevent_allow);
     T_RUN(test_order); T_RUN(test_two_writers); T_RUN(test_wrap); T_RUN(test_reads_count);
     T_DONE();

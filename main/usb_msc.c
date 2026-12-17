@@ -26,6 +26,7 @@ static volatile uint32_t s_watch_lba = UINT32_MAX, s_deep_read_ms;   /* READ_TES
 /* What the host has said about letting go (eject, PREVENT/ALLOW) since it last enumerated: the disk gate counts an
  * eject as "the host let go". Written from the TinyUSB task, read by the refresh task: two bools, no lock needed. */
 static dg_host_t s_host;
+static dg_media_t s_media;                    /* a medium change still to report (review-3 I2) */
 static dg_reads_t s_reads;                    /* review-2 I2: reads count in the gate */
 static void vbus_set(bool on);
 
@@ -98,11 +99,19 @@ void usb_msc_vbus(bool on) {
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vid[8], uint8_t pid[16], uint8_t rev[4]) {
     (void)lun; memcpy(vid, "Silbap  ", 8); memcpy(pid, "RemoteStick     ", 16); memcpy(rev, "1.0 ", 4);
 }
-bool tud_msc_test_unit_ready_cb(uint8_t lun) {
-    if (s_state == MSC_NO_MEDIUM) { tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00); return false; }
-    if (s_state == MSC_BUSY)      { tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return false; }
-    return true;
+/* One gate for TEST UNIT READY, READ10 and WRITE10: no medium, busy, or a medium change still to report
+ * (disk_gate.h, review-3 I2). False: the sense is set and the command fails. */
+static bool media_ok(uint8_t lun) {
+    bool ready = s_state == MSC_READY && __atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE);
+    switch (dg_media_gate(&s_media, s_state != MSC_NO_MEDIUM, ready)) {
+    case DG_CMD_NO_MEDIUM: tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x3A, 0x00); return false;
+    case DG_CMD_BUSY:      tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return false;
+    case DG_CMD_CHANGED:   tud_msc_set_sense(lun, SCSI_SENSE_UNIT_ATTENTION, 0x28, 0x00); return false;
+    default:               return true;
+    }
 }
+void usb_msc_media_changed(void) { dg_media_changed(&s_media); }
+bool tud_msc_test_unit_ready_cb(uint8_t lun) { return media_ok(lun); }
 void tud_msc_capacity_cb(uint8_t lun, uint32_t *count, uint16_t *size) {
     (void)lun;
     *count = __atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE) ? s_vol.sectors : 0;
@@ -124,9 +133,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf,
     s_last_read_ms = (uint32_t)(esp_timer_get_time() / 1000);
     dg_host_read(&s_reads, s_last_read_ms);
     if (lba >= s_watch_lba) s_deep_read_ms = s_last_read_ms ? s_last_read_ms : 1;
-    if (s_state != MSC_READY || !__atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE)) {
-        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return -1;
-    }
+    if (!media_ok(lun)) return -1;
     if (offset != 0 || (n % 512) != 0) {          /* 512-byte blocks only: TinyUSB never asks otherwise */
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); return -1;
     }
@@ -150,9 +157,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf,
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buf, uint32_t n) {
     s_last_write_ms = (uint32_t)(esp_timer_get_time() / 1000);
     dg_host_write(&s_host);                       /* a write means the host holds the disk again */
-    if (s_state != MSC_READY || !__atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE)) {
-        tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return -1;
-    }
+    if (!media_ok(lun)) return -1;                /* never an old card's FAT onto a new card */
     if (offset != 0 || (n % 512) != 0) {
         tud_msc_set_sense(lun, SCSI_SENSE_ILLEGAL_REQUEST, 0x21, 0x00); return -1;
     }

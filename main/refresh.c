@@ -303,6 +303,8 @@ static void sd_gone(void) {
     led_state(LED_RED);
 }
 
+static void replug(const char *why);
+
 /* The disk is only served to the host once /sd is mounted: the two views are the same partition. */
 static bool sd_inserted(void) {
     led_state(LED_YELLOW);
@@ -310,9 +312,17 @@ static bool sd_inserted(void) {
     sdcard_lock(); refresh_prepare_sd(); sdcard_unlock();
     const card_vol_t *v = sdcard_volume();
     if (!v) { sdcard_unmount(); return false; }   /* mounted but no window: cannot happen, but never serve garbage */
+    /* Another medium than the one the host last saw (the slot was empty, or held another card): the host must
+     * drop everything it cached of the old one before it writes. The first command answers UNIT ATTENTION
+     * "medium may have changed", and the bus is cycled as for a refresh, for hosts that ignore unit attention.
+     * The old card's state is gone already: sd_gone() unmounted it (FatFs objects of the old mount fail
+     * validation), refresh_prepare_sd() ran this card's own recovery (which forgets the old card's open upload),
+     * and the generation below ends every listing cursor (review-3 I2). */
+    usb_msc_media_changed();
     usb_msc_set_volume(v);
     usb_msc_set_state(MSC_READY);
     ESP_LOGI(TAG, "SD card inserted");
+    replug("another card");
     s_sd_ok = true;
     s_fs_ok = true;
     s_serial = sdcard_volume_serial();
@@ -419,7 +429,11 @@ static void excl_attach(void) {
         if (!s_fs_ok || !s_sd_ok) { s_fs_ok = true; s_sd_ok = true; status_set(false, true); }
         /* The volume now in the slot, also after card preparation wrote a new one: the presence poll compares
          * against this, so a prepared card is not taken for a swap and dropped a second time (review-2 M4). */
-        s_serial = sdcard_volume_serial();
+        {
+            uint32_t ser = sdcard_volume_serial();
+            if (ser != s_serial) usb_msc_media_changed();   /* card preparation wrote a new volume */
+            s_serial = ser;
+        }
         break;
     case RP_ATTACH_BROKEN:
         ESP_LOGW(TAG, "exclusive: re-mount after the change failed: %s", esp_err_to_name(e));

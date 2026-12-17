@@ -59,6 +59,17 @@ typedef struct {
 typedef struct { uint32_t last, burst_start; } dg_reads_t;
 void dg_host_read(dg_reads_t *r, uint32_t now);
 
+/* ---- media change (review-3 I2) ----
+ * The board has no card-detect pin: the refresh task finds a swap by polling (CMD13 fails twice, or the boot
+ * sector's volume serial differs) and calls dg_media_changed() when it serves the new card. The USB callbacks ask
+ * dg_media_gate() before TEST UNIT READY, READ10 and WRITE10: the first command after a change answers UNIT
+ * ATTENTION 06/28/00 ("not ready to ready change, medium may have changed"), once, so the host drops what it
+ * cached of the old card. The refresh task also cycles VBUS, for hosts that ignore unit attention. */
+typedef struct { bool changed; } dg_media_t;
+typedef enum { DG_CMD_OK, DG_CMD_NO_MEDIUM, DG_CMD_BUSY, DG_CMD_CHANGED } dg_cmd_t;
+void dg_media_changed(dg_media_t *m);                                /* refresh task */
+dg_cmd_t dg_media_gate(dg_media_t *m, bool present, bool ready);     /* USB task: consumes the change */
+
 dg_result_t dg_decide(const dg_input_t *in, uint32_t now);
 
 /* How long until a refused DG_BUSY_HOST would pass, for a "try again in N s" hint (0 when not busy). */

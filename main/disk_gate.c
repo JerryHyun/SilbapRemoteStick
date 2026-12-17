@@ -85,3 +85,12 @@ bool dg_writer_give(dg_writer_t *w, uint32_t owner) {
     w->owner = 0;
     return true;
 }
+
+void dg_media_changed(dg_media_t *m) { __atomic_store_n(&m->changed, true, __ATOMIC_RELEASE); }
+
+dg_cmd_t dg_media_gate(dg_media_t *m, bool present, bool ready) {
+    if (!present) return DG_CMD_NO_MEDIUM;
+    if (!ready) return DG_CMD_BUSY;
+    if (__atomic_exchange_n(&m->changed, false, __ATOMIC_ACQ_REL)) return DG_CMD_CHANGED;
+    return DG_CMD_OK;
+}
