@@ -9,6 +9,7 @@
 #include "host/util/util.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
+#include "proto_cmd.h"
 #include "proto_frame.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
@@ -45,7 +46,12 @@ static int slot(uint16_t h) {
     return -1;
 }
 static int count(void) { int n = 0; for (int k = 0; k < MAX_CONN; k++) n += s_c[k].used; return n; }
-static uint16_t payload(const struct conn *c) { return (uint16_t)(c->mtu > 3 ? c->mtu - 3 : 20); }
+/* ATT payload per write or notification: MTU-3, never above the 512-byte attribute value limit (review I9). */
+static uint16_t payload(const struct conn *c) {
+    uint16_t p = (uint16_t)(c->mtu > 3 ? c->mtu - 3 : 20);
+    return p > PC_ATT_MAX ? (uint16_t)PC_ATT_MAX : p;
+}
+#define UNAUTHED_FRAME_MAX 96                /* HELLO and IDENTIFY fit; an unbonded central cannot fill the queue (I5) */
 
 /* A response frame goes out as notifications of at most MTU-3 bytes; the app joins them by the frame's len. */
 static int send_frame(int link, const uint8_t *f, size_t n) {
@@ -94,6 +100,7 @@ static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ct
     size_t body = (size_t)(c->buf[6] | c->buf[7] << 8);
     if (body > PF_MAX_BODY) { (void)applink_cmd(k, c->buf, PF_HDR, 100); c->have = 0; return 0; }   /* BAD_FRAME */
     if (c->have < PF_HDR + body) return 0;
+    if (!c->authed && PF_HDR + body > UNAUTHED_FRAME_MAX) { c->have = 0; return 0; }   /* dropped unqueued */
     (void)applink_cmd(k, c->buf, PF_HDR + body, 100);
     c->have = 0;
     return 0;
@@ -163,12 +170,23 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         s_c[k].handle = ev->connect.conn_handle;
         s_c[k].mtu = 23;
         applink_up(k, send_frame, payload(&s_c[k]), false, NULL);
+        /* A bonded phone that reconnects gets encryption from us: iOS does not re-encrypt by itself (review I15). */
+        {
+            struct ble_gap_conn_desc d;
+            struct ble_store_key_sec key;
+            struct ble_store_value_sec val;
+            if (ble_gap_conn_find(ev->connect.conn_handle, &d) == 0) {
+                memset(&key, 0, sizeof key);
+                key.peer_addr = d.peer_id_addr;
+                if (ble_store_read_peer_sec(&key, &val) == 0) ble_gap_security_initiate(ev->connect.conn_handle);
+            }
+        }
         advertise();                         /* the second connection may come in */
         return 0;
     case BLE_GAP_EVENT_DISCONNECT:
         k = slot(ev->disconnect.conn.conn_handle);
         if (k >= 0) {
-            if (s_c[k].pairing) applink_passkey_result(false, false, NULL, NULL);
+            if (s_c[k].pairing) applink_passkey_result(false, NULL, NULL);   /* cancelled: nothing changes */
             s_c[k].used = false;
             applink_down(k);                 /* an open transfer is aborted and the disk goes back */
         }
@@ -203,11 +221,8 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
                     d.sec_state.encrypted && d.sec_state.authenticated && d.sec_state.bonded;
         peer_of(c->handle, c->peer);
         if (c->pairing) {
-            int st = ev->enc_change.status;
-            bool wrong = st == BLE_HS_SM_US_ERR(BLE_SM_ERR_CONFIRM_MISMATCH) ||
-                         st == BLE_HS_SM_PEER_ERR(BLE_SM_ERR_CONFIRM_MISMATCH) ||
-                         st == BLE_HS_SM_US_ERR(BLE_SM_ERR_PASSKEY) || st == BLE_HS_SM_PEER_ERR(BLE_SM_ERR_PASSKEY);
-            applink_passkey_result(good, wrong, good ? c->peer : NULL, "BLE");
+            /* Wrong code, cancel or timeout: the window is OPEN again and the next attempt gets a new code. */
+            applink_passkey_result(good, good ? c->peer : NULL, "BLE");
             c->pairing = false;
         }
         c->authed = good && applink_bonded(c->peer);
@@ -237,6 +252,36 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
     }
 }
 
+/* NimBLE's bond store is full (review I4, I14). A new bond is persisted only after the passkey check passed (ble_sm.c
+ * persists keys only when the procedure succeeded, before the ENC_CHANGE event): then the least recently used bond
+ * goes, by our table's order. Anything else (no passkey attempt running, a Just Works bond, a CCCD record) is
+ * refused, so a stranger can never push a bond out. */
+static int store_status(struct ble_store_status_event *ev, void *arg) {
+    (void)arg;
+    if (ev->event_code == BLE_STORE_EVENT_FULL) return 0;
+    if (ev->event_code != BLE_STORE_EVENT_OVERFLOW) return BLE_HS_EUNKNOWN;
+    int t = ev->overflow.obj_type;
+    if (t != BLE_STORE_OBJ_TYPE_OUR_SEC && t != BLE_STORE_OBJ_TYPE_PEER_SEC) return BLE_HS_ESTORE_CAP;
+    const ble_addr_t *who = &ev->overflow.value->sec.peer_addr;
+    bool pairing = false;
+    for (int k = 0; k < MAX_CONN; k++) {
+        struct ble_gap_conn_desc d;
+        if (s_c[k].used && s_c[k].pairing && ble_gap_conn_find(s_c[k].handle, &d) == 0 &&
+            !ble_addr_cmp(&d.peer_id_addr, who))
+            pairing = true;
+    }
+    uint8_t nc[7] = { who->type }, victim[7];
+    memcpy(nc + 1, who->val, 6);
+    if (!pairing || !applink_make_room(nc, victim)) return BLE_HS_ESTORE_CAP;
+    ble_addr_t a = { .type = victim[0] };
+    memcpy(a.val, victim + 1, 6);
+    ble_store_util_delete_peer(&a);
+    return 0;                                 /* NimBLE retries the write */
+}
+
+/* The window opened or closed: the scan response's "pairing open" flag follows at once (review I13). */
+void ble_link_adv_refresh(void) { if (ble_hs_synced()) advertise(); }
+
 static void on_sync(void) {
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &s_own_addr_type);
@@ -261,11 +306,13 @@ void ble_link_start(void) {
     if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE init failed: the app link is off"); return; }
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.store_status_cb = store_status;
     ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;   /* passkey shown on the LCD, typed on the phone */
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_mitm = 1;
     ble_hs_cfg.sm_sc = 1;                             /* LE Secure Connections */
+    ble_hs_cfg.sm_sc_only = 1;                        /* no legacy pairing */
+    ble_hs_cfg.sm_sec_lvl = 4;                        /* SC + MITM: a request without MITM is refused (I14) */
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     char id[STICK_ID_LEN + 1];

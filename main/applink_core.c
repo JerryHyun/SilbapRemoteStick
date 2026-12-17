@@ -1,0 +1,254 @@
+#include "applink_core.h"
+#include <string.h>
+
+static const alc_env_t *E;
+static pc_store_t *S;
+static pw_t s_win;
+static bond_table_t s_bonds;
+static char s_name[PC_NAME_MAX + 1];
+static uint32_t s_identify_until;
+static uint8_t s_unpair_after[7];                         /* FORGET_ME: deleted after the response went out (M1) */
+static bool s_unpair_pending;
+static bool s_identify;
+
+static struct {
+    bool up;
+    uint32_t gen;
+    al_send_fn send;
+    pc_link_t l;
+    uint8_t peer[7];
+} s_links[AL_LINKS];
+
+static void lk(void) { if (E->lock) E->lock(); }
+static void ul(void) { if (E->unlock) E->unlock(); }
+static uint32_t now(void) { return E->now_ms(); }
+static void save(void) { if (E->save_bonds) E->save_bonds(&s_bonds); }
+static bool is_ble(const uint8_t a[7]) { return a[0] != BT_USB_TYPE; }
+
+/* ---- window and bonds ---- */
+void alc_window_open(void) { lk(); pw_open(&s_win, now()); ul(); }
+bool alc_window_is_open(void) { lk(); bool o = pw_is_open(&s_win); ul(); return o; }
+
+bool alc_passkey_start(uint32_t *passkey) {
+    lk();
+    bool ok = pw_passkey_start(&s_win, now(), E->random32());
+    if (ok) *passkey = s_win.passkey;
+    ul();
+    return ok;
+}
+
+void alc_passkey_result(bool ok, const uint8_t peer[7], const char *platform) {
+    bond_t ev;
+    bool did = false;
+    lk();
+    if (ok && peer) {
+        bt_add(&s_bonds, peer, platform, &ev, &did);      /* evicts the LRU only now, for a bond that exists */
+        save();
+    }
+    pw_passkey_result(&s_win, now(), ok && peer);
+    ul();
+    if (did && is_ble(ev.addr) && E->unpair) E->unpair(ev.addr);
+}
+
+bool alc_make_room(const uint8_t newcomer[7], uint8_t victim[7]) {
+    lk();
+    int i = -1;
+    if (s_win.st == PW_PASSKEY && bt_find(&s_bonds, newcomer) < 0) i = bt_lru(&s_bonds, true);
+    if (i >= 0) {
+        memcpy(victim, s_bonds.b[i].addr, 7);
+        bt_remove(&s_bonds, victim);
+        save();
+    }
+    ul();
+    return i >= 0;
+}
+
+bool alc_bonded(const uint8_t peer[7]) {
+    lk();
+    bool b = bt_touch(&s_bonds, peer) >= 0;
+    if (b) save();                                        /* the LRU order survives a restart (review M7) */
+    ul();
+    return b;
+}
+
+int alc_bond_count(void) { lk(); int n = bt_count(&s_bonds); ul(); return n; }
+
+bool alc_app_key_at(int i, uint8_t peer[7], uint8_t key[32]) {
+    if (i < 0 || i >= PAIR_MAX_BONDS) return false;
+    lk();
+    bool ok = s_bonds.b[i].used && s_bonds.b[i].has_key;
+    if (ok) { memcpy(peer, s_bonds.b[i].addr, 7); memcpy(key, s_bonds.b[i].app_key, 32); }
+    ul();
+    return ok;
+}
+
+void alc_forget_everything(void) { lk(); bt_clear(&s_bonds); ul(); }
+const bond_table_t *alc_bonds(void) { return &s_bonds; }
+
+/* ---- device services the protocol reaches ---- */
+static bool svc_window_open(void *c) { (void)c; return alc_window_is_open(); }
+static void svc_identify(void *c) { (void)c; s_identify_until = now() + 3000u; s_identify = true; }
+static proto_result_t svc_set_name(void *c, const char *name) {
+    (void)c;
+    if (E->save_name && !E->save_name(name)) return PR_INTERNAL;
+    strncpy(s_name, name, PC_NAME_MAX);
+    s_name[PC_NAME_MAX] = 0;
+    return PR_OK;
+}
+static uint16_t svc_open_pairing(void *c) {
+    (void)c;
+    lk();
+    pw_open(&s_win, now());
+    uint16_t s = (uint16_t)pw_seconds_left(&s_win, now());
+    ul();
+    return s;
+}
+static proto_result_t svc_forget_me(void *c, void *peer) {
+    (void)c;
+    if (!peer) return PR_NOT_FOUND;
+    lk();
+    bool had = bt_remove(&s_bonds, peer);
+    if (had) save();
+    ul();
+    if (had && is_ble(peer)) { memcpy(s_unpair_after, peer, 7); s_unpair_pending = true; }
+    return had ? PR_OK : PR_NOT_FOUND;
+}
+static proto_result_t svc_forget_all(void *c) {
+    (void)c;
+    lk();
+    bt_clear(&s_bonds);
+    save();
+    pw_open(&s_win, now());
+    ul();
+    if (E->unpair_all) E->unpair_all();
+    return PR_OK;
+}
+/* peer NULL: the USB setup channel (inside the window only, pc_handle). There is no BLE bond to attach the key to, so
+ * the key gets a bond of its own: type 0xFF + 6 random bytes, platform "USB" (design 5.7; review I16). */
+static proto_result_t svc_app_key(void *c, void *peer, const uint8_t key[32]) {
+    (void)c;
+    uint8_t usb_addr[7];
+    bond_t ev;
+    bool did = false;
+    lk();
+    if (!peer) {
+        usb_addr[0] = BT_USB_TYPE;
+        E->fill_random(usb_addr + 1, 6);
+        bt_add(&s_bonds, usb_addr, "USB", &ev, &did);
+        peer = usb_addr;
+    }
+    int i = bt_find(&s_bonds, peer);
+    if (i >= 0) { memcpy(s_bonds.b[i].app_key, key, 32); s_bonds.b[i].has_key = true; }
+    if (i >= 0 || did) save();
+    ul();
+    if (did && is_ble(ev.addr) && E->unpair) E->unpair(ev.addr);   /* the LRU bond that made room */
+    return i >= 0 ? PR_OK : PR_NOT_PAIRED;
+}
+static uint8_t svc_bond_count(void *c) { (void)c; return (uint8_t)alc_bond_count(); }
+
+void alc_init(const alc_env_t *env, pc_store_t *store, const bond_table_t *bonds, const char *name) {
+    E = env;
+    S = store;
+    pw_init(&s_win);
+    if (bonds) s_bonds = *bonds; else bt_init(&s_bonds);
+    s_name[0] = 0;
+    if (name) { strncpy(s_name, name, PC_NAME_MAX); s_name[PC_NAME_MAX] = 0; }
+    memset(s_links, 0, sizeof s_links);
+    s_identify = false;
+    pc_reset();
+    store->name = s_name;
+    store->window_open = svc_window_open;
+    store->identify = svc_identify;
+    store->set_name = svc_set_name;
+    store->open_pairing = svc_open_pairing;
+    store->forget_me = svc_forget_me;
+    store->forget_all = svc_forget_all;
+    store->app_key_set = svc_app_key;
+    store->bond_count = svc_bond_count;
+    if (bt_count(&s_bonds) == 0) pw_open(&s_win, now());  /* a new stick starts paired-to-nobody and open (D7) */
+}
+
+/* ---- links ---- */
+static bool live_gen(int k, uint32_t gen) { return k >= 0 && k < AL_LINKS && s_links[k].up && s_links[k].gen == gen; }
+static pc_link_kind_t kind_of(int k) {
+    return k == AL_LINK_USB ? PC_LINK_USB : k == AL_LINK_WIFI ? PC_LINK_WIFI : PC_LINK_BLE;
+}
+
+void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool authed, const uint8_t peer[7]) {
+    if (k < 0 || k >= AL_LINKS) return;
+    if (s_links[k].up) pc_link_end(S, &s_links[k].l);    /* a missed DOWN: the old transfer ends here */
+    s_links[k].up = true;
+    s_links[k].gen = gen;
+    s_links[k].send = send;
+    pc_link_init(&s_links[k].l, authed, mtu_payload);
+    s_links[k].l.kind = kind_of(k);
+    memset(s_links[k].peer, 0, 7);
+    if (peer) memcpy(s_links[k].peer, peer, 7);
+    /* The bonded peer: a Wi-Fi session's key owner, a BLE bond once encrypted; never on the USB channel (I16). */
+    s_links[k].l.peer = peer && k != AL_LINK_USB ? s_links[k].peer : NULL;
+}
+
+void alc_down(int k, uint32_t gen) {
+    if (!live_gen(k, gen)) return;
+    pc_link_end(S, &s_links[k].l);                       /* an open transfer is aborted: temp deleted, disk given back */
+    s_links[k].up = false;
+}
+
+void alc_auth(int k, uint32_t gen, bool authed, const uint8_t peer[7], uint16_t mtu_payload) {
+    if (!live_gen(k, gen)) return;
+    s_links[k].l.authed = authed;
+    if (peer) { memcpy(s_links[k].peer, peer, 7); s_links[k].l.peer = k != AL_LINK_USB ? s_links[k].peer : NULL; }
+    if (mtu_payload) s_links[k].l.mtu_payload = mtu_payload;
+}
+
+void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
+    static uint8_t out[PF_HDR + PF_MAX_BODY];
+    if (!live_gen(k, gen)) return;                       /* queued by a connection that has ended (I5) */
+    size_t r = pc_handle(S, &s_links[k].l, frame, n, now(), out, sizeof out);
+    if (r && s_links[k].send) s_links[k].send(k, out, r);
+    if (s_unpair_pending) {                              /* NimBLE's unpair ends the connection: answer first */
+        s_unpair_pending = false;
+        if (E->unpair) E->unpair(s_unpair_after);
+    }
+}
+
+static void notify_ack(int k) {
+    uint8_t f[PF_HDR + 6];
+    f[PF_HDR] = PC_NOTIFY_SEND_ACK;
+    f[PF_HDR + 1] = s_links[k].l.x.id;
+    uint32_t have = s_links[k].l.x.have;
+    for (int i = 0; i < 4; i++) f[PF_HDR + 2 + i] = (uint8_t)(have >> (8 * i));
+    pf_encode_hdr(f, sizeof f, PF_OP_NOTIFY, 0, 0, 0, 6);
+    if (s_links[k].send) s_links[k].send(k, f, sizeof f);
+}
+
+void alc_data(int k, uint32_t gen, const uint8_t *data, size_t n) {
+    if (!live_gen(k, gen)) return;
+    if (pc_data(S, &s_links[k].l, data, n, now())) notify_ack(k);
+}
+
+void alc_tick(void) {
+    uint32_t t = now();
+    for (int k = 0; k < AL_LINKS; k++) if (s_links[k].up) (void)pc_tick(S, &s_links[k].l, t);
+    lk();
+    pw_tick(&s_win, t);
+    ul();
+    if (s_identify && (int32_t)(t - s_identify_until) >= 0) s_identify = false;
+}
+
+const pc_link_t *alc_link(int k) { return k >= 0 && k < AL_LINKS && s_links[k].up ? &s_links[k].l : NULL; }
+
+void alc_view(alc_view_t *v) {
+    memset(v, 0, sizeof *v);
+    lk();
+    v->win = s_win;
+    ul();
+    v->identify = s_identify;
+    for (int k = 0; k < AL_LINKS; k++) {
+        if (s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
+            v->receiving = true;
+            v->percent = xfer_percent(&s_links[k].l.x);
+            break;
+        }
+    }
+}

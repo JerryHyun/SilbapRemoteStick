@@ -27,10 +27,12 @@ bool applink_data(int link, const uint8_t *data, size_t n);
 void     applink_window_open(void);                 /* BOOT 2 s, OPEN_PAIRING, FORGET_ALL, first boot */
 bool     applink_window_is_open(void);
 bool     applink_passkey_start(uint32_t *passkey);  /* a central starts pairing: false = refuse it */
-void     applink_passkey_result(bool ok, bool wrong, const uint8_t peer[7], const char *platform);
+void     applink_passkey_result(bool ok, const uint8_t peer[7], const char *platform);   /* ok: authenticated + bonded */
+/* NimBLE's bond store overflowed while persisting a pairing that passed its passkey: evict the LRU BLE bond.
+ * victim: delete it from NimBLE's store. False: refuse the write (no attempt running, or a known peer). */
+bool     applink_make_room(const uint8_t newcomer[7], uint8_t victim[7]);
 bool     applink_bonded(const uint8_t peer[7]);     /* known bond: marks it used */
 int      applink_bond_count(void);
-bool     applink_app_key(const uint8_t peer[7], uint8_t key[32]);   /* Wi-Fi handshake: the key of a bond */
 /* For the Wi-Fi transport: walks every bond with an app key; returns false at the end. */
 bool     applink_app_key_at(int i, uint8_t peer[7], uint8_t key[32]);
 void     applink_factory_reset(void);               /* bonds and window (the button's 15 s) */

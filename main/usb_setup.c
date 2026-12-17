@@ -37,8 +37,10 @@ static void on_rx(int itf, cdcacm_event_t *ev) {
         if (s_have < sizeof s_buf) s_buf[s_have++] = tmp[i];
         if (s_have >= PF_HDR) {
             size_t len = (size_t)(s_buf[6] | s_buf[7] << 8);
-            if (len > PF_MAX_BODY) { applink_cmd(AL_LINK_USB, s_buf, PF_HDR, 100); s_have = 0; continue; }
-            if (s_have == PF_HDR + len) { applink_cmd(AL_LINK_USB, s_buf, s_have, 1000); s_have = 0; }
+            /* wait 0: never stall the TinyUSB task (and with it the machine's READ10/WRITE10); a full queue drops
+             * the frame and the app times out and asks again (review I16) */
+            if (len > PF_MAX_BODY) { applink_cmd(AL_LINK_USB, s_buf, PF_HDR, 0); s_have = 0; continue; }
+            if (s_have == PF_HDR + len) { applink_cmd(AL_LINK_USB, s_buf, s_have, 0); s_have = 0; }
         }
     }
 }

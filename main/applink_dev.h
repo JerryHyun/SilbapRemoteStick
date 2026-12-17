@@ -7,6 +7,7 @@
 pc_store_t *applink_store(void);
 void        applink_dev_unpair(const uint8_t addr[7]);   /* BLE: delete this peer's bond from NimBLE's store */
 void        applink_dev_unpair_all(void);
+void        applink_dev_adv_refresh(void);               /* BLE: re-set the "pairing open" advertising flag */
 uint64_t    applink_dev_free_bytes(void);
 uint8_t     applink_dev_card_state(void);                /* design 5.6 */
 const char *applink_dev_version(void);

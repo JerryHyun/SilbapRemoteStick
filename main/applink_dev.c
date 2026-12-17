@@ -13,6 +13,7 @@
 
 void applink_dev_unpair(const uint8_t addr[7]) { ble_link_unpair(addr); }
 void applink_dev_unpair_all(void) { ble_link_unpair_all(); }
+void applink_dev_adv_refresh(void) { ble_link_adv_refresh(); }
 
 uint64_t applink_dev_free_bytes(void) {
     uint64_t total = 0, fr = 0;

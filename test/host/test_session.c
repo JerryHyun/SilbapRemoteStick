@@ -132,10 +132,10 @@ static void connect(dev_t_ *d, uint8_t tag) {
 /* LE Secure Connections passkey pairing as the BLE glue drives pairing.c: the user types what the LCD shows. */
 static bool pair(dev_t_ *d, bool type_right) {
     if (!pw_passkey_start(&window, now_ms, 123456)) return false;
-    if (!type_right) { pw_passkey_result(&window, now_ms, false, true); return false; }
+    if (!type_right) { pw_passkey_result(&window, now_ms, false); return false; }
     bond_t ev; bool did;
     bt_add(&bonds, d->addr, "iPad", &ev, &did);
-    pw_passkey_result(&window, now_ms, true, false);
+    pw_passkey_result(&window, now_ms, true);
     d->l.authed = true;
     return true;
 }
@@ -406,7 +406,8 @@ static void j_second_device(void) {
     T_CHECK(attached);
 }
 
-/* Bonds: the 9th device evicts the least recently used; three wrong passkeys lock pairing for 30 s. */
+/* Bonds: the 9th device evicts the least recently used; wrong codes never lock (owner, 2026-12-17): the window stays
+ * open and the next attempt pairs. (applink_core's own pairing rules: test_applink.c.) */
 static void j_bonds_and_lockout(void) {
     boot();
     dev_t_ d[9];
@@ -419,12 +420,8 @@ static void j_bonds_and_lockout(void) {
     T_CHECK(bt_find(&bonds, d[0].addr) >= 0);
     dev_t_ x; connect(&x, 50); pw_open(&window, now_ms);
     T_CHECK(!pair(&x, false)); T_CHECK(!pair(&x, false)); T_CHECK(!pair(&x, false));
-    T_EQ_INT(window.st, PW_LOCKED);
-    pw_open(&window, now_ms);                                    /* the button does not shorten the lock */
-    T_EQ_INT(window.st, PW_LOCKED);
-    now_ms += PAIR_LOCK_MS; pw_tick(&window, now_ms);
-    T_EQ_INT(window.st, PW_CLOSED);
-    pw_open(&window, now_ms); T_CHECK(pair(&x, true));
+    T_EQ_INT(window.st, PW_OPEN);
+    T_CHECK(pair(&x, true));
 }
 
 /* FORGET_ME removes this device's bond; FORGET_ALL removes all and opens the window; factory reset = same + NVS. */
