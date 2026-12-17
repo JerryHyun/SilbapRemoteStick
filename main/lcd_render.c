@@ -30,8 +30,9 @@ typedef struct {
     int lw, lh;          /* logical size */
 } cv_t;
 
-static void put(const cv_t *c, int x, int y, uint16_t col) {
-    if ((unsigned)x >= (unsigned)c->lw || (unsigned)y >= (unsigned)c->lh) return;
+/* Maps a logical pixel to its panel pixel; false when it is off the canvas or outside this call's band. */
+static int map(const cv_t *c, int x, int y, int *ox, int *oy) {
+    if ((unsigned)x >= (unsigned)c->lw || (unsigned)y >= (unsigned)c->lh) return 0;
     int px, py;
     switch (c->rot) {
     case 1:  px = LCD_PANEL_W - 1 - y; py = x; break;                       /* portrait, top towards the right */
@@ -40,8 +41,15 @@ static void put(const cv_t *c, int x, int y, uint16_t col) {
     default: px = x; py = y; break;
     }
     py -= c->row0;
-    if ((unsigned)py >= (unsigned)c->rows) return;
-    c->buf[py * LCD_PANEL_W + px] = col;
+    if ((unsigned)py >= (unsigned)c->rows) return 0;
+    *ox = px;
+    *oy = py;
+    return 1;
+}
+
+static void put(const cv_t *c, int x, int y, uint16_t col) {
+    int px, py;
+    if (map(c, x, y, &px, &py)) c->buf[py * LCD_PANEL_W + px] = col;
 }
 
 static void rect(const cv_t *c, int x, int y, int w, int h, uint16_t col) {
@@ -61,6 +69,8 @@ static void sector(const cv_t *c, int cx, int cy, int ro, int ri, int a0, int a1
         for (int i = -ro; i <= ro; i++) {
             int d2 = i * i + j * j;
             if (d2 > ro * ro || d2 < ri * ri) continue;
+            int qx, qy;
+            if (!map(c, cx + i, cy + j, &qx, &qy)) continue;      /* not in this band: skip the atan2f */
             float a = atan2f((float)i, (float)-j) * (180.0f / 3.14159265f);   /* 0 = up, clockwise */
             if (a < 0) a += 360.0f;
             if ((a >= (float)a0 && a <= (float)a1) || (a + 360.0f >= (float)a0 && a + 360.0f <= (float)a1))
