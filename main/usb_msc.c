@@ -9,6 +9,7 @@
 #include "tusb_console.h"
 #endif
 #include "usb_msc.h"
+#include "stack_mark.h"
 #include "usb_setup.h"
 #include "disk_gate.h"
 #include "netif.h"
@@ -173,6 +174,7 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
         tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x03, 0x0C);   /* WRITE ERROR */
         return -1;
     }
+    stack_mark("after a WRITE10");               /* review-3 M1: the card I/O runs on TinyUSB's task */
     return (int32_t)n;
 }
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const cmd[16], void *buf, uint16_t n) {

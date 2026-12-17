@@ -36,10 +36,12 @@ TASKS = {
     "refresh": ("refresh.c:refresh_task", 8192, "main/refresh.c xTaskCreatePinnedToCore"),
     "applink": ("applink.c:task", 8192, "main/applink.c APPLINK_STACK"),
     "wifilink": ("wifi_link.c:task", 6144, "main/wifi_link.c xTaskCreatePinnedToCore"),
+    # USB MSC: READ10/WRITE10 run the card I/O (and the metadata journal's flush) on TinyUSB's task
+    "TinyUSB": ("tusb_tasks.c:tusb_device_task", None, "CONFIG_TINYUSB_TASK_STACK_SIZE"),
 }
 
 # Files whose functions are "storage": a chain counts when it reaches one of them.
-STORAGE = ("main/fcommit.c", "main/fsio_ff.c", "main/fsops.c", "main/store_fs.c", "fatfs/src/ff.c",
+STORAGE = ("main/fcommit.c", "main/mjournal.c", "main/usb_msc.c", "main/fsio_ff.c", "main/fsops.c", "main/store_fs.c", "fatfs/src/ff.c",
            "fatfs/vfs/vfs_fat.c", "fatfs/vfs/vfs_fat_sdmmc.c", "fatfs/diskio/diskio.c",
            "fatfs/diskio/diskio_sdmmc.c", "fatfs/diskio/diskio_wl.c", "sdmmc/sdmmc_cmd.c", "sdmmc/sdmmc_common.c",
            "esp_driver_sdmmc/src/sdmmc_transaction.c", "esp_driver_sdmmc/src/sdmmc_host.c", "main/sdcard.c",
@@ -56,30 +58,31 @@ INDIRECT = {
     "fsops.c:rm_tree": [], "fs_upload_read_back": ["store_fs.c:crc_step"],
     "fsio_list": ["fcommit.c:rem_fn"],
     "store_fs.c:lk": ["sdcard_lock"], "store_fs.c:ul": ["sdcard_unlock"],
-    "store_fs.c:generation": ["applink_dev.c:generation", "refresh_generation"],
-    "store_fs.c:space": ["applink_dev.c:total_bytes", "applink_dev.c:free_bytes"],
+    "store_fs.c:generation": ["refresh_generation"],
+    "store_fs.c:space": ["applink.c:total_bytes", "applink.c:free_bytes"],
     "store_fs.c:up_commit": ["store_fs.c:crc_step"],
     # proto_cmd calls the store through pc_store_t (store_fs_bind) and the card through applink_dev
     "proto_cmd.c:": ["store_fs.c:dir_open", "store_fs.c:dir_next", "store_fs.c:dir_close", "store_fs.c:do_stat",
                      "store_fs.c:claim", "store_fs.c:release", "store_fs.c:do_remove", "store_fs.c:do_move",
                      "store_fs.c:up_begin", "store_fs.c:up_write", "store_fs.c:up_commit", "store_fs.c:up_abort",
-                     "store_fs.c:generation", "store_fs.c:space", "applink_dev.c:card_prepare",
-                     "applink_dev.c:read_test", "applink_dev.c:card_info"],
+                     "store_fs.c:generation", "store_fs.c:space", "card_prep.c:prepare",
+                     "card_prep.c:read_test", "card_prep.c:info"],
     "pc_handle": ["store_fs.c:dir_open", "store_fs.c:dir_next", "store_fs.c:dir_close", "store_fs.c:do_stat",
                   "store_fs.c:claim", "store_fs.c:release", "store_fs.c:do_remove", "store_fs.c:do_move",
                   "store_fs.c:up_begin", "store_fs.c:up_write", "store_fs.c:up_commit", "store_fs.c:up_abort",
-                  "store_fs.c:generation", "store_fs.c:space", "applink_dev.c:card_prepare"],
+                  "store_fs.c:generation", "store_fs.c:space", "card_prep.c:prepare"],
     "pc_tick": ["store_fs.c:up_abort"], "pc_link_end": ["store_fs.c:up_abort"],
     "listing.c:": ["store_fs.c:dir_open", "store_fs.c:dir_next", "store_fs.c:dir_close"],
-    # FatFs disk I/O: diskio.c dispatches to the registered driver
-    "ff_disk_read": ["diskio_sdmmc.c:ff_sdmmc_read", "diskio_wl.c:ff_wl_read"],
-    "ff_disk_write": ["diskio_sdmmc.c:ff_sdmmc_write", "diskio_wl.c:ff_wl_write"],
-    "ff_disk_ioctl": ["diskio_sdmmc.c:ff_sdmmc_ioctl", "diskio_wl.c:ff_wl_ioctl"],
-    "ff_disk_status": ["diskio_sdmmc.c:ff_sdmmc_status", "diskio_wl.c:ff_wl_status"],
-    "ff_disk_initialize": ["diskio_sdmmc.c:ff_sdmmc_initialize", "diskio_wl.c:ff_wl_initialize"],
+    # FatFs disk I/O: diskio.c dispatches to the driver sdcard.c registers (s_vol_impl: card window or wear levelling)
+    "ff_disk_read": ["sdcard.c:vol_read"], "ff_disk_write": ["sdcard.c:vol_write"],
+    "ff_disk_ioctl": ["sdcard.c:vol_ioctl"], "ff_disk_status": ["sdcard.c:vol_status"],
+    "ff_disk_initialize": ["sdcard.c:vol_initialize"],
     # sdmmc_command_t.volt_switch_cb: set only by sdmmc_sd.c for UHS-I
     "handle_voltage_switch_stage2": ["sdmmc_sd.c:sdmmc_init_sd_uhs1_volt_sw_cb"],
-    "sd_pwr_ctrl_set_io_voltage": ["sd_pwr_ctrl_by_on_chip_ldo.c:s_ldo_set_voltage"],
+    "sd_pwr_ctrl_set_io_voltage": [],   # no power-control driver is linked (no UHS-I on this board)
+    # the metadata journal's device (sdcard.c binds it to the card)
+    "mjournal.c:dev_read": ["sdcard.c:mj_dev_read"], "mjournal.c:dev_write": ["sdcard.c:mj_dev_write"],
+    "mjournal.c:dev_sync": ["sdcard.c:mj_dev_sync"],
 }
 
 # Frames for functions with neither a .ci nor an `entry` in the ELF (ROM). Bytes.
@@ -99,13 +102,16 @@ def short(title):
     return title
 
 
-def load(build):
+def load(build, linked):
+    """The .ci files of the objects that were linked: an object whose global functions are all missing from the ELF
+    (a library member the linker did not pull, e.g. esp_tinyusb's own MSC storage, whose callbacks this project
+    overrides) would otherwise lend its edges to the real functions of the same name."""
     frames, qual, files, edges = {}, {}, {}, {}
     for root, _, names in os.walk(build):
         for n in names:
             if not n.endswith(".ci"):
                 continue
-            src = None
+            nodes, es = [], []
             with open(os.path.join(root, n), errors="replace") as f:
                 for line in f:
                     m = NODE.match(line)
@@ -113,15 +119,21 @@ def load(build):
                         t, label = m.group(1), m.group(2)
                         s = SIZE.search(label)
                         if s:
-                            k = short(t)
-                            frames[k] = max(frames.get(k, 0), int(s.group(1)))
-                            qual[k] = s.group(2)
-                            files[k] = label.split("\\n")[1].rsplit(":", 2)[0] if "\\n" in label else ""
+                            src = label.split("\\n")[1].rsplit(":", 2)[0] if "\\n" in label else ""
+                            nodes.append((short(t), int(s.group(1)), s.group(2), src))
                         continue
                     m = EDGE.match(line)
                     if m:
-                        a, b = short(m.group(1)), short(m.group(2))
-                        edges.setdefault(a, set()).add(b)
+                        es.append((short(m.group(1)), short(m.group(2))))
+            gl = [k for k, _, _, _ in nodes if ":" not in k]
+            if linked and gl and not any(k in linked for k in gl):
+                continue
+            for k, size, q, src in nodes:
+                frames[k] = max(frames.get(k, 0), size)
+                qual[k] = q
+                files[k] = src
+            for a, b in es:
+                edges.setdefault(a, set()).add(b)
     return frames, qual, files, edges
 
 
@@ -131,26 +143,27 @@ def elf_frames(build):
     for n in os.listdir(build):
         if n.endswith(".elf"):
             elf = os.path.join(build, n)
-    out = {}
+    out, names = {}, set()
     if not elf:
-        return out
+        return out, names
     tool = "xtensa-esp32s3-elf-objdump"
     try:
         txt = subprocess.run([tool, "-d", "--no-show-raw-insn", elf], capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
-        return out
+        return out, names
     cur = None
     for line in txt.splitlines():
         m = re.match(r'^[0-9a-f]+ <([^>]+)>:$', line)
         if m:
             cur = m.group(1)
+            names.add(cur)
             continue
         if cur is not None and line.strip():
             m = re.search(r'\bentry\s+a1,\s*(\d+)', line)
             if m:
                 out[cur] = int(m.group(1))
             cur = None
-    return out
+    return out, names
 
 
 def main():
@@ -159,11 +172,11 @@ def main():
         return 2
     build = sys.argv[1]
     show = int(sys.argv[sys.argv.index("--show") + 1]) if "--show" in sys.argv else 1
-    frames, qual, files, edges = load(build)
+    elf, linked = elf_frames(build)
+    frames, qual, files, edges = load(build, linked)
     if not frames:
         print("stack_gate: no .ci files in %s (is -fcallgraph-info=su set in CMakeLists.txt?)" % build)
         return 2
-    elf = elf_frames(build)
     globals_ = {k for k in frames if ":" not in k}
 
     def is_storage(fn):
@@ -176,6 +189,7 @@ def main():
                 "sdmmc_host_do_transaction", "sdmmc_host_deinit_slot", "sdmmc_host_deinit", "sdmmc_host_io_int_enable",
                 "sdmmc_host_io_int_wait", "sdmmc_host_get_real_freq", "sdmmc_host_set_input_delay",
                 "sdmmc_host_check_buffer_alignment", "sdmmc_host_is_slot_set_to_uhs1"]   # SDMMC_HOST_DEFAULT()
+    usb_fns = sorted(k for k in frames if k.split(":")[-1].startswith(("mscd_", "cdcd_", "tud_msc_")))
     sd_files = ("components/sdmmc/", "components/esp_driver_sdmmc/", "main/sdcard.c")
 
     def resolve(src, tgt):
@@ -185,6 +199,9 @@ def main():
                     return [t for t in targets], True
             if any(s in files.get(src, "") for s in sd_files):
                 return host_fns, True
+            # TinyUSB's device stack calls its class drivers through a table (usbd.c): every class driver entry
+            if "tinyusb/src/device/" in files.get(src, "") or "tinyusb/src/class/" in files.get(src, ""):
+                return usb_fns, True
             return None, True
         return [tgt], False
 
@@ -245,6 +262,9 @@ def main():
                     unresolved_elsewhere.add(fn)
                 continue
             for t in targets:
+                if indirect and node_key(t) not in frames and t.split(":")[-1] not in elf:
+                    problems.append("INDIRECT target %s of %s is not in the build (update INDIRECT)" % (t, fn))
+                    continue
                 d, p, st = walk(node_key(t), stack + [fn])
                 cand = (d, p, st)
                 if st and (best_s is None or d > best_s[0]):
