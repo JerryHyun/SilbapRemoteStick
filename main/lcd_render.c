@@ -266,6 +266,42 @@ static void two_lines(const cv_t *c, const char *id, int top, int sx, int sy, ui
     text_c(c, c->lw / 2, top + CAP_H * sy + gap, b, sx, sy, col);
 }
 
+/* ---- the connection code scene: its layout is a function of its own, so a test can check the boxes ---- */
+
+#define LOCK_W  14
+#define CODE_SX 3
+#define CODE_SY 4
+
+static void code_groups(const lcd_scene_t *s, char g1[4], char g2[4]) {
+    char b[8];
+    snprintf(b, sizeof b, "%06u", (unsigned)(s->value % 1000000u));
+    memcpy(g1, b, 3); g1[3] = 0;
+    memcpy(g2, b + 3, 3); g2[3] = 0;
+}
+
+/* The padlock's drawn box for lock(): its top at ty, centred on cx (mirrors lock()'s own arithmetic). */
+static lcd_box_t lock_box(int cx, int ty, int w) {
+    int ro = w * 3 / 10 + 1, bh = w * 3 / 4, ah = ro + w / 8;
+    lcd_box_t b = { cx - w / 2, ty, w, ah + bh };
+    return b;
+}
+
+void lcd_code_layout(const lcd_scene_t *s, lcd_code_layout_t *o) {
+    int portrait = s->rot & 1;
+    int W = portrait ? LCD_PANEL_H : LCD_PANEL_W, cx = W / 2;
+    char g1[4], g2[4];
+    code_groups(s, g1, g2);
+    int w1 = text_w(g1, CODE_SX), w2 = text_w(g2, CODE_SX), h = CAP_H * CODE_SY;
+    o->lock = lock_box(cx, portrait ? 4 : 1, LOCK_W);
+    if (portrait) {
+        lcd_box_t g1b = { cx - w1 / 2, 36, w1, h }, g2b = { cx - w2 / 2, 88, w2, h }, bb = { 8, 144, 64, 8 };
+        o->grp[0] = g1b; o->grp[1] = g2b; o->bar = bb;
+    } else {
+        lcd_box_t g1b = { cx - 36 - w1 / 2, 23, w1, h }, g2b = { cx + 36 - w2 / 2, 23, w2, h }, bb = { 10, 67, 140, 8 };
+        o->grp[0] = g1b; o->grp[1] = g2b; o->bar = bb;
+    }
+}
+
 static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
     int L = c->lw > c->lh;              /* landscape */
     int W = c->lw, H = c->lh, cx = W / 2, cy = H / 2;
@@ -297,23 +333,17 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         }
         break;
 
-    case SC_CODE:
-        snprintf(b, sizeof b, "%06u", (unsigned)(s->value % 1000000u));
-        {
-            char g1[4] = { b[0], b[1], b[2], 0 }, g2[4] = { b[3], b[4], b[5], 0 };
-            if (L) {
-                lock(c, cx, 1, 16, C_WHITE);
-                text_c(c, cx - 36, 22, g1, 3, 4, C_WHITE);
-                text_c(c, cx + 36, 22, g2, 3, 4, C_WHITE);
-                bar(c, 10, 68, 140, 9, s->ring, C_BLUE);
-            } else {
-                lock(c, cx, 4, 16, C_WHITE);
-                text_c(c, cx, 36, g1, 3, 4, C_WHITE);
-                text_c(c, cx, 88, g2, 3, 4, C_WHITE);
-                bar(c, 8, 144, 64, 9, s->ring, C_BLUE);
-            }
-        }
+    case SC_CODE: {
+        lcd_code_layout_t cl;
+        char g1[4], g2[4];
+        lcd_code_layout(s, &cl);
+        code_groups(s, g1, g2);
+        lock(c, cl.lock.x + cl.lock.w / 2, cl.lock.y, LOCK_W, C_WHITE);
+        text(c, cl.grp[0].x, cl.grp[0].y, g1, CODE_SX, CODE_SY, C_WHITE);
+        text(c, cl.grp[1].x, cl.grp[1].y, g2, CODE_SX, CODE_SY, C_WHITE);
+        bar(c, cl.bar.x, cl.bar.y, cl.bar.w, cl.bar.h, s->ring, C_BLUE);
         break;
+    }
 
     case SC_WRONG_CODE:
         if (L) { lock(c, 52, 16, 34, C_WHITE); cross(c, 108, 40, 16, 7, C_RED); }

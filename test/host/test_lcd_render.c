@@ -135,6 +135,64 @@ static void test_differs(void) {
     T_CHECK(lcd_render_differs(&a, &b));
 }
 
+/* ---- SC_CODE layout: the padlock must stay clear of the digits (hardware review: it touched them) ---- */
+
+#define CODE_CLEAR 4   /* px of empty space the padlock keeps from the digits, on the axis that separates them */
+
+static int box_gap(lcd_box_t a, lcd_box_t b) {            /* empty pixels between two boxes; <0: they overlap */
+    int gx = a.x > b.x ? a.x - (b.x + b.w) : b.x - (a.x + a.w);
+    int gy = a.y > b.y ? a.y - (b.y + b.h) : b.y - (a.y + a.h);
+    return gx > gy ? gx : gy;
+}
+static int in_box(lcd_box_t b, int x, int y) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
+/* The panel pixel of logical (x, y), the inverse of what lcd_render.c does. */
+static void to_panel(int rot, int x, int y, int *px, int *py) {
+    switch (rot) {
+    case 1: *px = LCD_PANEL_W - 1 - y; *py = x; break;
+    case 2: *px = LCD_PANEL_W - 1 - x; *py = LCD_PANEL_H - 1 - y; break;
+    case 3: *px = y; *py = LCD_PANEL_H - 1 - x; break;
+    default: *px = x; *py = y; break;
+    }
+}
+
+static void test_code_lock_clear_of_digits(void) {
+    static const unsigned codes[] = { 482913, 0, 111111, 808080, 999999, 123456 };
+    for (int rot = 0; rot < 4; rot++)
+        for (unsigned k = 0; k < sizeof codes / sizeof *codes; k++) {
+            lcd_scene_t s = scene(SC_CODE, rot);
+            s.value = codes[k];
+            lcd_code_layout_t cl;
+            lcd_code_layout(&s, &cl);
+            int lw = (rot & 1) ? LCD_PANEL_H : LCD_PANEL_W, lh = (rot & 1) ? LCD_PANEL_W : LCD_PANEL_H;
+            lcd_box_t all[4] = { cl.lock, cl.grp[0], cl.grp[1], cl.bar };
+            for (int i = 0; i < 4; i++)
+                T_CHECK(all[i].x >= 0 && all[i].y >= 0 && all[i].x + all[i].w <= lw && all[i].y + all[i].h <= lh);
+            for (int g = 0; g < 2; g++) {
+                T_CHECK(box_gap(cl.lock, cl.grp[g]) >= CODE_CLEAR);      /* no intersection, and not crowding */
+                T_CHECK(box_gap(cl.bar, cl.grp[g]) >= 2);
+            }
+            T_CHECK(box_gap(cl.grp[0], cl.grp[1]) >= 8);
+            /* the boxes are the drawing: no lit pixel outside them, and the lock's and the digits' boxes hold ink */
+            uint16_t *px = render(&s);
+            int stray = 0, lock_ink = 0, dig_ink = 0;
+            for (int y = 0; y < lh; y++)
+                for (int x = 0; x < lw; x++) {
+                    int ox, oy;
+                    to_panel(rot, x, y, &ox, &oy);
+                    if (!px[oy * LCD_PANEL_W + ox]) continue;
+                    int in = 0;
+                    for (int i = 0; i < 4; i++) in |= in_box(all[i], x, y);
+                    stray += !in;
+                    lock_ink += in_box(cl.lock, x, y);
+                    dig_ink += in_box(cl.grp[0], x, y) || in_box(cl.grp[1], x, y);
+                }
+            T_EQ_INT(stray, 0);
+            T_CHECK(lock_ink > 60);
+            T_CHECK(dig_ink > 150);
+            free(px);
+        }
+}
+
 int main(void) {
     T_RUN(test_every_scene_draws);
     T_RUN(test_scenes_differ_without_colour);
@@ -143,5 +201,6 @@ int main(void) {
     T_RUN(test_id_uses_stick_colour);
     T_RUN(test_code_fits);
     T_RUN(test_differs);
+    T_RUN(test_code_lock_clear_of_digits);
     T_DONE();
 }
