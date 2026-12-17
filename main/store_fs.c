@@ -5,6 +5,8 @@
 #include <sys/stat.h>
 #include <strings.h>
 #include "fs_names.h"
+#include "fcommit.h"
+#include "fsio.h"
 #include "fsops.h"
 #include "webcore.h"
 
@@ -45,8 +47,33 @@ static void absp(char *out, size_t sz, const char *rel) {
     snprintf(out, sz, "%s%s%s", S.cfg->root, rel[0] ? "/" : "", rel);
 }
 
+/* Checks a protocol path against the volume (review-2 I7): no segment may be a reserved commit name, and a segment
+ * written as an 8.3 alias ("HOOPLO~1") must not resolve to a hidden folder or file (a leading-dot long name). */
+static bool vol_path_ok(const char *path) {
+    char pre[PF_PATH_MAX + 1];
+    size_t n = strlen(path);
+    if (n > PF_PATH_MAX) return false;
+    for (size_t i = 0, seg = 0; i <= n; i++) {
+        if (path[i] != '/' && path[i]) continue;
+        char name[PF_PATH_MAX + 1];
+        snprintf(name, sizeof name, "%.*s", (int)(i - seg), path + seg);
+        if (fc_reserved_name(name)) return false;
+        if (strchr(name, '~')) {
+            snprintf(pre, sizeof pre, "%.*s", (int)i, path);
+            char real[260];
+            lk();
+            int rc = fsio_real_name(pre, real, sizeof real);
+            ul();
+            if (rc == FS_OK && real[0] == '.') return false;
+        }
+        seg = i + 1;
+    }
+    return true;
+}
+
 static proto_result_t dir_open(void *ctx, const char *path) {
     (void)ctx;
+    if (!vol_path_ok(path)) return PR_BAD_PATH;
     if (S.d) { lk(); closedir(S.d); ul(); S.d = NULL; fs_inflight_leave(); }
     snprintf(S.dir, sizeof S.dir, "%s", path);
     absp(S.abs, sizeof S.abs, path);
@@ -67,7 +94,7 @@ static bool dir_next(void *ctx, ls_entry_t *e) {
         ul();
         if (!S.e) return false;
         const char *n = S.e->d_name;
-        if (n[0] == '.' || fs_hidden_name(n)) continue;           /* the stick's own and OS clutter (5.1) */
+        if (n[0] == '.' || fs_hidden_name(n) || fc_reserved_name(n)) continue;   /* the stick's own and OS clutter (5.1) */
         int k = snprintf(S.abs, sizeof S.abs, "%s/%s%s%s", S.cfg->root, S.dir, S.dir[0] ? "/" : "", n);
         if (k < 0 || (size_t)k >= sizeof S.abs) continue;
         struct stat st;
@@ -90,6 +117,7 @@ static void dir_close(void *ctx) {
 
 static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, bool *is_dir) {
     (void)ctx;
+    if (!vol_path_ok(path)) return PR_BAD_PATH;
     absp(S.abs, sizeof S.abs, path);
     struct stat st;
     lk();
@@ -103,8 +131,14 @@ static proto_result_t do_stat(void *ctx, const char *path, uint32_t *size, bool 
 
 static proto_result_t claim(void *ctx) { (void)ctx; return store_fs_result(fs_claim()); }
 static void release(void *ctx) { (void)ctx; fs_release(); }
-static proto_result_t do_remove(void *ctx, const char *path) { (void)ctx; return store_fs_result(fs_delete(path, NULL)); }
-static proto_result_t do_move(void *ctx, const char *from, const char *to) { (void)ctx; return store_fs_result(fs_move(from, to)); }
+static proto_result_t do_remove(void *ctx, const char *path) {
+    (void)ctx;
+    return vol_path_ok(path) ? store_fs_result(fs_delete(path, NULL)) : PR_BAD_PATH;
+}
+static proto_result_t do_move(void *ctx, const char *from, const char *to) {
+    (void)ctx;
+    return vol_path_ok(from) && vol_path_ok(to) ? store_fs_result(fs_move(from, to)) : PR_BAD_PATH;
+}
 
 static void split(const char *path, char *dir, size_t dsz, char *name, size_t nsz) {
     const char *sl = strrchr(path, '/');
@@ -120,18 +154,21 @@ static bool is_embf(const char *dir) { return !strcasecmp(dir, "EMB/Embf"); }
 static proto_result_t up_begin(void *ctx, const char *path, uint32_t size, uint8_t onc, pc_upload_t **out) {
     (void)ctx;
     if (s_up.u) return PR_BUSY_OTHER_DEVICE;
+    if (!vol_path_ok(path)) return PR_BAD_PATH;
     split(path, s_up.dir, sizeof s_up.dir, s_up.asked, sizeof s_up.asked);
     /* The name as FAT will hold it (review I8): the EXISTS check, the stored name and the receipt all use it. */
     if (!wc_sd_safe_name(s_up.asked, s_up.name, sizeof s_up.name)) return PR_BAD_PATH;
     s_up.reason = strcmp(s_up.asked, s_up.name) ? PC_NAME_NOT_FAT : 0;
     char mapped[PF_PATH_MAX + PC_STORED_MAX + 2];
     snprintf(mapped, sizeof mapped, "%s%s%s", s_up.dir, s_up.dir[0] ? "/" : "", s_up.name);
-    if (onc == 0) {                                   /* fail if it exists: checked before the disk is taken */
-        uint32_t sz; bool d;
-        if (do_stat(NULL, mapped, &sz, &d) == PR_OK) return PR_EXISTS;
-    }
     int rc = fs_claim();                              /* outer claim: the folder and the upload share one detach */
     if (rc != FS_OK) return store_fs_result(rc);
+    if (onc == 0) {
+        /* Fail if it exists, checked only now: the claim detached the host and re-mounted the volume, so a file the
+         * machine saved a moment ago is seen (review-2 M3). Commit checks again (fs_upload_commit_new). */
+        uint32_t sz; bool d;
+        if (do_stat(NULL, mapped, &sz, &d) == PR_OK) { fs_release(); return PR_EXISTS; }
+    }
     if (is_embf(s_up.dir)) {
         int m = fs_mkdir("EMB");
         if (m == FS_OK || m == FS_EEXIST) m = fs_mkdir(s_up.dir);
@@ -166,7 +203,8 @@ static proto_result_t up_commit(void *ctx, pc_upload_t *u, uint32_t size, uint32
     char name[PC_STORED_MAX + 1];
     if (u->onc == 2) rc = fs_upload_commit(fu, 0, name, sizeof name);       /* "name (2).jef" on a conflict */
     else {
-        rc = fs_upload_commit_replace(fu, 0, NULL);   /* onc 0 was checked at begin; 1 replaces */
+        /* 0: fail if it exists (checked again on the volume as it is now); 1: replace. */
+        rc = u->onc == 0 ? fs_upload_commit_new(fu, 0) : fs_upload_commit_replace(fu, 0, NULL);
         snprintf(name, sizeof name, "%s", u->name);
     }
     if (rc != FS_OK) return store_fs_result(rc);

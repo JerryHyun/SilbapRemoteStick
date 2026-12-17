@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "t.h"
+#include "fsio.h"
+#include "stick_files.h"
 #include "disk_gate.h"
 #include "fsops.h"
 #include "pairing.h"
@@ -17,7 +19,7 @@
 #include "store_fs.h"
 
 /* ---- the "device": a folder as the card, a fake USB host, the gate, a generation counter ---- */
-static char root[256], tmpd[300];
+static char root[256];
 static uint32_t now_ms = 100000, gen = 1;
 static dg_host_t host;
 static uint32_t host_last_write;
@@ -85,11 +87,11 @@ static void boot(void) {
     if (root[0]) rm_rf(root);
     snprintf(root, sizeof root, "/tmp/session-XXXXXX");
     if (!mkdtemp(root)) { perror("mkdtemp"); exit(2); }
-    char s[300]; snprintf(s, sizeof s, "%s/.silbap", root); mkdir(s, 0775);
-    snprintf(tmpd, sizeof tmpd, "%s/.silbap/tmp", root); mkdir(tmpd, 0775);
+    char s[300]; snprintf(s, sizeof s, "%s/.hooploop", root); mkdir(s, 0775);
     snprintf(s, sizeof s, "%s/EMB", root); mkdir(s, 0775);
     snprintf(s, sizeof s, "%s/EMB/Embf", root); mkdir(s, 0775);
-    fs_init(root, tmpd, &H);
+    fs_init(root, ".hooploop", &H);
+    fsio_set_root(root);
     memset(&S, 0, sizeof S);
     pc_reset();                                                  /* a boot: no writer link survives */
     store_fs_bind(&S, &CFG);
@@ -101,12 +103,7 @@ static void boot(void) {
     pw_init(&window); bt_init(&bonds);
 }
 static bool exists(const char *rel) { char p[600]; struct stat st; snprintf(p, sizeof p, "%s/%s", root, rel); return !stat(p, &st); }
-static int count_tmp(void) {
-    DIR *d = opendir(tmpd); struct dirent *e; int n = 0;
-    while (d && (e = readdir(d))) if (e->d_name[0] != '.') n++;
-    if (d) closedir(d);
-    return n;
-}
+static int count_tmp(void) { return stick_leftovers(root); }
 
 /* ---- the fake transport: a link sends a request and reads one response ---- */
 typedef struct { pc_link_t l; uint8_t addr[7]; uint16_t seq; pf_frame_t r; pf_rd_t rd; uint8_t resp[PF_HDR + PF_MAX_BODY]; } dev_t_;
@@ -196,6 +193,14 @@ static void j_first_pairing(void) {
     T_EQ_INT(send(&ipad, PC_TEST_FILE), PR_OK);
     char stored[80]; receipt(&ipad, stored); T_EQ_STR(stored, "TEST.TXT");
     T_CHECK(exists("TEST.TXT")); T_CHECK(attached); T_EQ_INT(detaches, 1);
+    T_EQ_INT(send(&ipad, PC_TEST_FILE), PR_OK);                  /* the stick's own TEST.TXT is replaced */
+    receipt(&ipad, stored); T_EQ_STR(stored, "TEST.TXT");
+    char tp[600]; snprintf(tp, sizeof tp, "%s/TEST.TXT", root);
+    FILE *tf = fopen(tp, "w"); fputs("the person's notes", tf); fclose(tf);
+    T_EQ_INT(send(&ipad, PC_TEST_FILE), PR_OK);                  /* a person's TEST.TXT is kept (review-2 Minor) */
+    receipt(&ipad, stored); T_EQ_STR(stored, "TEST (2).TXT");
+    char got[40] = ""; tf = fopen(tp, "r"); if (tf) { if (!fgets(got, sizeof got, tf)) got[0] = 0; fclose(tf); }
+    T_EQ_STR(got, "the person's notes");
     dev_t_ phone; connect(&phone, 2);                            /* window closed: a stranger can only say hello */
     start(); T_EQ_INT(send(&phone, PC_IDENTIFY), PR_PAIRING_CLOSED);
 }
@@ -249,9 +254,8 @@ static void j_crc_readback(void) {
     for (uint32_t off = 0; off < sizeof design; off += 900)
         T_EQ_INT(chunk(&d, id, off, design + off, sizeof design - off < 900 ? sizeof design - off : 900), PR_OK);
     /* the first 16 KiB are on the card already (fsops flushes per 16 KiB): a bad card flips one of them */
-    DIR *dd = opendir(tmpd); struct dirent *e; char p[600] = "";
-    while ((e = readdir(dd))) if (!strncmp(e->d_name, "up-", 3)) snprintf(p, sizeof p, "%s/%s", tmpd, e->d_name);
-    closedir(dd);
+    char p[600];
+    stick_temp(root, p, sizeof p);                               /* the temp sits in the target folder */
     FILE *f = fopen(p, "r+b"); T_CHECK(f != NULL);
     if (f) { fseek(f, 100, SEEK_SET); fputc(design[100] ^ 0x40, f); fclose(f); }
     T_EQ_INT(commit(&d, id, NULL), PR_CRC_MISMATCH);
@@ -324,7 +328,7 @@ static void j_link_loss(void) {
     uint8_t id;
     T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
     T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
-    T_CHECK(!attached); T_EQ_INT(count_tmp(), 1);
+    T_CHECK(!attached); T_EQ_INT(count_tmp(), 2);                 /* the temp and its record */
     pc_link_end(&S, &d.l);                                       /* BLE disconnect */
     T_CHECK(attached); T_CHECK(!exists("B.JEF")); T_EQ_INT(count_tmp(), 0);
     T_EQ_INT(begin(&d, "B.JEF", 5000, 0, 2, &id), PR_OK);
@@ -335,23 +339,28 @@ static void j_link_loss(void) {
     T_EQ_INT(detaches, attaches);
 }
 
-/* Power cut mid-send: only the stick's temp file is left, and the next mount removes exactly that. */
+/* Power cut mid-send (review-2: the old version asserted the wrong outcome of a cut inside a replace). A cut with
+ * the temp open leaves the temp and its record; the next mount's recovery removes exactly those and leaves the user's
+ * file of the same name as it was. The cuts inside the commit's renames are swept on the real FatFs by
+ * test_fcommit.c, at every sector write. */
 static void j_power_cut(void) {
     boot();
+    char p[600]; snprintf(p, sizeof p, "%s/EMB/Embf/C.JEF", root);
+    FILE *f = fopen(p, "w"); fputs("old design", f); fclose(f);
     dev_t_ d; connect(&d, 1); d.l.authed = true;
     uint8_t id;
-    T_EQ_INT(begin(&d, "C.JEF", 5000, 0, 2, &id), PR_OK);
+    T_EQ_INT(begin(&d, "EMB/Embf/C.JEF", 5000, 0, 1, &id), PR_OK);   /* replace */
     T_EQ_INT(chunk(&d, id, 0, design, 900), PR_OK);
-    T_EQ_INT(count_tmp(), 1);
-    /* What a power cut leaves: the temp file (abort never runs). Modelled by ending the link and putting back a
-     * temp file of the stick's exact pattern, plus a parked "-old" copy from an interrupted replace. */
-    pc_link_end(&S, &d.l);
-    char p[600];
-    snprintf(p, sizeof p, "%s/up-0badf00d", tmpd); FILE *f = fopen(p, "w"); fputs("half", f); fclose(f);
-    snprintf(p, sizeof p, "%s/up-12345678-old", tmpd); f = fopen(p, "w"); fputs("old", f); fclose(f);
-    fs_init(root, tmpd, &H); memset(&writer, 0, sizeof writer); attached = true; pc_reset();   /* next boot */
-    fs_cleanup_tmp();
-    T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("C.JEF"));
+    T_EQ_INT(count_tmp(), 2);                                    /* the temp and its record */
+    /* the power goes: no abort, no link end; the next boot mounts and recovers */
+    fs_init(root, ".hooploop", &H);
+    T_EQ_INT(fs_recover(), FS_OK);
+    T_EQ_INT(count_tmp(), 0);
+    pc_link_end(&S, &d.l);          /* (test only: frees the dead upload's handle; it finds nothing left to remove) */
+    memset(&writer, 0, sizeof writer); attached = true; pc_reset();
+    T_EQ_INT(count_tmp(), 0);
+    char got[32] = ""; f = fopen(p, "r"); if (f) { if (!fgets(got, sizeof got, f)) got[0] = 0; fclose(f); }
+    T_EQ_STR(got, "old design");
 }
 
 /* Paging with a generation change in the middle: the old cursor is refused, the app restarts at the top. */

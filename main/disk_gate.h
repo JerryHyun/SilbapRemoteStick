@@ -11,7 +11,8 @@
  *   - the stick itself is busy (a web stream open, a remount) -> DG_BUSY_STICK
  *   - the host let go (eject, or ALLOW after PREVENT)         -> DG_GO, even inside the quiet window
  *   - the host wrote within DG_QUIET_MS                       -> DG_BUSY_HOST
- *   - otherwise                                               -> DG_GO (reads alone never block)
+ *   - the host read within DG_READ_QUIET_MS (not polling)     -> DG_BUSY_HOST
+ *   - otherwise                                               -> DG_GO
  *
  * Writers are serialised by dg_writer_t: one owner, re-entrant for that owner (a WebDAV MOVE is two fsops steps
  * inside one detach), any other owner is refused with DG_BUSY_WRITER, never queued.
@@ -20,6 +21,11 @@
 #include <stdint.h>
 
 #define DG_QUIET_MS 3000u   /* the same window the coherency re-mount waits for (refresh.c QUIET_MS) */
+/* Reads (review-2 I2): a read within this window means the machine is loading a design or mounting the disk, and a
+ * detach would fail that read. Bounded: a host that reads without a DG_READ_QUIET_MS pause for DG_READ_CAP_MS is
+ * polling, and reads stop counting, so a polling machine cannot starve sends. */
+#define DG_READ_QUIET_MS 1000u
+#define DG_READ_CAP_MS   10000u
 
 typedef enum {
     DG_GO = 0,
@@ -45,7 +51,13 @@ typedef struct {
     bool stick_busy;           /* refresh/remount running, or a web stream holds the volume open */
     bool host_released;        /* dg_host_t.released */
     uint32_t last_host_write;  /* ms of the host's last WRITE10, 0 = never */
+    uint32_t last_host_read;   /* ms of the host's last READ10, 0 = never */
+    uint32_t read_burst_start; /* ms the current run of reads (gaps < DG_READ_QUIET_MS) began */
 } dg_input_t;
+
+/* Read tracking (usb_msc.c, from the READ10 callback): last read and the start of the current burst. */
+typedef struct { uint32_t last, burst_start; } dg_reads_t;
+void dg_host_read(dg_reads_t *r, uint32_t now);
 
 dg_result_t dg_decide(const dg_input_t *in, uint32_t now);
 

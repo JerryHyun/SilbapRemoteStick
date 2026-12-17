@@ -2,5 +2,8 @@
 /* Card preparation (CARD_PREPARE / CARD_STATE / READ_TEST) on the device; layout in card_layout.c. */
 #include <stdint.h>
 #include "proto_cmd.h"
-uint8_t card_prep_state(void);           /* design 5.6 */
+uint8_t card_prep_state(void);           /* design 5.6; never touches the card (the last classification) */
+/* From the refresh task's card poll (review-2 I10): classifies the raw card at most every 5 s while no volume is
+ * mounted (or the internal disk serves), so the protocol task never waits for a card probe. */
+void    card_prep_poll(void);
 void    card_prep_services(pc_store_t *s);

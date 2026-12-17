@@ -37,3 +37,8 @@ rp_decision_t rp_boot_verify(uint32_t now, uint32_t boot, uint32_t last_read) {
     if (age >= RP_BOOT_VERIFY_CAP_MS) return RP_RUN;
     return idle(now, last_read) ? RP_RUN : RP_WAIT;
 }
+
+rp_attach_t rp_attach(bool remount_ok, bool card_present) {
+    if (remount_ok) return RP_ATTACH_READY;
+    return card_present ? RP_ATTACH_BROKEN : RP_ATTACH_GONE;
+}

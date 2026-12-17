@@ -124,6 +124,7 @@ static proto_result_t do_send_begin(const pc_store_t *s, pc_link_t *l, pf_rd_t *
     l->u = u;
     s_writer = l;
     l->next_id = (uint8_t)(l->next_id == 255 ? 1 : l->next_id + 1);   /* never 0 */
+    l->ended_err = PR_OK;
     xfer_begin(&l->x, l->next_id, size, crc, now);
     strcpy(l->path, path);
     /* BLE: one Data write is xfer id + offset + bytes and may not exceed the 512-byte attribute limit (review I9) */
@@ -148,11 +149,15 @@ static void put_receipt(pf_wr_t *w, const pc_receipt_t *r, uint32_t size, uint32
 }
 
 static bool live(const pc_link_t *l, uint8_t id) { return l->u && l->x.state != XS_IDLE && l->x.id == id; }
+/* Not live: XFER_UNKNOWN, or the card error that ended this id. */
+static proto_result_t gone(const pc_link_t *l, uint8_t id) {
+    return l->ended_err != PR_OK && l->ended_id == id ? l->ended_err : PR_XFER_UNKNOWN;
+}
 
 static proto_result_t do_send_status(pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t id;
     if (!pf_get_u8(r, &id) || !pf_rd_done(r)) return PR_BAD_FRAME;
-    if (!live(l, id)) return PR_XFER_UNKNOWN;
+    if (!live(l, id)) return gone(l, id);
     pf_put_u32(w, l->x.have);
     pf_put_u8(w, (uint8_t)l->x.state);
     return PR_OK;
@@ -166,7 +171,7 @@ static bool chunk(const pc_store_t *s, pc_link_t *l, uint32_t off, const uint8_t
     switch (xfer_chunk(&l->x, off, data, n, now, &to, &tn)) {
     case XC_TAKE: {
         proto_result_t rc = s->up_write(s->ctx, l->u, data + (to - off), tn);
-        if (rc != PR_OK) { *err = rc; xfer_drop(s, l); return false; }
+        if (rc != PR_OK) { *err = rc; l->ended_id = l->x.id; l->ended_err = rc; xfer_drop(s, l); return false; }
         return xfer_ack_due(&l->x, false);
     }
     case XC_GAP: return xfer_ack_due(&l->x, true);
@@ -191,7 +196,7 @@ static proto_result_t do_send_chunk(const pc_store_t *s, pc_link_t *l, pf_rd_t *
 static proto_result_t do_send_commit(const pc_store_t *s, pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t id;
     if (!pf_get_u8(r, &id) || !pf_rd_done(r)) return PR_BAD_FRAME;
-    if (!live(l, id)) return PR_XFER_UNKNOWN;
+    if (!live(l, id)) return gone(l, id);
     proto_result_t rc = xfer_check(&l->x);
     if (rc == PR_XFER_INCOMPLETE) { pf_put_u32(w, l->x.have); return rc; }   /* the transfer stays */
     if (rc != PR_OK) { xfer_drop(s, l); return rc; }        /* CRC_MISMATCH: nothing appears under the name */
@@ -234,7 +239,9 @@ static proto_result_t do_move(const pc_store_t *s, const pc_link_t *l, pf_rd_t *
     return PR_OK;
 }
 
-/* TEST_FILE: the stick writes TEST.TXT itself (replacing an older one) through the same upload path. */
+/* TEST_FILE: the stick writes TEST.TXT itself through the same upload path. An older TEST.TXT of the stick's (same
+ * size as the text) is replaced; any other file of that name is the person's and stays: the test file is numbered
+ * instead (review-2 Minor). */
 static proto_result_t do_test_file(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     char dir[PF_PATH_MAX + 1], path[PF_PATH_MAX + 16];
     if (!pf_get_str(r, dir, sizeof dir) || !pf_rd_done(r)) return PR_BAD_FRAME;
@@ -244,8 +251,10 @@ static proto_result_t do_test_file(const pc_store_t *s, const pc_link_t *l, pf_r
     if (!pf_path_ok(path, false)) return PR_BAD_PATH;
     static const char text[] = PC_TEST_TEXT;
     uint32_t n = sizeof text - 1, crc = pf_crc32(0, text, n);
+    uint32_t have_sz = 0; bool is_dir = false;
+    uint8_t onc = s->stat(s->ctx, path, &have_sz, &is_dir) == PR_OK && (is_dir || have_sz != n) ? 2 : 1;
     pc_upload_t *u = NULL;
-    proto_result_t rc = s->up_begin(s->ctx, path, n, 1, &u);
+    proto_result_t rc = s->up_begin(s->ctx, path, n, onc, &u);
     if (rc != PR_OK) return rc;
     rc = s->up_write(s->ctx, u, (const uint8_t *)text, n);
     if (rc != PR_OK) { s->up_abort(s->ctx, u); return rc; }
@@ -318,6 +327,7 @@ static proto_result_t do_device(const pc_store_t *s, pc_link_t *l, uint8_t op, p
         if (!s->card_prepare) return PR_UNSUPPORTED;
         if (!pf_get_u8(r, &prof) || !pf_get_u32(r, &confirm) || !pf_rd_done(r) || prof > 1) return PR_BAD_FRAME;
         if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
+        if (l->u || s_writer == l) return PR_BUSY_STICK;          /* its own send is open (review-2 I8) */
         proto_result_t rc = s->card_prepare(s->ctx, prof, confirm);
         if (rc == PR_OK) pf_put_u8(w, s->card_state);
         return rc;

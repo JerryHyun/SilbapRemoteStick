@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "fake_disk.h"
+#include "fsio.h"
+#include "stick_files.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +21,6 @@ uint32_t fd_now = 100000, fd_gen = 1;
 int fd_detaches, fd_attaches;
 bool fd_attached = true;
 
-static char s_tmp[320];
 static bool s_temp_root;
 static dg_host_t s_host;
 static uint32_t s_last_write;
@@ -79,11 +80,11 @@ void fd_boot(pc_store_t *s, const char *dir) {
     }
     char p[400];
     snprintf(p, sizeof p, "%s/" FD_STICK_DIR, fd_root); mkdir(p, 0775);
-    snprintf(s_tmp, sizeof s_tmp, "%s/" FD_STICK_DIR "/tmp", fd_root); mkdir(s_tmp, 0775);
     snprintf(p, sizeof p, "%s/EMB", fd_root); mkdir(p, 0775);
     snprintf(p, sizeof p, "%s/EMB/Embf", fd_root); mkdir(p, 0775);
-    fs_init(fd_root, s_tmp, &H);
-    fs_cleanup_tmp();
+    fs_init(fd_root, FD_STICK_DIR, &H);
+    fsio_set_root(fd_root);
+    fs_recover();
     memset(&s_host, 0, sizeof s_host); s_last_write = 0; memset(&s_writer, 0, sizeof s_writer);
     fd_detaches = fd_attaches = 0; fd_attached = true;
     memset(s, 0, sizeof *s);
@@ -95,12 +96,7 @@ void fd_host_write(void) { s_last_write = fd_now; dg_host_write(&s_host); }
 
 bool fd_exists(const char *rel) { char p[600]; struct stat st; snprintf(p, sizeof p, "%s/%s", fd_root, rel); return !stat(p, &st); }
 
-int fd_count_tmp(void) {
-    DIR *d = opendir(s_tmp); struct dirent *e; int n = 0;
-    while (d && (e = readdir(d))) if (e->d_name[0] != '.') n++;
-    if (d) closedir(d);
-    return n;
-}
+int fd_count_tmp(void) { return stick_leftovers(fd_root); }
 
 void fd_touch(const char *rel, const char *text) {
     char p[600]; snprintf(p, sizeof p, "%s/%s", fd_root, rel);

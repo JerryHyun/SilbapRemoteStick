@@ -15,25 +15,23 @@
 #include "fsops.h"
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include <utime.h>
 #include "webcore.h"
-#ifdef ESP_PLATFORM
-#include "esp_random.h"
-#endif
+#include "fcommit.h"
+#include "fsio.h"
 
 #define FS_PATH_CAP 1024              /* root + '/' + rel (< WC_PATH_MAX) + '/' + name (<= 255) + " (999)" */
 #define NAME_CAP    256
 #define BATCH       16                /* directory entries read per lock section */
 
-static char s_root[64], s_tmp[128];
+static char s_root[64];
 static fs_hooks_t s_h;
 static bool s_ready;
 uint32_t fs_stat_probes;
@@ -55,22 +53,21 @@ static void activity(void)  { if (s_h.activity) s_h.activity(); }
 static int64_t now_s(void)  { return s_h.now ? s_h.now() : (int64_t)time(NULL); }
 
 /* The disk-ownership gate (fsops.h): never under the lock, before the first step of a mutation. */
+static bool s_vol_ro;                                     /* the mount's write probe failed (I9) */
+int fs_probe_writable(void) {
+    if (!s_ready) return FS_EIO;
+    lock();
+    int rc = fc_probe_writable();
+    unlock();
+    s_vol_ro = rc != FS_OK;
+    return rc;
+}
 int fs_claim(void) {
     if (!s_ready) return FS_EIO;
+    if (s_vol_ro) return FS_EROFS;                        /* before the host is detached for nothing */
     return s_h.claim ? s_h.claim() : FS_OK;
 }
 void fs_release(void) { if (s_ready && s_h.release) s_h.release(); }
-
-static uint32_t rnd(void) {
-#ifdef ESP_PLATFORM
-    return esp_random();
-#else
-    static uint32_t seq;
-    uint32_t x = (uint32_t)time(NULL) ^ (++seq * 2654435761u) ^ (uint32_t)getpid();
-    x ^= x >> 15; x *= 0x2c1b3c6dU; x ^= x >> 12;
-    return x;
-#endif
-}
 
 static int map_errno(int e) {
     switch (e) {
@@ -83,11 +80,11 @@ static int map_errno(int e) {
     }
 }
 
-void fs_init(const char *root, const char *tmp_dir, const fs_hooks_t *h) {
-    s_ready = root && tmp_dir && h && strlen(root) < sizeof s_root && strlen(tmp_dir) < sizeof s_tmp;
+void fs_init(const char *root, const char *stick_rel, const fs_hooks_t *h) {
+    s_ready = root && stick_rel && h && strlen(root) < sizeof s_root;
     if (!s_ready) return;
     strcpy(s_root, root);
-    strcpy(s_tmp, tmp_dir);
+    fc_init(stick_rel);
     s_h = *h;
 }
 
@@ -185,10 +182,11 @@ static int move_impl(const char *rel, const char *dst_dir_rel) {
     if (!wc_norm_path(rel, w->rel, sizeof w->rel - 1) || !w->rel[0]) goto out;
     if (!dst_dir_rel || !wc_norm_path(dst_dir_rel, w->dst, sizeof w->dst - 1)) goto out;
     size_t rl = strlen(w->rel);
-    if (!strcmp(w->dst, w->rel) || (!strncmp(w->dst, w->rel, rl) && w->dst[rl] == '/')) { rc = FS_EINTO_SELF; goto out; }
+    /* FAT names are case-insensitive: "d" and "D" are one folder (review-2 Minor) */
+    if (!strcasecmp(w->dst, w->rel) || (!strncasecmp(w->dst, w->rel, rl) && w->dst[rl] == '/')) { rc = FS_EINTO_SELF; goto out; }
     if (!absp(w->a, w->rel, NULL) || !absp(w->t, w->dst, NULL)) goto out;
     const char *base = split(w->rel);
-    bool same = !strcmp(w->rel, w->dst);                 /* already in that folder */
+    bool same = !strcasecmp(w->rel, w->dst);             /* already in that folder */
     if (!absp(w->b, w->dst, base)) goto out;
     activity();
     lock();
@@ -312,13 +310,13 @@ int fs_delete(const char *rel, uint32_t *removed_files) {
     return rc;
 }
 
-/* ---- uploads ---- */
+/* ---- uploads: fsops buffers and holds the lock and the claim; fcommit.c does the file-system steps ---- */
 struct fs_upload {
-    int fd, err;
+    fc_up_t *fc;
+    int err;
     size_t n;                                            /* bytes waiting in buf */
     char dir[WC_PATH_MAX];
     char name[NAME_CAP];
-    char tmp[sizeof s_tmp + 16];
     uint8_t buf[FS_CHUNK];
 };
 
@@ -335,24 +333,16 @@ int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, f
     if (!u || !w) goto fail;
     rc = FS_EINVAL;
     if (!dir_rel || !wc_norm_path(dir_rel, u->dir, sizeof u->dir)) goto fail;
-    if (!name || !wc_sd_safe_name(name, u->name, sizeof u->name)) goto fail;
+    if (!name || !wc_sd_safe_name(name, u->name, sizeof u->name) || fc_reserved_name(u->name)) goto fail;
     wc_conflict_name(u->name, FS_MAX_CONFLICT, w->name, sizeof w->name);   /* the longest name commit may try */
     if (!absp(w->a, u->dir, w->name) || !absp(w->b, u->dir, NULL)) goto fail;
-    u->fd = -1; u->err = FS_OK; u->n = 0;
+    u->fc = NULL; u->err = FS_OK; u->n = 0;
     activity();
     lock();
     uint64_t fr = s_h.free_bytes ? s_h.free_bytes() : UINT64_MAX;
     if (!is_dir(w->b)) rc = FS_ENOENT;
     else if (fr < FS_HEADROOM || size_hint > fr - FS_HEADROOM) rc = FS_ENOSPC;
-    else {
-        rc = FS_EIO;
-        for (int i = 0; i < 8; i++) {                    /* O_EXCL: never share a temp file with another upload */
-            snprintf(u->tmp, sizeof u->tmp, "%s/up-%08lx", s_tmp, (unsigned long)rnd());
-            u->fd = open(u->tmp, O_CREAT | O_EXCL | O_WRONLY | O_TRUNC, 0664);
-            if (u->fd >= 0) { rc = FS_OK; break; }
-            if (errno != EEXIST) { rc = errno == ENOSPC ? FS_ENOSPC : FS_EIO; break; }
-        }
-    }
+    else rc = fc_begin(u->dir, w->name, &u->fc);   /* w->name: the longest name commit may try */
     unlock();
     if (rc) goto fail;
     free(w);
@@ -369,14 +359,8 @@ fail:
 /* Writes what is buffered (at most FS_CHUNK) to the temp file in one lock section. */
 static int flush(fs_upload_t *u) {
     if (!u->n || u->err) return u->err;
-    size_t done = 0;
     lock();
-    while (done < u->n) {
-        ssize_t r = write(u->fd, u->buf + done, u->n - done);
-        if (r < 0) { if (errno == EINTR) continue; u->err = errno == ENOSPC ? FS_ENOSPC : FS_EIO; break; }
-        if (r == 0) { u->err = FS_ENOSPC; break; }       /* FatFs reports a full card as a short write */
-        done += (size_t)r;
-    }
+    u->err = fc_write(u->fc, u->buf, u->n);
     unlock();
     u->n = 0;
     return u->err;
@@ -396,7 +380,6 @@ int fs_upload_write(fs_upload_t *u, const void *data, size_t len) {
 }
 
 #define PROBES_PER_HOLD 16
-#define RECHECKS        4
 /* Under the lock: w->name / w->b = candidate k ("name", "name (k)"); FS_OK when free, FS_EEXIST when taken. */
 static int cand(work_t *w, const fs_upload_t *u, unsigned k) {
     if (k == 1) strcpy(w->name, u->name);
@@ -407,58 +390,64 @@ static int cand(work_t *w, const fs_upload_t *u, unsigned k) {
     return stat(w->b, &st) == 0 ? FS_EEXIST : FS_OK;
 }
 
-void fs_upload_abort(fs_upload_t *u) {
-    if (!u) return;
-    activity();
-    lock();
-    if (u->fd >= 0) close(u->fd);
-    unlink(u->tmp);
-    unlock();
+static void upload_end(fs_upload_t *u) {
     free(u);
     fs_inflight_leave();                                 /* the matching enter was in fs_upload_begin */
     fs_release();                                        /* re-attaches the host (outermost claim) */
 }
 
-/* Writes what is buffered and closes the temp file (FatFs writes the size into the directory entry on close). */
-static int finish_tmp(fs_upload_t *u, int rc) {
-    if (u->fd < 0) return rc == FS_OK ? u->err : rc;     /* fs_upload_close ran already */
-    if (rc == FS_OK) rc = flush(u);
+void fs_upload_abort(fs_upload_t *u) {
+    if (!u) return;
+    activity();
     lock();
-    if (close(u->fd) && rc == FS_OK) rc = FS_EIO;
-    u->fd = -1;
+    fc_abort(u->fc);
     unlock();
+    upload_end(u);
+}
+
+/* Writes what is buffered and closes the temp file (f_close = f_sync: data, FAT and entry are on the card). */
+int fs_upload_close(fs_upload_t *u) {
+    if (!u) return FS_EINVAL;
+    int rc = flush(u);
+    lock();
+    int r2 = fc_close(u->fc);
+    unlock();
+    if (rc == FS_OK) rc = r2;
     if (rc != FS_OK && u->err == FS_OK) u->err = rc;
     return rc;
 }
 
-int fs_upload_close(fs_upload_t *u) { return u ? finish_tmp(u, FS_OK) : FS_EINVAL; }
-
 int fs_upload_read_back(fs_upload_t *u, void (*fn)(void *ctx, const uint8_t *p, size_t n), void *ctx, uint64_t *size) {
-    if (!u || u->fd >= 0 || u->err) return u && u->err ? u->err : FS_EINVAL;
+    if (!u || u->err || u->n) return u && u->err ? u->err : FS_EINVAL;
     *size = 0;
+    fsio_file_t *f = NULL;
     lock();
-    int fd = open(u->tmp, O_RDONLY);
+    int rc = fc_open_temp(u->fc, &f);
     unlock();
-    if (fd < 0) return FS_EIO;
-    int rc = FS_OK;
+    if (rc) return rc;
     for (;;) {                                           /* u->buf is free: everything was flushed by the close */
+        size_t got = 0;
         lock();
-        ssize_t r = read(fd, u->buf, FS_CHUNK);
+        rc = fsio_read(f, u->buf, FS_CHUNK, &got);
         unlock();
-        if (r < 0) { if (errno == EINTR) continue; rc = FS_EIO; break; }
-        if (r == 0) break;
-        fn(ctx, u->buf, (size_t)r);
-        *size += (uint64_t)r;
+        if (rc || !got) break;
+        fn(ctx, u->buf, got);
+        *size += got;
     }
     lock();
-    close(fd);
+    fsio_close(f);
     unlock();
     return rc;
 }
 
-static void set_mtime(const char *p, int64_t mtime) {
-    struct utimbuf tb = { .actime = (time_t)mtime, .modtime = (time_t)mtime };
-    (void)utime(p, &tb);                                 /* a wrong date is not worth failing the upload */
+/* One lock hold for the whole fcommit procedure: the steps between its records must not interleave with anything
+ * else on this volume (the host is detached; the lock keeps the stick's own readers out). */
+static int commit_as(fs_upload_t *u, const char *name, bool replace, int64_t mtime, bool *replaced) {
+    lock();
+    close_cat();
+    int rc = fc_commit(u->fc, name, replace, mtime, replaced);
+    unlock();
+    return rc;
 }
 
 int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_sz) {
@@ -466,12 +455,12 @@ int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_
     if (final_name && fn_sz) final_name[0] = 0;
     activity();
     work_t *w = malloc(sizeof *w);
-    int rc = finish_tmp(u, w ? FS_OK : FS_EIO);
+    int rc = w ? fs_upload_close(u) : FS_EIO;
     if (rc) goto fail;
     if (!mtime) mtime = now_s();
     /* First free "name (k)": probed PROBES_PER_HOLD names per lock hold (each stat is a linear FAT directory scan,
-     * so a folder full of "(n)" siblings must not stall READ10s), then one hold for close -> re-check a few ->
-     * rename -> utime. A name taken in between (another commit) only moves the search on. */
+     * so a folder full of "(n)" siblings must not stall the lock), then fc_commit, which checks the name again on the
+     * volume and refuses (FS_EEXIST, upload kept) if it is taken after all: the search then moves on. */
     rc = FS_EEXIST;
     for (unsigned k = 1; k <= FS_MAX_CONFLICT && rc == FS_EEXIST;) {
         lock();
@@ -481,104 +470,48 @@ int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_
         }
         unlock();
         if (rc != FS_OK) continue;                       /* EEXIST: next batch; EINVAL: loop ends */
-        lock();
-        close_cat();
-        rc = FS_EEXIST;
-        for (unsigned end = k + RECHECKS; k < end && k <= FS_MAX_CONFLICT; k++) {
-            rc = cand(w, u, k);
-            if (rc != FS_EEXIST) break;
-        }
-        if (rc == FS_OK) {
-            rc = rename(u->tmp, w->b) ? map_errno(errno) : FS_OK;
-            if (rc == FS_OK) set_mtime(w->b, mtime);
-            unlock();
-            break;
-        }
-        unlock();
+        rc = commit_as(u, w->name, false, mtime, NULL);
+        if (rc == FS_EEXIST) k++;
+        else if (rc) goto consumed;
     }
     if (rc) goto fail;
     changed();
     if (final_name && fn_sz) snprintf(final_name, fn_sz, "%s", w->name);
-    free(u);
     free(w);
-    fs_inflight_leave();
-    fs_release();
+    upload_end(u);
     return FS_OK;
 fail:
-    fs_upload_abort(u);                                  /* fd already closed: removes the temp file */
     free(w);
+    fs_upload_abort(u);                                  /* removes the temp file */
+    return rc;
+consumed:                                                /* fc_commit rolled back and ended the upload itself */
+    free(w);
+    upload_end(u);
     return rc;
 }
 
-int fs_upload_commit_replace(fs_upload_t *u, int64_t mtime, bool *replaced) {
+static int commit_named(fs_upload_t *u, int64_t mtime, bool replace, bool *replaced) {
     if (replaced) *replaced = false;
     if (!u) return FS_EINVAL;
     activity();
-    work_t *w = malloc(sizeof *w);
-    int rc = finish_tmp(u, w ? FS_OK : FS_EIO);
-    if (rc == FS_OK && (!absp(w->b, u->dir, u->name) || snprintf(w->t, sizeof w->t, "%s-old", u->tmp) >= (int)sizeof w->t))
-        rc = FS_EINVAL;
-    if (rc) goto fail;
+    int rc = fs_upload_close(u);
+    if (rc) { fs_upload_abort(u); return rc; }
     if (!mtime) mtime = now_s();
-    bool had = false;
-    lock();
-    close_cat();
-    struct stat st;
-    if (stat(w->b, &st) == 0) {
-        if (S_ISDIR(st.st_mode)) rc = FS_EEXIST;
-        else if (rename(w->b, w->t)) rc = map_errno(errno);   /* aside, so a failed rename can put it back */
-        else had = true;
-    }
-    if (rc == FS_OK) {
-        rc = rename(u->tmp, w->b) ? map_errno(errno) : FS_OK;
-        if (rc == FS_OK) {
-            set_mtime(w->b, mtime);
-            if (had) (void)unlink(w->t);                 /* a leftover "up-*-old" goes at the next boot */
-        } else if (had && rename(w->t, w->b) == 0) {
-            had = false;                                 /* put back: the destination is as it was */
-        }
-    }
-    unlock();
-    /* changed() only when the volume is what the caller asked for: a failed put-back leaves the destination missing
-     * (the old bytes are in the parked up-*-old, removed by fs_cleanup_tmp / prepare_sd at the next boot), and
-     * telling the machine to re-read a directory the web just broke would make it show a vanished file. */
+    rc = commit_as(u, u->name, replace, mtime, replaced);
+    /* FS_EEXIST leaves the upload open (fc_commit's contract): fail-if-exists, or a folder has the name. */
+    if (rc == FS_EEXIST) { fs_upload_abort(u); return rc; }
     if (rc == FS_OK) changed();
-    if (rc) goto fail;
-    if (replaced) *replaced = had;
-    free(u);
-    free(w);
-    fs_inflight_leave();
-    fs_release();
-    return FS_OK;
-fail:
-    fs_upload_abort(u);
-    free(w);
+    upload_end(u);
     return rc;
 }
 
-void fs_cleanup_tmp(void) {
-    if (!s_ready) return;
-    char (*nm)[NAME_CAP] = malloc(BATCH * NAME_CAP);
-    char *p = malloc(FS_PATH_CAP);
-    if (!nm || !p) { free(nm); free(p); return; }
-    activity();
-    for (;;) {                                           /* one batch per lock section; stop when nothing goes */
-        int n = 0, gone = 0;
-        lock();
-        DIR *d = opendir(s_tmp);
-        if (d) {
-            struct dirent *e;
-            while (n < BATCH && (e = readdir(d)))
-                if (!strncmp(e->d_name, "up-", 3) && strlen(e->d_name) < NAME_CAP) strcpy(nm[n++], e->d_name);
-            closedir(d);
-        }
-        for (int i = 0; i < n; i++) {
-            snprintf(p, FS_PATH_CAP, "%s/%s", s_tmp, nm[i]);
-            if (!unlink(p)) gone++;
-        }
-        unlock();
-        if (!n || !gone) break;
-    }
-    free(nm);
-    free(p);
+int fs_upload_commit_replace(fs_upload_t *u, int64_t mtime, bool *replaced) { return commit_named(u, mtime, true, replaced); }
+int fs_upload_commit_new(fs_upload_t *u, int64_t mtime) { return commit_named(u, mtime, false, NULL); }
+
+int fs_recover(void) {
+    if (!s_ready) return FS_EIO;
+    lock();
+    int rc = fc_recover();
+    unlock();
+    return rc;
 }

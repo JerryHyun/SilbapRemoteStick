@@ -2,16 +2,19 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool starts_silbap(const char *s, size_t len) {
-    static const char pre[] = ".silbap";
-    if (len < 7) return false;
-    for (int i = 0; i < 7; i++) {
+static bool starts_ci(const char *s, size_t len, const char *pre) {
+    size_t k = strlen(pre);
+    if (len < k) return false;
+    for (size_t i = 0; i < k; i++) {
         char c = s[i];
         if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
         if (c != pre[i]) return false;
     }
     return true;
 }
+/* The stick's folders, old and new (review-2 I7): never a path segment. Their 8.3 aliases are refused where the
+ * volume is at hand (store_fs.c vol_path_ok). */
+static bool starts_silbap(const char *s, size_t len) { return starts_ci(s, len, ".silbap") || starts_ci(s, len, ".hooploop"); }
 
 bool wc_norm_path(const char *rel, char *out, size_t out_sz) {
     if (!rel || !out || out_sz == 0) return false;

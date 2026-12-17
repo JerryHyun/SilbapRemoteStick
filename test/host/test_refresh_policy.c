@@ -139,7 +139,15 @@ static void test_replug_future_stamps(void) {
     T_EQ_INT(rp_replug(10000, 1000, 10003, true, true, 0), RP_WAIT);       /* not the cap either */
     T_EQ_INT(rp_replug(10000, 1000, 0, false, true, 10002), RP_WAIT);      /* replug just now: floor */
 }
+/* review-2 M4: a card pulled during a send must leave the host with no medium, not a READY disk that fails reads. */
+static void test_attach_after_section(void) {
+    T_EQ_INT(rp_attach(true, true), RP_ATTACH_READY);
+    T_EQ_INT(rp_attach(false, true), RP_ATTACH_BROKEN);
+    T_EQ_INT(rp_attach(false, false), RP_ATTACH_GONE);
+}
+
 int main(void) {
+    T_RUN(test_attach_after_section);
     T_RUN(test_debounce); T_RUN(test_idle_wait); T_RUN(test_forced_bypass); T_RUN(test_forced_courtesy_wait);
     T_RUN(test_forced_future_stamps);
     T_RUN(test_auto_refresh_off); T_RUN(test_boot_verify); T_RUN(test_future_stamps); T_RUN(test_long_uptime); T_RUN(test_build_backoff);

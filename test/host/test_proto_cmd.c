@@ -38,7 +38,9 @@ static proto_result_t ubegin(void *c, const char *p, uint32_t size, uint8_t onc,
     *u = &U;
     return PR_OK;
 }
+static proto_result_t write_err = PR_OK;
 static proto_result_t uwrite(void *c, pc_upload_t *u, const uint8_t *d, uint32_t n) {
+    if (write_err) return write_err;
     (void)c; u->crc = pf_crc32(u->crc, d, n); u->have += n; return PR_OK;
 }
 static proto_result_t ucommit(void *c, pc_upload_t *u, uint32_t size, uint32_t crc, pc_receipt_t *r) {
@@ -176,6 +178,24 @@ static void test_internal_disk(void) {
 }
 
 /* Every way a transfer can die gives the disk back exactly once and leaves no file. */
+/* review-2 I8: CARD_PREPARE formats the card. From the link that has a send open it would format under the open temp
+ * file: refused with BUSY_STICK, the send untouched; after the send ends it goes through. */
+static int preps;
+static proto_result_t prep(void *c, uint8_t prof, uint32_t confirm) { (void)c; (void)prof; (void)confirm; preps++; return PR_OK; }
+static void test_prepare_refused_during_own_send(void) {
+    reset(); preps = 0;
+    S.card_prepare = prep;
+    pc_link_t l; pc_link_init(&l, true, 0); uint8_t id;
+    start(); pf_put_str(&W, "P.JEF"); pf_put_u32(&W, 300); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK); pf_get_u8(&RD, &id);
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u);
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_BUSY_STICK); T_EQ_INT(preps, 0); T_EQ_INT(aborts, 0);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_ABORT, 0), PR_OK);
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u);
+    T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_OK); T_EQ_INT(preps, 1);
+    S.card_prepare = NULL;
+}
+
 static void test_send_endings(void) {
     reset();
     uint8_t data[300]; memset(data, 'z', sizeof data);
@@ -204,6 +224,25 @@ static void test_send_endings(void) {
     T_EQ_INT(depth, 1);
     start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_ABORT, 0), PR_OK);
     T_EQ_INT(depth, 0); T_EQ_INT(claims, releases);
+}
+
+/* review-2 Minor: a card error on the BLE data channel (no answer frame there) ends the transfer; SEND_STATUS and
+ * SEND_COMMIT for that id then answer the reason (NO_SPACE), not XFER_UNKNOWN. */
+static void test_data_channel_error_reason(void) {
+    reset();
+    uint8_t data[300]; memset(data, 'q', sizeof data);
+    pc_link_t l; pc_link_init(&l, true, 185);
+    start(); pf_put_str(&W, "F.PES"); pf_put_u32(&W, 300); pf_put_u32(&W, 0); pf_put_u8(&W, 1);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK);
+    uint8_t id; pf_get_u8(&RD, &id);
+    uint8_t wbuf[5 + 100]; wbuf[0] = id; memset(wbuf + 1, 0, 4); memcpy(wbuf + 5, data, 100);
+    write_err = PR_NO_SPACE;
+    pc_data(&S, &l, wbuf, sizeof wbuf, 0);
+    write_err = PR_OK;
+    T_EQ_INT(depth, 0);                                                /* ended: disk back */
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_STATUS, 0), PR_NO_SPACE);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_NO_SPACE);
+    start(); pf_put_u8(&W, (uint8_t)(id + 1)); T_EQ_INT(call(&l, PC_SEND_STATUS, 0), PR_XFER_UNKNOWN);
 }
 
 /* BLE-style data writes: out of order is dropped and acked at the contiguous offset. */
@@ -305,8 +344,8 @@ static void test_version_and_list_frames(void) {
 }
 
 int main(void) {
-    T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings);
-    T_RUN(test_data_channel); T_RUN(test_delete_list_stat);
+    T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings); T_RUN(test_prepare_refused_during_own_send);
+    T_RUN(test_data_channel); T_RUN(test_data_channel_error_reason); T_RUN(test_delete_list_stat);
     T_RUN(test_wifi_link_refusals); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames);
     T_DONE();
 }

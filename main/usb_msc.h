@@ -11,6 +11,7 @@ void      usb_msc_set_state(msc_state_t s);   /* state only: the volume is set b
  * sdcard_mount() and before usb_msc_set_state(MSC_READY). */
 void      usb_msc_set_volume(const card_vol_t *v);
 uint32_t  usb_msc_last_read_ms(void);         /* esp_timer ms of the last READ10 */
+uint32_t  usb_msc_read_burst_start_ms(void);  /* start of the current run of READ10s (disk_gate dg_reads_t) */
 void      usb_msc_watch_lba(uint32_t lba);    /* READ_TEST: stamp READ10s at or past this volume LBA from now */
 uint32_t  usb_msc_deep_read_ms(void);         /* the last such READ10 (0 = none since usb_msc_watch_lba) */
 uint32_t  usb_msc_last_write_ms(void);        /* esp_timer ms of the last WRITE10 */

@@ -43,3 +43,9 @@ rp_decision_t rp_replug(uint32_t now, uint32_t last_request, uint32_t last_read,
 uint32_t rp_backoff_ms(uint32_t fails);
 /* Boot verify: wait until 5 s after boot; then run when idle, or unconditionally from 15 s after boot. */
 rp_decision_t rp_boot_verify(uint32_t now, uint32_t boot, uint32_t last_read);
+/* What the host is shown when an exclusive section ends, or a detach gives the disk back after a failed re-mount
+ * (review-2 M4). READY only with a mounted volume; a card still answering in the slot whose volume did not mount
+ * is BROKEN (sectors readable, MSC READY, the UI shows the error); no card answering is GONE: the host is shown no
+ * medium, never a READY disk whose reads fail. */
+typedef enum { RP_ATTACH_READY, RP_ATTACH_BROKEN, RP_ATTACH_GONE } rp_attach_t;
+rp_attach_t rp_attach(bool remount_ok, bool card_present);

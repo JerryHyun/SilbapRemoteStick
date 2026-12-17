@@ -40,5 +40,5 @@ void fs_esp_init(void) {
         .claim = claim,
         .release = release,
     };
-    fs_init(SD_MOUNT, SILBAP_DIR "/tmp", &h);
+    fs_init(SD_MOUNT, ".hooploop", &h);       /* fcommit records live in SILBAP_DIR */
 }

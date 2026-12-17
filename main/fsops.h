@@ -2,8 +2,9 @@
 /* fsops: the single gate through which the web API and WebDAV change the SD card.
  * Every delete, overwrite, rename and move runs as: lock -> close_catalog_files -> change -> unlock -> changed,
  * so the USB side never reads through a stale open file (catalog ops.c re-stats on the next read and serves
- * zeros + cat_stale_flag when the file changed). Uploads stream into tmp/up-<8 hex> in 16 KiB chunks, each chunk
- * written under the lock (never held across a network receive), then are renamed into place.
+ * zeros + cat_stale_flag when the file changed). Uploads stream into a hidden temp in the target folder
+ * (fcommit.h) in 16 KiB chunks, each chunk written under the lock (never held across a network receive), then are
+ * committed by fcommit's procedure.
  * All rel paths are wc_norm_path output (relative to root, "" = root); they are re-checked here. */
 #include <stdbool.h>
 #include <stddef.h>
@@ -23,8 +24,10 @@ void fs_release(void);
 #define FS_CHUNK      (16 * 1024)        /* one SD write under the lock */
 #define FS_HEADROOM   (1024 * 1024)      /* uploads keep this much free space */
 #define FS_MAX_CONFLICT 999              /* "name (999).ext" is the last try */
-/* root: mount point ("/sd"); tmp_dir: absolute folder for upload temp files (SILBAP_DIR "/tmp"). Strings are copied. */
-void fs_init(const char *root, const char *tmp_dir, const fs_hooks_t *h);
+/* root: mount point ("/sd") for the POSIX steps; stick_rel: the stick's folder relative to the volume (".hooploop"),
+ * where fcommit keeps its records. The file-commit steps go through fsio (fsio.h), whose root the caller sets with
+ * fsio_set_root (firmware: the FatFs drive, at every mount). Strings are copied. */
+void fs_init(const char *root, const char *stick_rel, const fs_hooks_t *h);
 /* Creates rel; its last segment passes wc_sd_safe_name first. FS_EEXIST if it exists, FS_ENOENT without a parent.
  * Does not close catalog files (nothing the disk serves is touched) but does request a refresh. */
 int  fs_mkdir(const char *rel);
@@ -50,16 +53,18 @@ int  fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, 
  * call fs_upload_abort (commit would also clean up, but returns that error). */
 int  fs_upload_write(fs_upload_t *u, const void *data, size_t len);
 /* Finishes the upload: finds the first free name ("rose (2).jef" on a conflict, up to "(999)", else FS_EEXIST)
- * probing at most 16 names per lock hold, then lock -> close_catalog_files -> re-check -> rename -> utime ->
- * unlock -> changed. mtime 0 = hooks->now(). final_name gets the name used. Always consumes u: on failure the
+ * probing at most 16 names per lock hold, then fc_commit in one lock hold, then changed. mtime 0 = hooks->now(). final_name gets the name used. Always consumes u: on failure the
  * temp file is removed. */
 int  fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_sz);
-/* WebDAV PUT/COPY: finishes the upload under the name given to begin, replacing a file of that name (also one that
- * differs only in case). One lock hold does close_catalog_files -> stat -> move the old file aside into tmp ->
- * rename the temp file into place -> utime -> remove the old copy, so no reader ever sees the name missing and a
- * failed rename puts the old file back. FS_EEXIST when a folder has that name. *replaced (may be NULL) says
+/* App send with "replace": finishes the upload under the name given to begin, replacing a file of that name (also
+ * one that differs only in case). One lock hold runs fcommit's replace (old file aside in the same folder, new file
+ * into place, old copy removed; a cut anywhere is finished or rolled back by fs_recover). FS_EROFS for a read-only
+ * file. FS_EEXIST when a folder has that name. *replaced (may be NULL) says
  * whether a file was replaced. mtime 0 = hooks->now(). Always consumes u: on failure the temp file is removed. */
 int  fs_upload_commit_replace(fs_upload_t *u, int64_t mtime, bool *replaced);
+/* App send with "fail if exists": finishes under the name given to begin, or FS_EEXIST (temp removed) when that name
+ * exists on the volume at commit time (the host is detached, so this is the volume the machine left). */
+int  fs_upload_commit_new(fs_upload_t *u, int64_t mtime);
 void fs_upload_abort(fs_upload_t *u);    /* closes and removes the temp file; NULL is fine */
 /* Writes what is buffered and closes the temp file (commit does it too; calling it first is allowed once). */
 int  fs_upload_close(fs_upload_t *u);
@@ -75,8 +80,13 @@ uint32_t fs_inflight(void);
 void fs_inflight_enter(void);
 void fs_inflight_leave(void);
 extern uint32_t fs_stat_probes;          /* diagnostics/tests: name probes made by fs_upload_commit */
-void fs_cleanup_tmp(void);               /* boot: removes tmp/up-* (keeps catalog.new / names.new) */
-/* Firmware only (main/fsops_esp.c): fs_init on SD_MOUNT and SILBAP_DIR "/tmp" with sdcard_lock/unlock,
+/* At every mount, before the host sees the volume: finishes or rolls back a commit a power cut, a link loss or a
+ * card pull interrupted (fcommit.h, design.md "File commit"). FS_OK when nothing is left to do. */
+int  fs_recover(void);
+/* At every mount, after fs_recover (review-2 I9): one write probe. When the card refuses writes, every later change
+ * (upload, delete, rename, move, mkdir) answers FS_EROFS until the next mount finds it writable. */
+int  fs_probe_writable(void);
+/* Firmware only (main/fsops_esp.c): fs_init on SD_MOUNT and ".hooploop" with sdcard_lock/unlock,
  * refresh_close_data_files, refresh_request(REFRESH_CHANGED), esp_vfs_fat_info and timekeep_now. Call before the
- * SD card is mounted (refresh_prepare_sd runs fs_cleanup_tmp). */
+ * SD card is mounted (refresh_prepare_sd runs fs_recover). */
 void fs_esp_init(void);

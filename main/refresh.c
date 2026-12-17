@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "board.h"
+#include "card_prep.h"
+#include "fsio.h"
 #include "fsops.h"
 #include "fs_names.h"
 #include "esp_log.h"
@@ -28,47 +30,16 @@ static uint32_t s_gen_seen_write;             /* refresh task only: host write s
 /* The names the disk does not show as "content" (dot names, Windows/macOS clutter).
  * One rule for the web and the empty-card check; see fs_names.h. */
 
-/* Removes everything below path (depth-first) except, directly in path, the names in keep (NULL-terminated);
- * names are collected first so readdir is not disturbed. */
-static void rm_children(const char *path, int depth, const char *const *keep) {
-    DIR *d = opendir(path);
-    if (!d) return;
-    char (*names)[64] = NULL; int n = 0, cap = 0;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strlen(e->d_name) >= 64) continue;
-        bool kept = false;
-        for (const char *const *k = keep; k && *k && !kept; k++) kept = !strcmp(e->d_name, *k);
-        if (kept) continue;
-        if (n == cap) {
-            cap = cap ? cap * 2 : 16;
-            char (*nn)[64] = realloc(names, (size_t)cap * 64);
-            if (!nn) break;
-            names = nn;
-        }
-        strcpy(names[n++], e->d_name);
-    }
-    closedir(d);
-    char p[300];
-    for (int i = 0; i < n; i++) {
-        snprintf(p, sizeof p, "%s/%s", path, names[i]);
-        struct stat st;
-        if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) {
-            if (depth < 8) rm_children(p, depth + 1, NULL);
-            rmdir(p);
-        } else unlink(p);
-    }
-    free(names);
-}
-
 void refresh_prepare_sd(void) {
     mkdir(SILBAP_DIR, 0775);
-    mkdir(SILBAP_DIR "/tmp", 0775);
-    /* catalog.new may be the only complete catalog after a crash between dropping catalog.bin and the rename:
-     * catalog_load recovers it, so the wipe keeps it (and names.new, written in the same step) */
-    static const char *const keep[] = { "catalog.new", "names.new", NULL };
-    fs_cleanup_tmp();                            /* upload leftovers (up-*); the wipe below would also take them */
-    rm_children(SILBAP_DIR "/tmp", 0, keep);
+    /* The file commit's mount-time recovery (fcommit.h, design.md "File commit"): before the host ever sees this
+     * volume, finish or roll back a send a power cut, link loss or card pull interrupted. The FatFs drive can differ
+     * per mount (ff_diskio_get_drive), so fsio learns it here. The old firmware's SILBAP_DIR "/tmp/up-*" leftovers
+     * are left alone on purpose: one of them may share its cluster chain with a live file after a cut in the old
+     * cross-folder rename (review-2 M1), and deleting it would free that file's clusters. */
+    fsio_set_root(sdcard_ff_drive());
+    if (fs_recover() != FS_OK) ESP_LOGE(TAG, "file commit recovery did not finish; it is retried at the next mount");
+    if (fs_probe_writable() != FS_OK) ESP_LOGW(TAG, "the card refuses writes: sends answer READ_ONLY until it is replaced");
     /* f_getfree counts the whole FAT when FSINFO has no valid free count (seconds on a big card): do it now, while
      * USB is not READY yet, so fsops' upload space check never stalls READ10s with that scan (FatFs keeps the count) */
     uint64_t total = 0, free_b = 0;
@@ -393,6 +364,8 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
         .stick_busy = fs_inflight() != 0,     /* a WebDAV GET stream holds a FIL: a remount would break it */
         .host_released = usb_msc_host_released(),
         .last_host_write = usb_msc_last_write_ms(),
+        .last_host_read = usb_msc_last_read_ms(),        /* review-2 I2: never detach under a READ10 burst */
+        .read_burst_start = usb_msc_read_burst_start_ms(),
     };
     dg_result_t r = dg_decide(&in, now);
     if (r != DG_GO) {
@@ -410,10 +383,11 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
      * WRITE10 has finished first. */
     if (!prep && sdcard_remount() != ESP_OK) {
         ESP_LOGW(TAG, "exclusive: re-mount failed; giving the disk back");
-        fs_broken();
+        if (rp_attach(false, sdcard_present()) == RP_ATTACH_GONE) sd_gone();   /* no medium, not a failing READY */
+        else fs_broken();
         uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
         vTaskDelay(pdMS_TO_TICKS(hold));
-        usb_msc_set_state(MSC_READY);         /* the medium is still there; the host decides what to do with it */
+        usb_msc_set_state(s_sd_ok ? MSC_READY : MSC_NO_MEDIUM);
         usb_msc_vbus(true);
         s_excl_active = false;
         s_last_replug_ms = now_ms();
@@ -429,12 +403,21 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
  * before returning, so the re-mount below drops a clean window. */
 static void excl_attach(void) {
     esp_err_t e = sdcard_remount();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+    switch (rp_attach(e == ESP_OK, e == ESP_OK || sdcard_present())) {
+    case RP_ATTACH_READY:
+        if (!s_fs_ok || !s_sd_ok) { s_fs_ok = true; s_sd_ok = true; status_set(false, true); }
+        /* The volume now in the slot, also after card preparation wrote a new one: the presence poll compares
+         * against this, so a prepared card is not taken for a swap and dropped a second time (review-2 M4). */
+        s_serial = sdcard_volume_serial();
+        break;
+    case RP_ATTACH_BROKEN:
         ESP_LOGW(TAG, "exclusive: re-mount after the change failed: %s", esp_err_to_name(e));
-        if (sdcard_present()) fs_broken();
-    } else if (e == ESP_OK && !s_fs_ok) {
-        s_fs_ok = true;
-        status_set(false, s_sd_ok);
+        fs_broken();
+        break;
+    case RP_ATTACH_GONE:
+        ESP_LOGW(TAG, "exclusive: no card after the change: the host sees no medium");
+        sd_gone();                            /* MSC_NO_MEDIUM before VBUS comes back (review-2 M4) */
+        break;
     }
     uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
     uint32_t away = now_ms() - s_excl_since;
@@ -693,6 +676,9 @@ static void refresh_task(void *arg) {
             } else {
                 sd_inserted();
             }
+            /* No volume served from the slot: the app's card state (prepare or not) comes from this poll, never
+             * from the protocol task (review-2 I10). */
+            if (!s_sd_ok || sdcard_internal()) card_prep_poll();
         }
         if (s_sd_ok) {
             uint32_t lr = usb_msc_last_read_ms();

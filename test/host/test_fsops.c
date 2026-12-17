@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
 #include "t.h"
+#include "fsio.h"
+#include "stick_files.h"
 #include "fsops.h"
 #include <dirent.h>
 #include <fcntl.h>
@@ -15,7 +17,7 @@ static void ul(void){unlocks++; if (gap_watch && !exists(gap_watch)) gap_seen++;
 static uint64_t fb(void){return free_b;} static int64_t nw(void){return 1761800000;}
 static const fs_hooks_t H = { lk, ul, cl, ch, ac, fb, nw, NULL, NULL };   /* no gate unless a test adds one */
 
-static char root[256], tmpd[300];
+static char root[256];
 static void rm_rf(const char *p) {
     struct stat st;
     if (lstat(p, &st)) return;
@@ -33,9 +35,9 @@ static void fresh(void) {
     if (root[0]) rm_rf(root);
     snprintf(root, sizeof root, "/tmp/fsops-XXXXXX");
     if (!mkdtemp(root)) { perror("mkdtemp"); exit(2); }
-    char s[300]; snprintf(s, sizeof s, "%s/.silbap", root); mkdir(s, 0775);
-    snprintf(tmpd, sizeof tmpd, "%s/.silbap/tmp", root); mkdir(tmpd, 0775);
-    fs_init(root, tmpd, &H);
+    char s[300]; snprintf(s, sizeof s, "%s/.hooploop", root); mkdir(s, 0775);
+    fs_init(root, ".hooploop", &H);
+    fsio_set_root(root);
 }
 static void ap(char *o, size_t n, const char *rel) { snprintf(o, n, "%s/%s", root, rel); }
 static void mkf(const char *rel, size_t size) {
@@ -62,7 +64,7 @@ static int count_dir(const char *abs, const char *prefix) {
     if (d) closedir(d);
     return n;
 }
-static int count_tmp(void) { return count_dir(tmpd, NULL); }
+static int count_tmp(void) { return stick_leftovers(root); }
 static long long file_mtime(const char *rel) { char p[1024]; ap(p, sizeof p, rel); struct stat st; return stat(p, &st) ? -1 : (long long)st.st_mtime; }
 static long long file_size(const char *rel) { char p[1024]; ap(p, sizeof p, rel); struct stat st; return stat(p, &st) ? -1 : (long long)st.st_size; }
 
@@ -79,7 +81,7 @@ static void test_close_before_mutate(void) {
 /* The activity hook is optional: a host build without one must still work. */
 static void test_activity_hook_optional(void) {
     fresh(); fs_hooks_t h = H; h.activity = NULL;
-    fs_init(root, tmpd, &h);
+    fs_init(root, ".hooploop", &h);
     mkf("a.jef", 1);
     T_EQ_INT(fs_delete("a.jef", NULL), FS_OK); T_EQ_INT(fs_mkdir("q"), FS_OK);
 }
@@ -88,7 +90,7 @@ static void test_upload_abort_leaves_no_file(void) {
     fs_upload_write(u, "hello", 5); fs_upload_abort(u);
     T_CHECK(!exists("x.jef")); T_EQ_INT(count_tmp(), 0);
     T_EQ_INT(fs_upload_begin("", "y.jef", 0, &u), FS_OK); fs_upload_write(u, "z", 1);   /* simulate power loss: no abort */
-    fs_cleanup_tmp(); T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("y.jef"));
+    fs_recover(); T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("y.jef"));
     fs_upload_abort(u);   /* (test only: release the handle; its temp file is already gone) */
 }
 
@@ -212,14 +214,12 @@ static void test_conflict_many_and_cleanup_keeps(void) {
     mkf("r.jef", 1); mkf("r (2).jef", 1); mkf("r (3).jef", 1);
     T_EQ_INT(fs_upload_begin("", "r.jef", 1, &u), FS_OK); fs_upload_write(u, "x", 1);
     T_EQ_INT(fs_upload_commit(u, 0, fn, sizeof fn), FS_OK); T_EQ_STR(fn, "r (4).jef");
-    char p[600]; snprintf(p, sizeof p, "%s/catalog.new", tmpd); FILE *f = fopen(p, "w"); fclose(f);
-    snprintf(p, sizeof p, "%s/names.new", tmpd); f = fopen(p, "w"); fclose(f);
     fs_upload_t *u2;
     T_EQ_INT(fs_upload_begin("", "s.jef", 0, &u), FS_OK);
-    T_EQ_INT(fs_upload_begin("", "t.jef", 0, &u2), FS_OK);   /* two leftovers */
-    T_EQ_INT(count_dir(tmpd, "up-"), 2);
-    fs_cleanup_tmp(); T_EQ_INT(count_dir(tmpd, "up-"), 0); T_EQ_INT(count_tmp(), 2);   /* catalog.new / names.new stay */
-    fs_upload_abort(u); fs_upload_abort(u2);
+    T_EQ_INT(fs_upload_begin("", "t.jef", 0, &u2), FS_EBUSY);   /* one upload at a time (fcommit) */
+    T_EQ_INT(count_tmp(), 2);                                  /* its temp and its record */
+    fs_recover(); T_EQ_INT(count_tmp(), 0); T_CHECK(!exists("s.jef"));   /* a power cut: the next mount cleans up */
+    fs_upload_abort(u);                                        /* the stale handle: nothing left to remove */
 }
 static void test_conflict_probe_holds(void) {
     fresh(); fs_upload_t *u; char fn[300];
@@ -283,7 +283,7 @@ static void grelease(void){ g_releases++; if (g_depth > 0) g_depth--; }
 static void gate_on(int busy_rc) {
     fresh();
     fs_hooks_t h = H; h.lock = glk; h.claim = gclaim; h.release = grelease;
-    fs_init(root, tmpd, &h);
+    fs_init(root, ".hooploop", &h);
     g_depth = g_detaches = g_claims = g_releases = g_unclaimed_locks = 0; g_busy_rc = busy_rc; g_on = 1;
 }
 static void gate_check_balanced(void) {
@@ -326,6 +326,22 @@ static void test_gate_busy_touches_nothing(void) {
 }
 /* An upload that dies midway (aborted, or its commit fails) re-attaches the host and leaves no partial file:
  * the bytes only ever lived in the stick's own temp file, which is gone. */
+/* review-2 I9: a card that refuses writes (locked, write-protected, worn out) is found by the mount's write probe and
+ * every change answers FS_EROFS (READ_ONLY to the app), before the host is detached for nothing. */
+static void test_read_only_volume(void) {
+    fresh();
+    T_EQ_INT(fs_probe_writable(), FS_OK);                         /* a writable folder: the probe leaves nothing */
+    T_EQ_INT(count_tmp(), 0); T_EQ_INT(count_dir(root, NULL), 1);  /* only .hooploop */
+    char p[600]; snprintf(p, sizeof p, "%s/.hooploop", root);
+    chmod(p, 0555);                                               /* the stick's folder refuses the probe's file */
+    T_EQ_INT(fs_probe_writable(), FS_EROFS);
+    chmod(p, 0775);
+    fs_upload_t *u;
+    T_EQ_INT(fs_upload_begin("", "x.jef", 1, &u), FS_EROFS);
+    T_EQ_INT(fs_mkdir("d"), FS_EROFS); T_EQ_INT(fs_delete("x.jef", NULL), FS_EROFS);
+    T_EQ_INT(fs_probe_writable(), FS_OK);                         /* the next mount finds it writable again */
+    T_EQ_INT(fs_mkdir("d"), FS_OK);
+}
 static void test_gate_aborted_upload_reattaches(void) {
     gate_on(0);
     fs_upload_t *u; T_EQ_INT(fs_upload_begin("", "x.jef", 100, &u), FS_OK);
@@ -335,9 +351,9 @@ static void test_gate_aborted_upload_reattaches(void) {
     T_EQ_INT(fs_mkdir("d"), FS_OK);
     T_EQ_INT(fs_upload_begin("d", "y.jef", 100, &u), FS_OK);
     fs_upload_write(u, "half", 4);
-    char p[1024]; ap(p, sizeof p, "d"); rmdir(p);  /* the target folder vanishes before the commit */
-    char fn[64]; T_CHECK(fs_upload_commit(u, 0, fn, sizeof fn) != FS_OK);
-    gate_check_balanced(); T_CHECK(!exists("d/y.jef")); T_EQ_INT(count_tmp(), 0);
+    T_EQ_INT(fs_mkdir("d/y.jef"), FS_OK);           /* a folder takes the name before the commit */
+    T_EQ_INT(fs_upload_commit_replace(u, 0, NULL), FS_EEXIST);
+    gate_check_balanced(); T_CHECK(exists("d/y.jef")); T_EQ_INT(count_tmp(), 0);
     g_on = 0;
 }
 /* A caller may hold one detach across several steps (WebDAV MOVE = move + rename); the steps nest. */
@@ -376,6 +392,7 @@ int main(void) {
     T_RUN(test_rename_collision_keeps_both);
     T_RUN(test_rename_move_errors);
     T_RUN(test_folder_delete_counts);
+    T_RUN(test_read_only_volume);
     if (root[0]) rm_rf(root);
     T_DONE();
 }

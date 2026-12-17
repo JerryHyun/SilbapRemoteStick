@@ -98,6 +98,8 @@ typedef struct {
     char path[PF_PATH_MAX + 1];
     void *peer;                       /* the bonded peer (forget_me, app_key_set); NULL on the USB setup channel */
     pc_link_kind_t kind;              /* USB: authed only while the pairing window is open; Wi-Fi: no key setup */
+    uint8_t ended_id;                 /* the transfer a card error ended, and why: SEND_STATUS / SEND_COMMIT on */
+    proto_result_t ended_err;         /* that id answer the reason (the BLE data channel has no answer frame) */
 } pc_link_t;
 /* One writer across all links (6.2): the link that holds an open transfer or runs a batch. A second link gets
  * BUSY_OTHER_DEVICE for writes; reads are never blocked. */

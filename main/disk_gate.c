@@ -34,17 +34,35 @@ static bool host_wrote_recently(const dg_input_t *in, uint32_t now) {
     return in->last_host_write && (uint32_t)(now - in->last_host_write) < DG_QUIET_MS;
 }
 
+static bool host_reading(const dg_input_t *in, uint32_t now) {
+    return in->last_host_read && (uint32_t)(now - in->last_host_read) < DG_READ_QUIET_MS &&
+           (uint32_t)(now - in->read_burst_start) < DG_READ_CAP_MS;
+}
+
+void dg_host_read(dg_reads_t *r, uint32_t now) {
+    if (!r) return;
+    if (!r->last || (uint32_t)(now - r->last) >= DG_READ_QUIET_MS) r->burst_start = now;
+    r->last = now ? now : 1;
+}
+
 dg_result_t dg_decide(const dg_input_t *in, uint32_t now) {
     if (!in || !in->disk_ok) return DG_NO_DISK;
     if (in->stick_busy) return DG_BUSY_STICK;
     if (in->host_released) return DG_GO;
     if (host_wrote_recently(in, now)) return DG_BUSY_HOST;
+    if (host_reading(in, now)) return DG_BUSY_HOST;
     return DG_GO;
 }
 
 uint32_t dg_wait_ms(const dg_input_t *in, uint32_t now) {
-    if (!in || in->host_released || !host_wrote_recently(in, now)) return 0;
-    return DG_QUIET_MS - (uint32_t)(now - in->last_host_write);
+    if (!in || in->host_released) return 0;
+    uint32_t w = 0;
+    if (host_wrote_recently(in, now)) w = DG_QUIET_MS - (uint32_t)(now - in->last_host_write);
+    if (host_reading(in, now)) {
+        uint32_t r = DG_READ_QUIET_MS - (uint32_t)(now - in->last_host_read);
+        if (r > w) w = r;
+    }
+    return w;
 }
 
 dg_result_t dg_writer_take(dg_writer_t *w, uint32_t owner, bool *outer) {

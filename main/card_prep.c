@@ -140,12 +140,17 @@ static uint8_t read_test(void *ctx, bool start) {
     return s_read_test;
 }
 
-/* The card state for the protocol: a mounted volume is OK (or broken); otherwise classify the raw card, at most
- * every 5 s (it takes the SD lock). */
+/* The card state for the protocol: a mounted volume is OK (or broken); otherwise the raw card's last classification,
+ * made by card_prep_poll on the refresh task (review-2 I10: this used to probe the card from the protocol task every
+ * 5 s with no card in, stalling frames for the probe's duration). */
 uint8_t card_prep_state(void) {
     refresh_status_t st;
     refresh_status(&st);
     if (st.sd_ok && !sdcard_internal()) return st.fs_ok ? CARD_OK : CARD_FS_BROKEN;   /* internal: classify the slot */
+    return (uint8_t)s_class.state;
+}
+
+void card_prep_poll(void) {
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     if (s_class_ms == 0 || now - s_class_ms > 5000) {
         s_class_ms = now ? now : 1;
@@ -153,7 +158,6 @@ uint8_t card_prep_state(void) {
         if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) s_class.state = CARD_NO_CARD;   /* INVALID_STATE: refresh is
                                                                                          * mounting it; keep the last */
     }
-    return (uint8_t)s_class.state;
 }
 
 void card_prep_services(pc_store_t *s) {

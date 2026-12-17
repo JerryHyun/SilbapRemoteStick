@@ -79,6 +79,32 @@ static void test_two_writers(void) {
     T_EQ_INT(dg_writer_take(NULL, 1, NULL), DG_BUSY_WRITER);
 }
 
+/* review-2 I2: the machine is reading (loading a design, mounting the disk): a detach now would fail its read. Reads
+ * within DG_READ_QUIET_MS refuse; a host that reads without a pause for DG_READ_CAP_MS is polling, not loading, and
+ * would starve every send: then reads no longer count. */
+static void test_reads_count(void) {
+    dg_reads_t r = {0, 0};
+    dg_host_read(&r, 5000);
+    dg_input_t i = in(0);
+    i.last_host_read = r.last; i.read_burst_start = r.burst_start;
+    T_EQ_INT(dg_decide(&i, 5000), DG_BUSY_HOST);
+    T_EQ_INT(dg_decide(&i, 5000 + DG_READ_QUIET_MS - 1), DG_BUSY_HOST);
+    T_EQ_INT(dg_decide(&i, 5000 + DG_READ_QUIET_MS), DG_GO);
+    T_CHECK(dg_wait_ms(&i, 5200) > 0);
+    /* continuous reads, each gap shorter than the quiet window: one burst */
+    for (uint32_t t = 5000; t <= 5000 + DG_READ_CAP_MS - 500; t += 200) dg_host_read(&r, t);
+    i.last_host_read = r.last; i.read_burst_start = r.burst_start;
+    T_EQ_INT(r.burst_start, 5000);
+    T_EQ_INT(dg_decide(&i, r.last + 100), DG_BUSY_HOST);
+    T_EQ_INT(dg_decide(&i, 5000 + DG_READ_CAP_MS + 100), DG_GO);   /* 600 ms after a read, but polling: the cap lets the send through */
+    /* a pause ends the burst; the next read starts a new one */
+    dg_host_read(&r, 5000 + DG_READ_CAP_MS + 5000);
+    T_EQ_INT(r.burst_start, 5000 + DG_READ_CAP_MS + 5000);
+    /* an eject still wins */
+    i.last_host_read = r.last; i.read_burst_start = r.burst_start; i.host_released = true;
+    T_EQ_INT(dg_decide(&i, r.last), DG_GO);
+}
+
 static void test_wrap(void) {
     dg_input_t i = in(0xFFFFFF00u);
     T_EQ_INT(dg_decide(&i, 0x100), DG_BUSY_HOST);                /* 512 ms later, across the wrap */
@@ -87,6 +113,6 @@ static void test_wrap(void) {
 
 int main(void) {
     T_RUN(test_quiet_window); T_RUN(test_eject_shortens_wait); T_RUN(test_prevent_allow);
-    T_RUN(test_order); T_RUN(test_two_writers); T_RUN(test_wrap);
+    T_RUN(test_order); T_RUN(test_two_writers); T_RUN(test_wrap); T_RUN(test_reads_count);
     T_DONE();
 }

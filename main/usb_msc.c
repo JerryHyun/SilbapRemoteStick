@@ -26,6 +26,7 @@ static volatile uint32_t s_watch_lba = UINT32_MAX, s_deep_read_ms;   /* READ_TES
 /* What the host has said about letting go (eject, PREVENT/ALLOW) since it last enumerated: the disk gate counts an
  * eject as "the host let go". Written from the TinyUSB task, read by the refresh task: two bools, no lock needed. */
 static dg_host_t s_host;
+static dg_reads_t s_reads;                    /* review-2 I2: reads count in the gate */
 static void vbus_set(bool on);
 
 esp_err_t usb_msc_start(void) {
@@ -76,6 +77,7 @@ void usb_msc_watch_lba(uint32_t lba) { s_deep_read_ms = 0; s_watch_lba = lba; }
 uint32_t usb_msc_deep_read_ms(void) { return s_deep_read_ms; }
 uint32_t usb_msc_last_write_ms(void) { return s_last_write_ms; }
 bool usb_msc_host_released(void) { return s_host.released; }
+uint32_t usb_msc_read_burst_start_ms(void) { return s_reads.burst_start; }
 /* Force the DWC2 controller's view of VBUS, the way robbellie/embroidery-stick does it
  * (main/app_main.c, usbd_vbus_enable): drive the three USB VBUS/session inputs from the GPIO matrix
  * constant sources instead of from a real VBUS pin. With no VBUS the controller drops off the bus
@@ -120,6 +122,7 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t pc, bool start, bool eject) {
  * interleave a transfer with them; the callback is not re-entered while it runs. */
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf, uint32_t n) {
     s_last_read_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    dg_host_read(&s_reads, s_last_read_ms);
     if (lba >= s_watch_lba) s_deep_read_ms = s_last_read_ms ? s_last_read_ms : 1;
     if (s_state != MSC_READY || !__atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE)) {
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return -1;
