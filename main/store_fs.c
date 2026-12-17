@@ -47,12 +47,15 @@ static void absp(char *out, size_t sz, const char *rel) {
 
 static proto_result_t dir_open(void *ctx, const char *path) {
     (void)ctx;
-    if (S.d) { lk(); closedir(S.d); ul(); S.d = NULL; }
+    if (S.d) { lk(); closedir(S.d); ul(); S.d = NULL; fs_inflight_leave(); }
     snprintf(S.dir, sizeof S.dir, "%s", path);
     absp(S.abs, sizeof S.abs, path);
     lk();
     S.d = opendir(S.abs);
     ul();
+    /* The DIR lives across several lock holds: no coherency re-mount may invalidate it meanwhile, or the page
+     * would end early and look complete (review I11). Left in dir_close. */
+    if (S.d) fs_inflight_enter();
     return S.d ? PR_OK : PR_NOT_FOUND;
 }
 
@@ -81,7 +84,7 @@ static bool dir_next(void *ctx, ls_entry_t *e) {
 
 static void dir_close(void *ctx) {
     (void)ctx;
-    if (S.d) { lk(); closedir(S.d); ul(); }
+    if (S.d) { lk(); closedir(S.d); ul(); fs_inflight_leave(); }
     S.d = NULL;
 }
 

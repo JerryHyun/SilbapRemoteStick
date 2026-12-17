@@ -9,6 +9,7 @@
 #include <string.h>
 #include "applink_core.h"
 #include "applink_dev.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -170,6 +171,12 @@ static void task(void *arg) {
             else if (m[0] == M_DATA) alc_data(m[1], gen, m + 6, n - 6);
         }
         alc_tick();
+        static uint32_t heap_ms;
+        if (now_ms() - heap_ms > 60000u) {       /* review I17: the real margin, until it is measured on a device */
+            heap_ms = now_ms();
+            ESP_LOGI(TAG, "heap free %u, lowest %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT));
+        }
         s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
         screen(now_ms());
     }

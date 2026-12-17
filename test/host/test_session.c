@@ -369,6 +369,7 @@ static void j_list_paging(void) {
     gen++;                                                       /* the machine saved something meanwhile */
     start(); pf_put_str(&W, ""); for (int i = 0; i < 8; i++) pf_put_u8(&W, cur[i]); pf_put_u8(&W, 0);
     T_EQ_INT(send(&d, PC_LIST), PR_BAD_CURSOR);
+    T_EQ_INT(fs_inflight(), 0);                                  /* I11: the listing's hold on re-mounts ended */
 }
 
 /* Batch delete and move: one detach each, per-item results, refused paths change nothing. */
