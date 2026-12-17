@@ -23,13 +23,17 @@ static void env_fill(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i]
 static void env_save(const bond_table_t *t) { (void)t; saves++; }
 static void env_unpair(const uint8_t a[7]) { if (unpairs < 8) memcpy(unpaired[unpairs], a, 7); unpairs++; unpaired_at = ++order; }
 static void env_unpair_all(void) { unpair_alls++; }
+static int closes[4]; static uint32_t closed_gen[4];
+static void env_close(int k, uint32_t g) { if (k >= 0 && k < 4) { closes[k]++; closed_gen[k] = g; } }
 static const alc_env_t ENV = { .now_ms = env_now, .random32 = env_rand, .fill_random = env_fill, .save_bonds = env_save,
-                               .unpair = env_unpair, .unpair_all = env_unpair_all };
+                               .unpair = env_unpair, .unpair_all = env_unpair_all, .close_link = env_close };
 
 /* ---- fake transport: every frame a link sends is kept; the test reads the last response and counts acks ---- */
 static pc_store_t S;
 static struct { uint8_t f[PF_HDR + PF_MAX_BODY]; size_t n; int acks; uint32_t ack_have; int frames; } T[AL_LINKS];
-static int tx(int k, const uint8_t *f, size_t n) {
+static uint32_t tgen[AL_LINKS];        /* the transport's own idea of the connection on each slot */
+static int tx(int k, uint32_t g, const uint8_t *f, size_t n) {
+    if (g != tgen[k]) return -1;        /* as ble_link/wifi_link: a frame for an earlier connection is dropped (I5) */
     if (n >= PF_HDR + 2 && f[1] == PF_OP_NOTIFY && f[PF_HDR] == PC_NOTIFY_SEND_ACK) {
         T[k].acks++;
         T[k].ack_have = (uint32_t)f[PF_HDR + 2] | (uint32_t)f[PF_HDR + 3] << 8 | (uint32_t)f[PF_HDR + 4] << 16 |
@@ -60,13 +64,16 @@ static int cmd_gen(int k, uint32_t g, uint8_t op) {
     return r.status;
 }
 static int cmd(int k, uint8_t op) { return cmd_gen(k, gen[k], op); }
-static void up(int k, bool authed, const uint8_t *peer, uint16_t mtu) { alc_up(k, ++gen[k], tx, mtu, authed, peer); }
+static void up(int k, bool authed, const uint8_t *peer, uint16_t mtu) {
+    tgen[k] = ++gen[k];
+    alc_up(k, gen[k], tx, mtu, authed, peer);
+}
 
 static void boot(int bonds_pre) {
     fd_boot(&S, NULL);
     S.fw_version = "test"; S.stick_id = "K7QX";
     saves = unpairs = unpair_alls = 0;
-    memset(T, 0, sizeof T);
+    memset(T, 0, sizeof T); memset(closes, 0, sizeof closes);
     alc_init(&ENV, &S, NULL, "");
     for (int i = 0; i < bonds_pre; i++) {                      /* devices paired earlier, oldest first */
         uint8_t a[7] = { 1, 0, 0, 0, 0, 0, (uint8_t)(10 + i) }, v[7];
@@ -211,6 +218,140 @@ static void s_usb_app_key(void) {
     start(); T_EQ_INT(cmd(AL_LINK_USB, PC_INFO), PR_PAIRING_CLOSED);
 }
 
+/* review-2 I4: the USB key's bond is one bond, replaced by a new USB key-set, and never the one a BLE newcomer
+ * evicts. */
+static int usb_bonds(void) {
+    int n = 0; uint8_t p[7], key[32];
+    for (int i = 0; i < PAIR_MAX_BONDS; i++) if (alc_app_key_at(i, p, key) && p[0] == BT_USB_TYPE) n++;
+    return n;
+}
+static void s_usb_bond_kept(void) {
+    boot(1);
+    alc_window_open();
+    up(AL_LINK_USB, true, NULL, 0);
+    for (int k = 0; k < 3; k++) {                                 /* three key-sets: still one USB bond */
+        start(); for (int i = 0; i < 32; i++) pf_put_u8(&W, (uint8_t)(i + k));
+        T_EQ_INT(cmd(AL_LINK_USB, PC_APP_KEY_SET), PR_OK);
+    }
+    T_EQ_INT(usb_bonds(), 1);
+    T_EQ_INT(alc_bond_count(), 2);
+    for (int i = 1; i < PAIR_MAX_BONDS + 2; i++) {               /* BLE devices until the table is long full */
+        uint8_t a[7], v[7]; addr(a, i);
+        uint32_t pk;
+        alc_window_open();
+        T_CHECK(alc_passkey_start(&pk));
+        if (alc_bond_count() == PAIR_MAX_BONDS) T_CHECK(alc_make_room(a, v));
+        alc_passkey_result(true, a, "BLE");
+    }
+    T_EQ_INT(alc_bond_count(), PAIR_MAX_BONDS);
+    T_EQ_INT(usb_bonds(), 1);                                      /* the USB key survived every BLE newcomer */
+}
+
+/* review-2 I5: phone A disconnects while its command is still queued; phone B takes the same BLE slot before the
+ * protocol task sees A's DOWN. A's answer (A's file names) must not reach B: the transport drops it by generation. */
+static void s_response_not_crossed(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    uint32_t ga = gen[0];
+    tgen[0] = ga + 1;                                    /* B connected in the transport; its UP is still queued */
+    int before = T[0].frames;
+    start(); pf_put_str(&W, ""); pf_put_u8(&W, 0); pf_put_u16(&W, 0);
+    T_EQ_INT(cmd_gen(0, ga, PC_INFO), -1);               /* A's command runs, its answer goes nowhere */
+    T_EQ_INT(T[0].frames, before);
+    gen[0] = ga + 1;
+    alc_up(0, gen[0], tx, 244, false, NULL);             /* B's UP */
+    start(); T_EQ_INT(cmd(0, PC_HELLO) >= 0, 1);         /* B is answered on its own connection */
+}
+
+/* review-2 I1: a stranger in radio range must not hold the BLE slots. An unauthenticated link is closed after
+ * ALC_UNAUTH_MS (not while a passkey attempt runs), an authenticated one after ALC_IDLE_MS without a frame, and a
+ * second unauthenticated link closes the older one (past a short grace for a bonded phone's encryption), so one slot
+ * is always free for the owner. The Wi-Fi and USB links keep their own rules. */
+static void s_ble_slots_not_held(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244);                                     /* a stranger */
+    fd_now += ALC_UNAUTH_MS - 1000; alc_tick(); T_EQ_INT(closes[0], 0);
+    start(); cmd(0, PC_HELLO);                                   /* frames do not keep a stranger in */
+    fd_now += 1000; alc_tick(); T_EQ_INT(closes[0], 1); T_EQ_INT(closed_gen[0], gen[0]);
+    alc_tick(); T_EQ_INT(closes[0], 1);                          /* asked once */
+    alc_down(0, gen[0]);
+    up(0, false, NULL, 244);                                     /* stranger again, then a second stranger */
+    fd_now += ALC_UNAUTH_GRACE_MS;
+    up(1, false, NULL, 244);
+    T_EQ_INT(closes[0], 1 + 1); T_EQ_INT(closes[1], 0);           /* the older one goes: slot 0 is free again */
+    alc_down(0, gen[0]);
+    up(0, false, NULL, 244);                                     /* a third stranger within the grace: it goes */
+    T_EQ_INT(closes[0], 3); T_EQ_INT(closes[1], 0);
+    alc_down(0, gen[0]);
+    fd_now += ALC_UNAUTH_GRACE_MS;
+    up(0, false, NULL, 244);                                     /* the owner's phone */
+    T_EQ_INT(closes[1], 1); T_EQ_INT(closes[0], 3);               /* slot 1 is older than the grace: it goes */
+    alc_auth(0, gen[0], alc_bonded(a), a, 0);                    /* bonded: encrypted and in */
+    alc_down(1, gen[1]);
+    up(1, false, NULL, 244);                                     /* a stranger cannot push the owner out */
+    T_EQ_INT(closes[0], 3); T_EQ_INT(closes[1], 1);               /* (it has its own 60 s) */
+    fd_now += ALC_IDLE_MS - 1; alc_tick(); T_EQ_INT(closes[0], 3);
+    start(); T_EQ_INT(cmd(0, PC_HELLO) >= 0, 1);                 /* the owner's frames keep the owner in */
+    fd_now += ALC_IDLE_MS - 1; alc_tick(); T_EQ_INT(closes[0], 3);
+    fd_now += 1; alc_tick(); T_EQ_INT(closes[0], 4);             /* 60 s silent: closed as protocol.md says */
+    /* a passkey attempt in progress is not cut */
+    boot(0); up(0, false, NULL, 244);
+    fd_now += 30000;
+    uint32_t pk; T_CHECK(alc_passkey_start(&pk));                 /* the person types the code for 31 s */
+    fd_now += ALC_UNAUTH_MS - 30000 + 1000; alc_tick(); T_EQ_INT(closes[0], 0);
+    up(1, false, NULL, 244); T_EQ_INT(closes[0], 0);               /* nor pushed out by a newcomer */
+}
+
+/* review-2 I3: a restart (the 15 s factory reset, a settings restart) while a send is open. Before the stick restarts
+ * the protocol task ends every link: the open send is aborted the normal way (temp removed, disk back), and nothing
+ * more is handled, so the restart is never a power cut in the middle of a commit. */
+static void s_restart_ends_sends(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    uint8_t id; uint16_t chunk;
+    T_EQ_INT(begin(0, "EMB/Embf/R.JEF", 20000, 0, 0, &id, &chunk), PR_OK);
+    data(0, id, 0, design, chunk);
+    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 2);
+    alc_end_all();
+    T_CHECK(fd_attached); T_EQ_INT(fd_count_tmp(), 0); T_CHECK(!fd_exists("EMB/Embf/R.JEF"));
+    start(); T_EQ_INT(cmd(0, PC_HELLO), -1);                     /* nothing more is handled */
+    T_EQ_INT(begin(0, "EMB/Embf/R.JEF", 20000, 0, 0, &id, &chunk), -1);
+    T_EQ_INT(fd_count_tmp(), 0);
+}
+
+/* review-2 I6: the transport tasks never wait for a full control queue (the TinyUSB task would stop serving the
+ * machine's reads). An event that could not be queued marks the link lost; the protocol task then ends whatever runs
+ * on it, whatever its generation, and the transport is asked to drop the connection (the phone reconnects). */
+static void s_lost_event_ends_link(void) {
+    boot(1);
+    uint8_t a[7]; addr(a, 0);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    uint8_t id; uint16_t chunk;
+    T_EQ_INT(begin(0, "EMB/Embf/L.JEF", 20000, 0, 0, &id, &chunk), PR_OK);
+    T_CHECK(!fd_attached);
+    alc_lost(0);
+    T_CHECK(fd_attached); T_EQ_INT(fd_count_tmp(), 0); T_EQ_INT(closes[0], 1);
+    start(); T_EQ_INT(cmd(0, PC_HELLO), -1);                     /* the old generation is gone */
+    up(0, false, NULL, 244); start(); T_EQ_INT(cmd(0, PC_HELLO) >= 0, 1);   /* the reconnect works */
+}
+
+/* review-2 Minor: FORGET_ALL drops every bond; links that were authenticated by one of them stop being authenticated
+ * right after the answer (they used to stay bonded until they disconnected), and the BLE ones are closed. */
+static void s_forget_all_deauths(void) {
+    boot(2);
+    uint8_t a[7], b[7]; addr(a, 0); addr(b, 1);
+    up(0, false, NULL, 244); alc_auth(0, gen[0], alc_bonded(a), a, 0);
+    up(1, false, NULL, 244); alc_auth(1, gen[1], alc_bonded(b), b, 0);
+    start(); T_EQ_INT(cmd(1, PC_INFO), PR_OK);
+    start(); T_EQ_INT(cmd(0, PC_FORGET_ALL), PR_OK);             /* answered first */
+    T_EQ_INT(alc_bond_count(), 0);
+    start(); T_CHECK(cmd(1, PC_INFO) != PR_OK);                  /* no longer bonded */
+    T_EQ_INT(closes[0], 1); T_EQ_INT(closes[1], 1);
+}
+
 /* Send over BLE: the data characteristic, acks every 4 KiB, a receipt; the disk was away once and is back. */
 static void s_send(void) {
     boot(1);
@@ -253,7 +394,7 @@ static void s_link_loss(void) {
     uint8_t id; uint16_t chunk;
     T_EQ_INT(begin(0, "B.JEF", 20000, 0, 0, &id, &chunk), PR_OK);
     data(0, id, 0, design, chunk);
-    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 1);
+    T_CHECK(!fd_attached); T_EQ_INT(fd_count_tmp(), 2);             /* the temp and its record */
     uint32_t old = gen[0];
     alc_down(0, old);
     T_CHECK(fd_attached); T_EQ_INT(fd_count_tmp(), 0); T_CHECK(!fd_exists("B.JEF"));
@@ -335,7 +476,7 @@ static void s_forget_me_after_response(void) {
 
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
-    T_RUN(s_usb_app_key); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
+    T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
     T_DONE();
 }

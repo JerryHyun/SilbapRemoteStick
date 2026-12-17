@@ -15,9 +15,11 @@
 static uint8_t s_buf[PF_HDR + PF_MAX_BODY];
 static size_t s_have;
 static bool s_up;
+static uint32_t s_gen;
 
-static int send_frame(int link, const uint8_t *f, size_t n) {
+static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
     (void)link;
+    if (!s_up || gen != s_gen) return -1;        /* a frame for an earlier session (I5) */
     size_t off = 0;
     while (off < n) {
         size_t w = tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, f + off, n - off);
@@ -32,7 +34,7 @@ static void on_rx(int itf, cdcacm_event_t *ev) {
     uint8_t tmp[64];
     size_t n = 0;
     if (tinyusb_cdcacm_read(itf, tmp, sizeof tmp, &n) != ESP_OK || !n) return;
-    if (!s_up) { applink_up(AL_LINK_USB, send_frame, 0, true, NULL); s_up = true; }
+    if (!s_up) { s_gen = applink_up(AL_LINK_USB, send_frame, 0, true, NULL); s_up = true; }
     for (size_t i = 0; i < n; i++) {
         if (s_have < sizeof s_buf) s_buf[s_have++] = tmp[i];
         if (s_have >= PF_HDR) {

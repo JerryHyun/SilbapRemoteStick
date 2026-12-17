@@ -9,6 +9,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "applink.h"
 #include "lcd_ui.h"
 #include "restart_gate.h"
 
@@ -32,6 +33,10 @@ void safe_restart(const char *why) {
     /* The pin may not be configured yet if a restart is ever asked for before button_start(): same config. */
     gpio_config_t c = { .pin_bit_mask = BIT64(BOARD_BTN), .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
     gpio_config(&c);
+    /* A send that is open now is aborted the normal way first, so the restart never cuts a commit (review-2 I3).
+     * A card operation can hold the protocol task up to ~10 s (a remount); past that the restart goes ahead and the
+     * next mount's recovery (fcommit.c) finishes or undoes whatever the commit had done. */
+    if (!applink_end_all(12000)) ESP_LOGW(TAG, "the app link did not stop in time: restarting anyway");
     rg_state_t st;
     rg_begin(&st);
     bool prompted = false;

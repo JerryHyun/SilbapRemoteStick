@@ -49,6 +49,9 @@ typedef struct {
 static MessageBufferHandle_t s_q;
 static QueueHandle_t s_ctl;
 static SemaphoreHandle_t s_mx;            /* window + bonds (inside the core) */
+static TaskHandle_t s_task;
+static volatile bool s_end_req, s_ended;
+static volatile uint8_t s_lost;           /* links whose control event could not be queued (I6), one bit each */  /* applink_end_all: asked, done (review-2 I3) */
 static pc_store_t s_store;
 static store_fs_cfg_t s_cfg;
 static char s_id[STICK_ID_LEN + 1];
@@ -85,6 +88,7 @@ static bool save_name(const char *name) {
 static const alc_env_t ENV = {
     .now_ms = now_ms, .random32 = esp_random, .fill_random = fill_random, .lock = mx_lock, .unlock = mx_unlock,
     .save_bonds = save_bonds, .save_name = save_name, .unpair = applink_dev_unpair, .unpair_all = applink_dev_unpair_all,
+    .close_link = applink_dev_close_link,
 };
 
 /* ---- window and bonds, shared with the BLE glue ---- */
@@ -163,12 +167,25 @@ static void control(const ctl_t *c) {
 static void drain_control(void) {
     ctl_t c;
     while (xQueueReceive(s_ctl, &c, 0) == pdTRUE) control(&c);
+    for (int k = 0; k < AL_LINKS; k++) {
+        if (!(s_lost & (1u << k))) continue;
+        __atomic_fetch_and(&s_lost, (uint8_t)~(1u << k), __ATOMIC_SEQ_CST);
+        ESP_LOGW(TAG, "link %d lost a control event: ending it", k);
+        alc_lost(k);
+        applink_dev_close_link(k, s_gen[k]);     /* the transport's newest connection too: the phone reconnects */
+    }
 }
 
 static void task(void *arg) {
     (void)arg;
     static uint8_t m[MSG_MAX];
     for (;;) {
+        if (s_end_req) {                         /* a restart is coming: end every link, then only idle */
+            alc_end_all();
+            s_ended = true;
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
         drain_control();
         size_t n = xMessageBufferReceive(s_q, m, sizeof m, pdMS_TO_TICKS(100));
         if (n >= 6) {
@@ -206,12 +223,17 @@ static void post_ctl(uint8_t type, int link, al_send_fn send, uint16_t mtu, bool
     ctl_t c = { .type = type, .link = (uint8_t)link, .gen = s_gen[link], .send = send, .mtu = mtu, .authed = authed,
                 .has_peer = peer != NULL };
     if (peer) memcpy(c.peer, peer, 7);
-    xQueueSend(s_ctl, &c, portMAX_DELAY);        /* never dropped (I5); the task drains it every 100 ms or sooner */
+    /* Never wait long (review-2 I6): the TinyUSB task (USB setup channel) must keep serving the machine's reads, so it
+     * does not wait at all; NimBLE's host task waits at most 1 s. The queue only fills while the protocol task is held
+     * by a long card operation; an event that does not fit marks the link lost, and the protocol task ends it. */
+    if (xQueueSend(s_ctl, &c, pdMS_TO_TICKS(link == AL_LINK_USB ? 0 : 1000)) != pdTRUE)
+        __atomic_fetch_or(&s_lost, (uint8_t)(1u << link), __ATOMIC_SEQ_CST);
 }
-void applink_up(int link, al_send_fn send, uint16_t mtu, bool authed, const uint8_t peer[7]) {
-    if (link < 0 || link >= AL_LINKS) return;
+uint32_t applink_up(int link, al_send_fn send, uint16_t mtu, bool authed, const uint8_t peer[7]) {
+    if (link < 0 || link >= AL_LINKS) return 0;
     s_gen[link]++;                               /* a new connection on this slot: older queued events are stale */
     post_ctl(M_UP, link, send, mtu, authed, peer);
+    return s_gen[link];
 }
 void applink_auth(int link, bool authed, const uint8_t peer[7], uint16_t mtu_payload) {
     post_ctl(M_AUTH, link, NULL, mtu_payload, authed, peer);
@@ -219,6 +241,14 @@ void applink_auth(int link, bool authed, const uint8_t peer[7], uint16_t mtu_pay
 void applink_down(int link) { post_ctl(M_DOWN, link, NULL, 0, false, NULL); }
 bool applink_cmd(int link, const uint8_t *f, size_t n, uint32_t wait_ms) { return post(M_CMD, link, f, n, wait_ms); }
 bool applink_data(int link, const uint8_t *d, size_t n) { return post(M_DATA, link, d, n, 0); }
+
+bool applink_end_all(uint32_t wait_ms) {
+    if (!s_task) return true;
+    if (xTaskGetCurrentTaskHandle() == s_task) { alc_end_all(); s_ended = true; return true; }
+    s_end_req = true;
+    for (uint32_t t = 0; !s_ended && t < wait_ms; t += 10) vTaskDelay(pdMS_TO_TICKS(10));
+    return s_ended;
+}
 
 void applink_start(void) {
     s_mx = xSemaphoreCreateMutex();
@@ -246,5 +276,5 @@ void applink_start(void) {
     applink_dev_services(&s_store);              /* Wi-Fi, card preparation: filled by their modules */
     s_store.card_state = applink_dev_card_state(); s_store.disk_kind = sdcard_internal() ? 2 : 0;
     ESP_LOGI(TAG, "stick %s, colour %u, %d bonds", s_id, (unsigned)s_colour, alc_bond_count());
-    xTaskCreatePinnedToCore(task, "applink", 6144, NULL, 5, NULL, 1);
+    xTaskCreatePinnedToCore(task, "applink", 6144, NULL, 5, &s_task, 1);
 }

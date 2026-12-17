@@ -52,8 +52,9 @@ void bt_init(bond_table_t *t);
 int  bt_find(const bond_table_t *t, const uint8_t addr[7]);
 /* Marks a bonded peer as just used; -1 when unknown. */
 int  bt_touch(bond_table_t *t, const uint8_t addr[7]);
-/* Before NimBLE stores a new bond: returns the slot to use. When the table is full the least recently used bond is
- * removed first and copied to *evicted (the caller deletes it from NimBLE's store too); *did_evict says so. */
+/* Before NimBLE stores a new bond: returns the slot to use. When the table is full the least recently used BLE bond
+ * is removed first and copied to *evicted (the caller deletes it from NimBLE's store too); *did_evict says so. The
+ * USB channel's bond (type BT_USB_TYPE) is never evicted, and a new USB bond replaces the old one in place. */
 int  bt_add(bond_table_t *t, const uint8_t addr[7], const char *platform, bond_t *evicted, bool *did_evict);
 bool bt_remove(bond_table_t *t, const uint8_t addr[7]);
 /* The least recently used bond (-1 when empty); ble_only skips the USB setup channel's bonds (type byte 0xFF), which

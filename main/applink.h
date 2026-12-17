@@ -10,13 +10,20 @@
 
 enum { AL_LINK_BLE0 = 0, AL_LINK_BLE1 = 1, AL_LINK_WIFI = 2, AL_LINK_USB = 3, AL_LINKS = 4 };
 
-/* A transport's way back to its peer: sends one complete frame (the transport fragments it if it must). */
-typedef int (*al_send_fn)(int link, const uint8_t *frame, size_t n);
+/* A transport's way back to its peer: sends one complete frame (the transport fragments it if it must). gen is the
+ * connection the frame answers (applink_up's return): a transport whose slot holds a newer connection drops the frame,
+ * so an answer never reaches the next phone on the same slot (review-2 I5). */
+typedef int (*al_send_fn)(int link, uint32_t gen, const uint8_t *frame, size_t n);
 
 void applink_start(void);
+/* Before a restart (review-2 I3): the protocol task ends every link (an open send is aborted: temp removed, disk back)
+ * and handles nothing more. Waits for it at most wait_ms (a card operation in progress finishes first); false if
+ * the task did not get there in time. */
+bool applink_end_all(uint32_t wait_ms);
 /* Transport events. Safe from any task; never block longer than wait_ms (a full queue drops the event: for data
  * writes that is the flow control, for commands the app times out and retries). */
-void applink_up(int link, al_send_fn send, uint16_t mtu_payload, bool authed, const uint8_t peer[7]);
+/* Returns the connection's generation: the transport keeps it and compares it in its send function. */
+uint32_t applink_up(int link, al_send_fn send, uint16_t mtu_payload, bool authed, const uint8_t peer[7]);
 /* The link became (or stopped being) an authenticated bonded link; mtu_payload 0 = unchanged. */
 void applink_auth(int link, bool authed, const uint8_t peer[7], uint16_t mtu_payload);
 void applink_down(int link);

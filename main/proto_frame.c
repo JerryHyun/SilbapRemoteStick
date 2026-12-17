@@ -113,3 +113,30 @@ uint32_t pf_crc32(uint32_t crc, const void *data, size_t n) {
     }
     return ~crc;
 }
+
+void pf_join_init(pf_join_t *j) { j->have = 0; }
+
+/* A write that is exactly one well-formed request (version, status 0, known flags, len = the rest of the write): the
+ * app starts every frame on a write boundary, so a continuation of a waiting frame looks like this only by accident
+ * of six header bytes at once. */
+static bool whole_frame_at(const uint8_t *p, size_t n) {
+    if (n < PF_HDR || p[0] != PROTO_VERSION || p[4] != 0 || (p[5] & ~PF_FLAG_MORE)) return false;
+    size_t len = (size_t)(p[6] | p[7] << 8);
+    return len <= PF_MAX_BODY && PF_HDR + len == n;
+}
+
+void pf_join_feed(pf_join_t *j, const uint8_t *p, size_t n, void (*fn)(void *ctx, const uint8_t *f, size_t n),
+                  void *ctx) {
+    if (j->have && whole_frame_at(p, n)) j->have = 0;          /* resync: the waiting half was stale */
+    while (n) {
+        size_t want = PF_HDR;
+        if (j->have >= PF_HDR) want = PF_HDR + (size_t)(j->buf[6] | j->buf[7] << 8);
+        size_t k = want - j->have < n ? want - j->have : n;
+        memcpy(j->buf + j->have, p, k);
+        j->have += k; p += k; n -= k;
+        if (j->have < PF_HDR) return;
+        size_t len = (size_t)(j->buf[6] | j->buf[7] << 8);
+        if (len > PF_MAX_BODY) { fn(ctx, j->buf, PF_HDR); j->have = 0; return; }   /* the rest of this write too */
+        if (j->have == PF_HDR + len) { fn(ctx, j->buf, j->have); j->have = 0; }
+    }
+}

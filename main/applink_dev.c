@@ -12,6 +12,7 @@
 #include "stick_id.h"
 
 void applink_dev_unpair(const uint8_t addr[7]) { ble_link_unpair(addr); }
+void applink_dev_close_link(int link, uint32_t gen) { ble_link_close(link, gen); }
 void applink_dev_unpair_all(void) { ble_link_unpair_all(); }
 void applink_dev_adv_refresh(void) { ble_link_adv_refresh(); }
 

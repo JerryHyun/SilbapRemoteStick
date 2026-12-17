@@ -71,11 +71,12 @@ static void frame_tag(uint8_t dir, uint64_t ctr, const uint8_t *f, size_t n, uin
     memcpy(out, full, TAG_LEN);
 }
 
-static int send_frame(int link, const uint8_t *f, size_t n) {
+static uint32_t s_gen;                       /* the session applink_up numbered; 0 = none (I5) */
+static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
     (void)link;
     xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     int rc = -1;
-    if (s_sock >= 0) {
+    if (s_sock >= 0 && gen == s_gen) {           /* a frame of an ended session never enters the next one */
         uint8_t t[TAG_LEN];
         frame_tag('S', s_tx_ctr++, f, n, t);
         rc = wr(s_sock, f, n) && wr(s_sock, t, TAG_LEN) ? 0 : -1;
@@ -117,9 +118,11 @@ static void serve(int s) {
     if (!handshake(s, peer)) { ESP_LOGW(TAG, "handshake refused"); return; }
     tv.tv_sec = IDLE_S;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     s_tx_ctr = 0;
     s_sock = s;
-    applink_up(AL_LINK_WIFI, send_frame, 0, true, peer);
+    s_gen = applink_up(AL_LINK_WIFI, send_frame, 0, true, peer);
+    xSemaphoreGive(s_tx_mx);
     uint64_t rx_ctr = 0;
     for (;;) {
         if (!rd(s, f, PF_HDR)) break;
@@ -133,12 +136,15 @@ static void serve(int s) {
     applink_down(AL_LINK_WIFI);                  /* an open transfer is aborted and the disk goes back */
     xSemaphoreTake(s_tx_mx, portMAX_DELAY);
     s_sock = -1;
+    s_gen = 0;
     xSemaphoreGive(s_tx_mx);
     memset(s_session, 0, sizeof s_session);
 }
 
 static void task(void *arg) {
     (void)arg;
+    /* The TCP/IP stack starts with Wi-Fi (netif.c, only once switched on): no socket before that. */
+    while (net_state() == NET_OFF) vTaskDelay(pdMS_TO_TICKS(1000));
     int ls = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(NET_APP_PORT), .sin_addr.s_addr = htonl(INADDR_ANY) };
     int one = 1;

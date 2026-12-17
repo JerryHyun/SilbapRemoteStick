@@ -30,10 +30,10 @@ static const ble_uuid128_t SVC = UUID(0x01), CMD = UUID(0x02), RESP = UUID(0x03)
 
 static struct conn {
     bool used, pairing, authed;
+    uint32_t gen;                            /* applink_up's generation for this connection (I5) */
     uint16_t handle, mtu;
     uint8_t peer[7];
-    uint8_t buf[PF_HDR + PF_MAX_BODY];
-    size_t have;
+    pf_join_t join;                          /* command writes joined into frames */
 } s_c[MAX_CONN];
 static uint16_t s_resp_handle;
 static uint8_t s_own_addr_type;
@@ -56,8 +56,8 @@ static uint16_t payload(const struct conn *c) {
 #define UNAUTHED_FRAME_MAX 96                /* HELLO and IDENTIFY fit; an unbonded central cannot fill the queue (I5) */
 
 /* A response frame goes out as notifications of at most MTU-3 bytes; the app joins them by the frame's len. */
-static int send_frame(int link, const uint8_t *f, size_t n) {
-    if (link < 0 || link >= MAX_CONN || !s_c[link].used) return -1;
+static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
+    if (link < 0 || link >= MAX_CONN || !s_c[link].used || s_c[link].gen != gen) return -1;   /* an earlier phone's */
     struct conn *c = &s_c[link];
     size_t chunk = payload(c);
     for (size_t off = 0; off < n; off += chunk) {
@@ -71,6 +71,13 @@ static int send_frame(int link, const uint8_t *f, size_t n) {
         if (rc != 0) return -1;
     }
     return 0;
+}
+
+static void on_frame(void *ctx, const uint8_t *f, size_t n) {
+    int k = (int)(intptr_t)ctx;
+    if (n == PF_HDR && (size_t)(f[6] | f[7] << 8) > PF_MAX_BODY) { (void)applink_cmd(k, f, PF_HDR, 100); return; }
+    if (!s_c[k].authed && n > UNAUTHED_FRAME_MAX) return;     /* dropped unqueued */
+    (void)applink_cmd(k, f, n, 100);
 }
 
 static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg) {
@@ -93,18 +100,8 @@ static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ct
         if (s_c[k].authed) (void)applink_data(k, tmp, len);
         return 0;
     }
-    /* command: a frame may arrive in several writes; join by the header's len */
-    struct conn *c = &s_c[k];
-    if (c->have + len > sizeof c->buf) { c->have = 0; return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN; }
-    memcpy(c->buf + c->have, tmp, len);
-    c->have += len;
-    if (c->have < PF_HDR) return 0;
-    size_t body = (size_t)(c->buf[6] | c->buf[7] << 8);
-    if (body > PF_MAX_BODY) { (void)applink_cmd(k, c->buf, PF_HDR, 100); c->have = 0; return 0; }   /* BAD_FRAME */
-    if (c->have < PF_HDR + body) return 0;
-    if (!c->authed && PF_HDR + body > UNAUTHED_FRAME_MAX) { c->have = 0; return 0; }   /* dropped unqueued */
-    (void)applink_cmd(k, c->buf, PF_HDR + body, 100);
-    c->have = 0;
+    /* command: a frame may arrive in several writes; joined by the header's len (pf_join: leftovers kept, resync) */
+    pf_join_feed(&s_c[k].join, tmp, len, on_frame, (void *)(intptr_t)k);
     return 0;
 }
 
@@ -171,7 +168,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         s_c[k].used = true;
         s_c[k].handle = ev->connect.conn_handle;
         s_c[k].mtu = 23;
-        applink_up(k, send_frame, payload(&s_c[k]), false, NULL);
+        s_c[k].gen = applink_up(k, send_frame, payload(&s_c[k]), false, NULL);
         /* A bonded phone that reconnects gets encryption from us: iOS does not re-encrypt by itself (review I15). */
         {
             struct ble_gap_conn_desc d;
@@ -279,6 +276,13 @@ static int store_status(struct ble_store_status_event *ev, void *arg) {
     memcpy(a.val, victim + 1, 6);
     ble_store_util_delete_peer(&a);
     return 0;                                 /* NimBLE retries the write */
+}
+
+/* From the protocol task (I1): the slot rules ask to end a connection. ble_gap_terminate is safe from any task; the
+ * DISCONNECT event then posts the link down as for any disconnect. */
+void ble_link_close(int link, uint32_t gen) {
+    if (link < 0 || link >= MAX_CONN || !s_c[link].used || s_c[link].gen != gen) return;
+    ble_gap_terminate(s_c[link].handle, BLE_ERR_REM_USER_CONN_TERM);
 }
 
 /* The window opened or closed: the scan response's "pairing open" flag follows at once (review I13). */

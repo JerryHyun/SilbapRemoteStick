@@ -22,7 +22,8 @@ static uint32_t env_rand(void) { return (uint32_t)random(); }
 static void env_fill(uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) p[i] = (uint8_t)random(); }
 static const alc_env_t ENV = { .now_ms = env_now, .random32 = env_rand, .fill_random = env_fill };
 
-static int tx(int k, const uint8_t *f, size_t n) {
+static int tx(int k, uint32_t g, const uint8_t *f, size_t n) {
+    (void)g;
     (void)k;
     if (fwrite(f, 1, n, stdout) != n) return -1;
     fflush(stdout);

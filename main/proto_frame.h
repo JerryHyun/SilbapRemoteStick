@@ -39,6 +39,15 @@ proto_result_t pf_decode(const uint8_t *buf, size_t n, pf_frame_t *f, size_t *us
  * 0 when len > PF_MAX_BODY or cap is too small. */
 size_t pf_encode_hdr(uint8_t *out, size_t cap, uint8_t op, uint16_t seq, uint8_t status, uint8_t flags, uint16_t len);
 
+/* Joins a byte stream cut into writes (BLE command characteristic, USB CDC) into frames by the header's len. Each
+ * complete frame goes to fn; a header whose len exceeds PF_MAX_BODY goes to fn as the bare header (answer BAD_FRAME)
+ * and is dropped. Bytes after a frame start the next one. A write that is exactly one whole valid request while a
+ * partial one waits drops the partial (resync after a broken write). */
+typedef struct { uint8_t buf[PF_HDR + PF_MAX_BODY]; size_t have; } pf_join_t;
+void pf_join_init(pf_join_t *j);
+void pf_join_feed(pf_join_t *j, const uint8_t *p, size_t n, void (*fn)(void *ctx, const uint8_t *f, size_t n),
+                  void *ctx);
+
 /* Body reader: every get fails (returns false, sets r->bad) past the end; once bad, all later gets fail. */
 typedef struct { const uint8_t *p; size_t n, at; bool bad; } pf_rd_t;
 void pf_rd_init(pf_rd_t *r, const uint8_t *p, size_t n);

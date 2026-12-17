@@ -9,7 +9,9 @@ static char s_name[PC_NAME_MAX + 1];
 static uint32_t s_identify_until;
 static uint8_t s_unpair_after[7];                         /* FORGET_ME: deleted after the response went out (M1) */
 static bool s_unpair_pending;
+static bool s_deauth_pending;                             /* FORGET_ALL: every link loses its bond after the answer */
 static bool s_identify;
+static bool s_ended;                                      /* alc_end_all: restarting, nothing more is handled */
 
 static struct {
     bool up;
@@ -17,6 +19,8 @@ static struct {
     al_send_fn send;
     pc_link_t l;
     uint8_t peer[7];
+    uint32_t since, last;                                 /* up at, last frame at (BLE slot rules, I1) */
+    bool closing;                                         /* asked the transport to close: once */
 } s_links[AL_LINKS];
 
 static void lk(void) { if (E->lock) E->lock(); }
@@ -121,6 +125,7 @@ static proto_result_t svc_forget_all(void *c) {
     pw_open(&s_win, now());
     ul();
     if (E->unpair_all) E->unpair_all();
+    s_deauth_pending = true;
     return PR_OK;
 }
 /* peer NULL: the USB setup channel (inside the window only, pc_handle). There is no BLE bond to attach the key to, so
@@ -155,6 +160,7 @@ void alc_init(const alc_env_t *env, pc_store_t *store, const bond_table_t *bonds
     if (name) { strncpy(s_name, name, PC_NAME_MAX); s_name[PC_NAME_MAX] = 0; }
     memset(s_links, 0, sizeof s_links);
     s_identify = false;
+    s_ended = false;
     pc_reset();
     store->name = s_name;
     store->window_open = svc_window_open;
@@ -169,13 +175,21 @@ void alc_init(const alc_env_t *env, pc_store_t *store, const bond_table_t *bonds
 }
 
 /* ---- links ---- */
-static bool live_gen(int k, uint32_t gen) { return k >= 0 && k < AL_LINKS && s_links[k].up && s_links[k].gen == gen; }
+static bool live_gen(int k, uint32_t gen) { return !s_ended && k >= 0 && k < AL_LINKS && s_links[k].up && s_links[k].gen == gen; }
 static pc_link_kind_t kind_of(int k) {
     return k == AL_LINK_USB ? PC_LINK_USB : k == AL_LINK_WIFI ? PC_LINK_WIFI : PC_LINK_BLE;
 }
 
+static bool is_ble_link(int k) { return k == AL_LINK_BLE0 || k == AL_LINK_BLE1; }
+static void close_link(int k) {
+    if (s_links[k].closing) return;
+    s_links[k].closing = true;
+    if (E->close_link) E->close_link(k, s_links[k].gen);
+}
+static bool passkey_running(void) { lk(); bool r = s_win.st == PW_PASSKEY; ul(); return r; }
+
 void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool authed, const uint8_t peer[7]) {
-    if (k < 0 || k >= AL_LINKS) return;
+    if (s_ended || k < 0 || k >= AL_LINKS) return;
     if (s_links[k].up) pc_link_end(S, &s_links[k].l);    /* a missed DOWN: the old transfer ends here */
     s_links[k].up = true;
     s_links[k].gen = gen;
@@ -186,6 +200,15 @@ void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool aut
     if (peer) memcpy(s_links[k].peer, peer, 7);
     /* The bonded peer: a Wi-Fi session's key owner, a BLE bond once encrypted; never on the USB channel (I16). */
     s_links[k].l.peer = peer && k != AL_LINK_USB ? s_links[k].peer : NULL;
+    s_links[k].since = s_links[k].last = now();
+    s_links[k].closing = false;
+    /* At most one unauthenticated BLE link (I1): the other slot stays free for the owner. The older stranger goes,
+     * unless it is within the grace a bonded phone needs to encrypt, or a passkey attempt runs: then the newcomer. */
+    int o = k == AL_LINK_BLE0 ? AL_LINK_BLE1 : AL_LINK_BLE0;
+    if (is_ble_link(k) && !authed && s_links[o].up && !s_links[o].l.authed && !s_links[o].closing) {
+        if (!passkey_running() && now() - s_links[o].since >= ALC_UNAUTH_GRACE_MS) close_link(o);
+        else close_link(k);
+    }
 }
 
 void alc_down(int k, uint32_t gen) {
@@ -204,11 +227,22 @@ void alc_auth(int k, uint32_t gen, bool authed, const uint8_t peer[7], uint16_t 
 void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n) {
     static uint8_t out[PF_HDR + PF_MAX_BODY];
     if (!live_gen(k, gen)) return;                       /* queued by a connection that has ended (I5) */
+    s_links[k].last = now();
     size_t r = pc_handle(S, &s_links[k].l, frame, n, now(), out, sizeof out);
-    if (r && s_links[k].send) s_links[k].send(k, out, r);
+    if (r && s_links[k].send) s_links[k].send(k, s_links[k].gen, out, r);
     if (s_unpair_pending) {                              /* NimBLE's unpair ends the connection: answer first */
         s_unpair_pending = false;
         if (E->unpair) E->unpair(s_unpair_after);
+    }
+    if (s_deauth_pending) {                              /* FORGET_ALL, answered: no bond is left to stand on */
+        s_deauth_pending = false;
+        for (int j = 0; j < AL_LINKS; j++) {
+            if (!s_links[j].up || j == AL_LINK_USB || !s_links[j].l.authed) continue;
+            pc_link_end(S, &s_links[j].l);
+            s_links[j].l.authed = false;
+            s_links[j].l.peer = NULL;
+            if (is_ble_link(j)) close_link(j);
+        }
     }
 }
 
@@ -219,21 +253,46 @@ static void notify_ack(int k) {
     uint32_t have = s_links[k].l.x.have;
     for (int i = 0; i < 4; i++) f[PF_HDR + 2 + i] = (uint8_t)(have >> (8 * i));
     pf_encode_hdr(f, sizeof f, PF_OP_NOTIFY, 0, 0, 0, 6);
-    if (s_links[k].send) s_links[k].send(k, f, sizeof f);
+    if (s_links[k].send) s_links[k].send(k, s_links[k].gen, f, sizeof f);
 }
 
 void alc_data(int k, uint32_t gen, const uint8_t *data, size_t n) {
     if (!live_gen(k, gen)) return;
+    s_links[k].last = now();
     if (pc_data(S, &s_links[k].l, data, n, now())) notify_ack(k);
 }
 
 void alc_tick(void) {
     uint32_t t = now();
+    if (s_ended) return;
     for (int k = 0; k < AL_LINKS; k++) if (s_links[k].up) (void)pc_tick(S, &s_links[k].l, t);
+    bool pk = passkey_running();
+    for (int k = 0; k < AL_LINKS; k++) {
+        if (!s_links[k].up || !is_ble_link(k) || pk) continue;
+        if (!s_links[k].l.authed ? t - s_links[k].since >= ALC_UNAUTH_MS : t - s_links[k].last >= ALC_IDLE_MS)
+            close_link(k);
+    }
     lk();
     pw_tick(&s_win, t);
     ul();
     if (s_identify && (int32_t)(t - s_identify_until) >= 0) s_identify = false;
+}
+
+void alc_lost(int k) {
+    if (k < 0 || k >= AL_LINKS || !s_links[k].up) return;
+    uint32_t g = s_links[k].gen;
+    pc_link_end(S, &s_links[k].l);
+    s_links[k].up = false;
+    if (E->close_link) E->close_link(k, g);
+}
+
+void alc_end_all(void) {
+    for (int k = 0; k < AL_LINKS; k++) {
+        if (!s_links[k].up) continue;
+        pc_link_end(S, &s_links[k].l);
+        s_links[k].up = false;
+    }
+    s_ended = true;
 }
 
 const pc_link_t *alc_link(int k) { return k >= 0 && k < AL_LINKS && s_links[k].up ? &s_links[k].l : NULL; }

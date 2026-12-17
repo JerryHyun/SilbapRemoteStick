@@ -67,12 +67,15 @@ int bt_touch(bond_table_t *t, const uint8_t addr[7]) {
 int bt_add(bond_table_t *t, const uint8_t addr[7], const char *platform, bond_t *evicted, bool *did_evict) {
     if (did_evict) *did_evict = false;
     int i = bt_find(t, addr);
+    /* The USB setup channel's key is one bond: a new USB key-set replaces it in place (review-2 I4). */
+    if (i < 0 && addr[0] == BT_USB_TYPE)
+        for (int k = 0; k < PAIR_MAX_BONDS && i < 0; k++) if (t->b[k].used && t->b[k].addr[0] == BT_USB_TYPE) i = k;
     if (i < 0) {
         for (int k = 0; k < PAIR_MAX_BONDS && i < 0; k++) if (!t->b[k].used) i = k;
     }
-    if (i < 0) {                                      /* full: evict the least recently used */
-        i = 0;
-        for (int k = 1; k < PAIR_MAX_BONDS; k++) if (t->b[k].last_used < t->b[i].last_used) i = k;
+    if (i < 0) {                                      /* full: evict the least recently used BLE bond, never the USB one */
+        i = bt_lru(t, true);
+        if (i < 0) i = bt_lru(t, false);              /* (a table of USB bonds only cannot happen: there is one) */
         if (evicted) *evicted = t->b[i];
         if (did_evict) *did_evict = true;
     }

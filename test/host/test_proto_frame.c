@@ -71,6 +71,41 @@ static void test_paths(void) {
     T_CHECK(!pf_path_ok(NULL, true));
 }
 
+/* review-2 Minor: BLE command writes are joined into frames by the header's len. Bytes after a frame in the same write
+ * start the next frame (they used to be dropped), a header with an impossible len is answered BAD_FRAME and dropped,
+ * and a write that starts with a whole valid frame while a partial one waits throws the partial away (resync) instead
+ * of gluing a stale half to it until the link ends. */
+static int got_n, got_len[8]; static uint8_t got_op[8];
+static void on_frame(void *ctx, const uint8_t *f, size_t n) {
+    (void)ctx;
+    if (got_n < 8) { got_op[got_n] = f[1]; got_len[got_n] = (int)n; }
+    got_n++;
+}
+static size_t mk(uint8_t *b, uint8_t op, uint16_t len) {
+    size_t n = pf_encode_hdr(b, PF_HDR + len, op, 1, 0, 0, len);
+    memset(b + PF_HDR, 'x', len);
+    return n;
+}
+static void test_join(void) {
+    static pf_join_t j; pf_join_init(&j);
+    uint8_t a[PF_HDR + 40], b[PF_HDR + 3], w[200];
+    size_t na = mk(a, 0x10, 40), nb = mk(b, 0x11, 3);
+    got_n = 0;
+    pf_join_feed(&j, a, 20, on_frame, NULL); T_EQ_INT(got_n, 0);       /* half a frame */
+    memcpy(w, a + 20, na - 20); memcpy(w + na - 20, b, nb);           /* its rest and a whole second one */
+    pf_join_feed(&j, w, na - 20 + nb, on_frame, NULL);
+    T_EQ_INT(got_n, 2); T_EQ_INT(got_op[0], 0x10); T_EQ_INT(got_len[0], (int)na); T_EQ_INT(got_op[1], 0x11);
+    got_n = 0;
+    pf_join_feed(&j, a, 12, on_frame, NULL);                           /* a stale half ... */
+    pf_join_feed(&j, b, nb, on_frame, NULL);                           /* ... then a fresh whole frame */
+    T_EQ_INT(got_n, 1); T_EQ_INT(got_op[0], 0x11); T_EQ_INT(got_len[0], (int)nb);
+    got_n = 0;
+    uint8_t bad[PF_HDR]; pf_encode_hdr(bad, sizeof bad, 0x12, 1, 0, 0, 0); bad[6] = 0xFF; bad[7] = 0xFF;
+    pf_join_feed(&j, bad, sizeof bad, on_frame, NULL);
+    T_EQ_INT(got_n, 1); T_EQ_INT(got_len[0], PF_HDR);                 /* header only: the caller answers BAD_FRAME */
+    pf_join_feed(&j, b, nb, on_frame, NULL); T_EQ_INT(got_n, 2);       /* and the next frame is clean */
+}
+
 static void test_crc32(void) {
     T_EQ_INT(pf_crc32(0, "123456789", 9), 0xCBF43926u);                /* the standard check value */
     T_EQ_INT(pf_crc32(0, "", 0), 0);
@@ -80,6 +115,6 @@ static void test_crc32(void) {
 
 int main(void) {
     T_RUN(test_roundtrip); T_RUN(test_decode_rejects); T_RUN(test_reader_bounds); T_RUN(test_paths);
-    T_RUN(test_crc32);
+    T_RUN(test_crc32); T_RUN(test_join);
     T_DONE();
 }

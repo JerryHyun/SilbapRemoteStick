@@ -23,7 +23,13 @@ typedef struct {
     bool (*save_name)(const char *name);
     void (*unpair)(const uint8_t addr[7]);                /* delete a BLE bond from NimBLE's store */
     void (*unpair_all)(void);
+    void (*close_link)(int k, uint32_t gen);              /* end this BLE connection (the transport checks gen) */
 } alc_env_t;
+
+/* BLE slot rules (review-2 I1): a stranger in radio range needs no pairing to connect, and the stick has two slots. */
+#define ALC_UNAUTH_MS       60000u   /* an unauthenticated BLE link is closed after this, frames or not */
+#define ALC_IDLE_MS         60000u   /* an authenticated BLE link with no frame for this long (protocol.md) */
+#define ALC_UNAUTH_GRACE_MS  3000u   /* a bonded phone encrypts within this after connecting */
 
 /* env and store must outlive the core. Fills the device part of store (window, identify, name, pairing, forget,
  * app key, bond count); the caller adds Wi-Fi and card services afterwards. bonds/name: as loaded (may be NULL). */
@@ -35,7 +41,15 @@ void alc_down(int k, uint32_t gen);
 void alc_auth(int k, uint32_t gen, bool authed, const uint8_t peer[7], uint16_t mtu_payload);
 void alc_cmd(int k, uint32_t gen, const uint8_t *frame, size_t n);
 void alc_data(int k, uint32_t gen, const uint8_t *data, size_t n);
-void alc_tick(void);                                      /* transfer idle timeouts, window expiry */
+/* Transfer idle timeouts, window expiry, and the BLE slot rules: closes an unauthenticated BLE link after
+ * ALC_UNAUTH_MS and an authenticated one silent for ALC_IDLE_MS, except while a passkey attempt runs. */
+void alc_tick(void);
+/* Before a restart (review-2 I3): every link ends as on a disconnect (an open send is aborted, the disk goes back),
+ * and every later event is ignored until alc_init. */
+void alc_end_all(void);
+/* A link event could not be queued (review-2 I6): end whatever runs on link k, whatever its generation, and ask the
+ * transport to drop the connection (close_link with the transport's newest generation is the shell's part). */
+void alc_lost(int k);
 const pc_link_t *alc_link(int k);                         /* NULL when the link is down */
 
 /* What the LCD shows. */

@@ -5,6 +5,7 @@
 #include "proto_cmd.h"
 
 pc_store_t *applink_store(void);
+void        applink_dev_close_link(int link, uint32_t gen);   /* BLE: end that connection if it is still gen */
 void        applink_dev_unpair(const uint8_t addr[7]);   /* BLE: delete this peer's bond from NimBLE's store */
 void        applink_dev_unpair_all(void);
 void        applink_dev_adv_refresh(void);               /* BLE: re-set the "pairing open" advertising flag */

@@ -21,13 +21,16 @@ static const char *TAG = "net";
 
 #define NVS_NS     "applink"
 #define RETRY_MS   5000
+#define DHCP_MS    30000                 /* associated but no address by then: drop and retry (review-2 Minor) */
 
 static settings_t *s_set;
 static SemaphoreHandle_t s_mtx;
 static esp_netif_t *s_sta;
 static volatile bool s_on, s_running, s_connected;
 static char s_ip[16], s_host[24];
-static esp_timer_handle_t s_retry;
+static esp_timer_handle_t s_retry, s_dhcp;
+static bool s_stack;                     /* the Wi-Fi driver, netif and mDNS are up (only once Wi-Fi is first on) */
+static char s_id[STICK_ID_LEN + 1];
 
 void net_mac_hex(char out[13]) {
     uint8_t m[6] = { 0 };
@@ -46,11 +49,19 @@ static void apply_config(void) {
 }
 
 static void retry_cb(void *arg) { (void)arg; if (s_on && s_running && !s_connected) esp_wifi_connect(); }
+static void dhcp_cb(void *arg) {
+    (void)arg;
+    if (s_running && !s_connected) { ESP_LOGW(TAG, "no address from DHCP: reconnecting"); esp_wifi_disconnect(); }
+}
 
 static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     (void)arg; (void)base; (void)data;
     if (id == WIFI_EVENT_STA_START && s_set->wifi_ssid[0]) esp_wifi_connect();
-    else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+    else if (id == WIFI_EVENT_STA_CONNECTED) {
+        esp_timer_stop(s_dhcp);
+        esp_timer_start_once(s_dhcp, (uint64_t)DHCP_MS * 1000);   /* GOT_IP stops it */
+    } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
+        esp_timer_stop(s_dhcp);
         s_connected = false;
         s_ip[0] = 0;
         if (s_on) esp_timer_start_once(s_retry, (uint64_t)RETRY_MS * 1000);
@@ -62,16 +73,46 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (id != IP_EVENT_STA_GOT_IP) return;
     ip_event_got_ip_t *e = data;
     snprintf(s_ip, sizeof s_ip, IPSTR, IP2STR(&e->ip_info.ip));
+    esp_timer_stop(s_dhcp);
     s_connected = true;
     ESP_LOGI(TAG, "online: %s (%s.local)", s_ip, s_host);
 }
 
+/* The driver, netif, event handlers and mDNS, brought up the first time Wi-Fi is switched on: with Wi-Fi off (the
+ * default) none of it runs, so its RAM and the radio time it shares with BLE are not spent (review-2 leftover). */
+static bool stack_up(void) {
+    if (s_stack) return true;
+    if (esp_netif_init() != ESP_OK) return false;
+    esp_err_t e = esp_event_loop_create_default();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return false;
+    s_sta = esp_netif_create_default_wifi_sta();
+    esp_netif_set_hostname(s_sta, s_host);
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi init failed: app over Wi-Fi is off"); return false; }
+    esp_wifi_set_storage(WIFI_STORAGE_RAM);       /* the credentials live in our settings, not the driver's NVS */
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip, NULL);
+    const esp_timer_create_args_t ta = { .callback = retry_cb, .name = "wifi-retry" };
+    esp_timer_create(&ta, &s_retry);
+    const esp_timer_create_args_t td = { .callback = dhcp_cb, .name = "wifi-dhcp" };
+    esp_timer_create(&td, &s_dhcp);
+    if (mdns_init() == ESP_OK) {
+        mdns_hostname_set(s_host);
+        mdns_txt_item_t txt[] = { { "id", s_id }, { "v", "2" } };   /* PROTO_VERSION (protocol.md 3.2) */
+        mdns_service_add(NULL, "_hooploop", "_tcp", NET_APP_PORT, txt, 2);
+    }
+    s_stack = true;
+    return true;
+}
+
 static void wifi_run(bool on) {
     xSemaphoreTake(s_mtx, portMAX_DELAY);
-    if (on && !s_running && s_set->wifi_ssid[0]) {
+    if (on && !s_running && s_set->wifi_ssid[0] && stack_up()) {
         apply_config();
         if (esp_wifi_start() == ESP_OK) s_running = true;
     } else if (!on && s_running) {
+        esp_timer_stop(s_dhcp);
         esp_wifi_stop();
         s_running = false;
         s_connected = false;
@@ -88,33 +129,11 @@ void net_start(settings_t *s, bool forced_setup) {
     uint8_t on = 0;
     if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) { nvs_get_u8(h, "wifi_on", &on); nvs_close(h); }
     s_on = on != 0;
-    char id[STICK_ID_LEN + 1];
-    stick_id_get(id, NULL);
-    snprintf(s_host, sizeof s_host, "stick-%s", id);
+    stick_id_get(s_id, NULL);
+    snprintf(s_host, sizeof s_host, "stick-%s", s_id);
     for (char *p = s_host; *p; p++) *p = (char)tolower((unsigned char)*p);
-    if (esp_netif_init() != ESP_OK) return;
-    esp_err_t e = esp_event_loop_create_default();
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) return;
-    s_sta = esp_netif_create_default_wifi_sta();
-    esp_netif_set_hostname(s_sta, s_host);
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    if (esp_wifi_init(&cfg) != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi init failed: app over Wi-Fi is off"); return; }
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);       /* the credentials live in our settings, not the driver's NVS */
-    esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi, NULL);
-    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_ip, NULL);
-    const esp_timer_create_args_t ta = { .callback = retry_cb, .name = "wifi-retry" };
-    esp_timer_create(&ta, &s_retry);
-    if (mdns_init() == ESP_OK) {
-        mdns_hostname_set(s_host);
-        mdns_txt_item_t txt[] = { { "id", NULL }, { "v", "2" } };   /* PROTO_VERSION (protocol.md 3.2) */
-        static char idt[STICK_ID_LEN + 1];
-        memcpy(idt, id, sizeof idt);
-        txt[0].value = idt;
-        mdns_service_add(NULL, "_hooploop", "_tcp", NET_APP_PORT, txt, 2);
-    }
     wifi_run(s_on);
-    ESP_LOGI(TAG, "Wi-Fi app carrier %s", s_on ? "on" : "off (default)");
+    ESP_LOGI(TAG, "Wi-Fi app carrier %s", s_on ? "on" : "off (default): the Wi-Fi stack is not started");
 }
 
 net_state_t net_state(void) {
