@@ -181,17 +181,17 @@ static void test_internal_disk(void) {
 /* review-2 I8: CARD_PREPARE formats the card. From the link that has a send open it would format under the open temp
  * file: refused with BUSY_STICK, the send untouched; after the send ends it goes through. */
 static int preps;
-static proto_result_t prep(void *c, uint8_t prof, uint32_t confirm) { (void)c; (void)prof; (void)confirm; preps++; return PR_OK; }
+static proto_result_t prep(void *c, uint8_t prof, uint32_t confirm, bool erase, pc_exists_t *ex) { (void)c; (void)prof; (void)confirm; (void)erase; (void)ex; preps++; return PR_OK; }
 static void test_prepare_refused_during_own_send(void) {
     reset(); preps = 0;
     S.card_prepare = prep;
     pc_link_t l; pc_link_init(&l, true, 0); uint8_t id;
     start(); pf_put_str(&W, "P.JEF"); pf_put_u32(&W, 300); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
     T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK); pf_get_u8(&RD, &id);
-    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u);
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u); pf_put_u8(&W, 0);
     T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_BUSY_STICK); T_EQ_INT(preps, 0); T_EQ_INT(aborts, 0);
     start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_ABORT, 0), PR_OK);
-    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u);
+    start(); pf_put_u8(&W, 0); pf_put_u32(&W, 0x50524550u); pf_put_u8(&W, 0);
     T_EQ_INT(call(&l, PC_CARD_PREPARE, 0), PR_OK); T_EQ_INT(preps, 1);
     S.card_prepare = NULL;
 }

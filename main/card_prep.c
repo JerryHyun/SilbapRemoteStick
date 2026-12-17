@@ -24,6 +24,7 @@ static uint32_t s_class_ms;
 static uint32_t s_read_test_start;
 static uint8_t s_read_test;                  /* 0 idle/running, 1 read, 2 not read */
 
+/* look: refuse an unmounted card whose root holds files (never with erase, the person said to erase them) */
 typedef struct { int profile; uint32_t confirm_mib; bool look; esp_err_t why; } prep_t;
 
 static int read_sector(void *card, uint32_t lba, uint8_t out[512]) { return sdmmc_read_sectors(card, out, lba, 1) != ESP_OK; }
@@ -57,7 +58,8 @@ static esp_err_t prep_fn(sdmmc_card_t *card, void *ctx) {
     }
     uint8_t *buf = heap_caps_calloc(ZERO_CHUNK, 512, MALLOC_CAP_DMA);
     if (!buf) { p->why = ESP_ERR_NO_MEM; return ESP_OK; }
-    /* a card the stick did not mount was never counted: never format one whose root holds files (review-5 MUST-2) */
+    /* a card the stick did not mount was never counted: without the erase confirmation never format one whose root
+     * holds files (review-5 MUST-2) */
     if (p->look && (sdmmc_read_sectors(card, buf, 0, 1) != ESP_OK || card_root_has_files(read_sector, card, buf))) {
         free(buf);
         p->why = ESP_ERR_INVALID_STATE;
@@ -94,7 +96,7 @@ static esp_err_t prep_fn(sdmmc_card_t *card, void *ctx) {
     return ESP_OK;
 }
 
-static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) {
+static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib, bool erase, pc_exists_t *ex) {
     (void)ctx;
     refresh_status_t st;
     refresh_status(&st);
@@ -105,14 +107,19 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib) 
                                                                                          : PR_BUSY_STICK;
         claimed = true;
         refresh_status(&st);                     /* counted just now, with the host away (review-4 S5) */
-        if (st.fs_ok && st.files) { refresh_exclusive_end(); return PR_EXISTS; }   /* never erase designs */
+        if (st.fs_ok && st.files && !erase) {    /* never erase designs the person did not confirm */
+            ex->files = st.files; ex->dirs = st.dirs;
+            ex->flags = st.files + st.dirs >= CNT_MAX_ENTRIES ? PC_EXISTS_OR_MORE : 0;
+            refresh_exclusive_end();
+            return PR_EXISTS;
+        }
     }
-    prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .look = !st.fs_ok, .why = ESP_FAIL };
+    prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .look = !st.fs_ok && !erase, .why = ESP_FAIL };
     esp_err_t e = sdcard_raw_prepare(prep_fn, &p);
     proto_result_t rc = PR_OK;
     if (e != ESP_OK) rc = PR_CARD_ERROR;
     else if (p.why == ESP_ERR_INVALID_SIZE) rc = PR_BAD_FRAME;      /* the confirmation did not match the card */
-    else if (p.why == ESP_ERR_INVALID_STATE) rc = PR_EXISTS;        /* an unmounted card with files in its root */
+    else if (p.why == ESP_ERR_INVALID_STATE) { rc = PR_EXISTS; ex->flags = PC_EXISTS_UNKNOWN; }   /* unmounted, files in root */
     else if (p.why != ESP_OK) rc = PR_CARD_ERROR;
     if (sdcard_mount() == ESP_OK) {
         sdcard_lock(); refresh_prepare_sd(); sdcard_unlock();      /* EMB/Embf and the stick's folder */

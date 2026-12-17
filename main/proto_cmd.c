@@ -324,13 +324,16 @@ static proto_result_t do_device(const pc_store_t *s, pc_link_t *l, uint8_t op, p
         return PR_OK;
     }
     case PC_CARD_PREPARE: {
-        uint8_t prof; uint32_t confirm;
+        uint8_t prof, erase; uint32_t confirm; pc_exists_t ex = { 0, 0, 0 };
         if (!s->card_prepare) return PR_UNSUPPORTED;
-        if (!pf_get_u8(r, &prof) || !pf_get_u32(r, &confirm) || !pf_rd_done(r) || prof > 1) return PR_BAD_FRAME;
+        if (!pf_get_u8(r, &prof) || !pf_get_u32(r, &confirm) || !pf_get_u8(r, &erase) || !pf_rd_done(r) || prof > 1 ||
+            erase > 1)
+            return PR_BAD_FRAME;
         if (other_writer(l)) return PR_BUSY_OTHER_DEVICE;
         if (l->u || s_writer == l) return PR_BUSY_STICK;          /* its own send is open (review-2 I8) */
-        proto_result_t rc = s->card_prepare(s->ctx, prof, confirm);
+        proto_result_t rc = s->card_prepare(s->ctx, prof, confirm, erase != 0, &ex);
         if (rc == PR_OK) pf_put_u8(w, s->card_state);
+        if (rc == PR_EXISTS) { pf_put_u32(w, ex.files); pf_put_u32(w, ex.dirs); pf_put_u8(w, ex.flags); }
         return rc;
     }
     case PC_READ_TEST: {
@@ -388,8 +391,8 @@ size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n
         }
     }
     /* An error answer carries a body only where 5.3/5.4 define one (VERSION: the stick's version; INCOMPLETE: the
-     * contiguous offset); everything a failed handler half-wrote is dropped. */
-    bool keep = rc == PR_OK || rc == PR_VERSION || rc == PR_XFER_INCOMPLETE;
+     * contiguous offset; CARD_PREPARE's EXISTS: the counts); everything a failed handler half-wrote is dropped. */
+    bool keep = rc == PR_OK || rc == PR_VERSION || rc == PR_XFER_INCOMPLETE || (rc == PR_EXISTS && f.op == PC_CARD_PREPARE);
     if (w.bad) { rc = PR_INTERNAL; keep = false; }
     uint16_t len = keep ? (uint16_t)w.at : 0;
     uint8_t op = (uint8_t)((n >= 2 ? req[1] : 0) | PF_OP_RESPONSE);

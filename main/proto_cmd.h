@@ -28,6 +28,11 @@ enum {
 #define PC_WINDOW      8192u
 #define PC_DELETE_MAX  32
 
+/* What CARD_PREPARE's EXISTS answers (protocol.md 4.5): the volume's files and folders as last counted, flags bit0 =
+ * "or more" (the count stopped at its cap), bit1 = unknown contents (a volume the stick cannot mount; counts are 0). */
+typedef struct { uint32_t files, dirs; uint8_t flags; } pc_exists_t;
+enum { PC_EXISTS_OR_MORE = 0x01, PC_EXISTS_UNKNOWN = 0x02 };
+
 typedef struct pc_upload pc_upload_t;   /* the store's open upload (fsops: fs_upload_t) */
 
 /* Why the stored name differs from the requested one (receipt "reason", a bit set; 0 = stored as asked). */
@@ -78,7 +83,9 @@ typedef struct {
     uint8_t (*wifi_enable)(void *ctx, bool on);                /* returns the Wi-Fi state */
     proto_result_t (*app_key_set)(void *ctx, void *peer, const uint8_t key[32]);
     proto_result_t (*card_info)(void *ctx, uint64_t *card_bytes, uint64_t *exposed_bytes, uint8_t *profile);
-    proto_result_t (*card_prepare)(void *ctx, uint8_t profile, uint32_t confirm_mib);
+    /* erase: the person confirmed that files on the card may be erased; without it a card with files answers EXISTS and
+     * fills *ex. */
+    proto_result_t (*card_prepare)(void *ctx, uint8_t profile, uint32_t confirm_mib, bool erase, pc_exists_t *ex);
     uint8_t (*read_test)(void *ctx, bool start);               /* 0 running, 1 read, 2 not read in 60 s */
     uint8_t (*bond_count)(void *ctx);
     uint8_t (*wifi_state)(void *ctx);

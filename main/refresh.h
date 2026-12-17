@@ -28,6 +28,8 @@ void refresh_close_data_files(void);
  * with the web listing's rules (fs_hidden_name and .silbap skipped): a snapshot, refreshed shortly after a mount
  * and after each change, at most once per COUNT_MIN_MS, and 0 without a usable volume. They are not an atomic
  * count of the disk. */
+/* The count walk stops at this many entries (refresh.c count_dir); card preparation reports "or more" from it. */
+#define CNT_MAX_ENTRIES  5000u
 typedef struct { uint32_t files, dirs; bool busy, sd_ok, fs_ok, started; uint32_t last_ms; int64_t last_wall; } refresh_status_t;
 void refresh_status(refresh_status_t *out);
 /* Recovery, the write probe (which makes SILBAP_DIR through the folder-growth guard), and EMB/Embf on an empty card

@@ -74,7 +74,6 @@ void refresh_prepare_sd(void) {
  * work spread over 5000 short lock holds, and the presence poll and the LED still run on the ticks in between. A
  * real embroidery card holds hundreds of entries. Hitting the cap is logged at ESP_LOGW and the counts are
  * published as the lower bound they are, rather than left at the previous value. */
-#define CNT_MAX_ENTRIES  5000u
 /* Same depth bound api_files' /api/count uses (COUNT_MAX_DEPTH): a folder deeper than this is counted, not
  * descended into. Nothing the web can address lives below it. */
 #define CNT_MAX_DEPTH    24
