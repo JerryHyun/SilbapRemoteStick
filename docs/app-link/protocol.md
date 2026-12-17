@@ -45,9 +45,10 @@ Rules:
 - A request with `op` ≥ 0x80, `op` = 0x7F, a nonzero `status`, unknown flag bits, or `len` > 1024 is answered
   `BAD_FRAME` with an empty body.
 - A frame whose `ver` is not 2 is answered `VERSION` (section 4, HELLO).
-- An error response has an empty body. There are two exceptions:
+- An error response has an empty body. There are three exceptions:
   - `VERSION` carries the stick's version (u8).
   - `XFER_INCOMPLETE` carries the contiguous byte count (u32).
+  - `EXISTS` from `CARD_PREPARE` carries the counts (section 4, CARD_PREPARE).
 - Notifications use op 0x7F and seq 0. The first body byte is the kind. Version 2 sends one kind:
 
   | Kind | Name | Body after the kind byte | When |
@@ -259,7 +260,7 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | Wi-Fi state (u8) |
 | 0x32 | APP_KEY_SET | bonded, not Wi-Fi | key (32 random bytes) | – (stored with this link's bond; on USB the one bond "USB", replaced by a new key) |
 | 0x40 | CARD_STATE | bonded | – | card state (u8), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded, not Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE) | card state (u8) |
+| 0x41 | CARD_PREPARE | bonded, not Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE), erase (u8: 1 = the person confirmed that files may be erased) | card state (u8); `EXISTS` carries files (u32), folders (u32), flags (u8: bit0 or more, bit1 unknown contents) |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 ask) | result (u8: 0 waiting, 1 the machine read past the root folder, 2 not read within 60 s) |
 
 An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks. A request body with bytes left over
@@ -358,9 +359,11 @@ up here.
 - Get the person's explicit consent first and show them the size. `confirm` must equal the card size in MiB,
   otherwise the answer is `BAD_FRAME` and nothing is written.
 - The machine loses the disk during the preparation and gets the new one afterwards.
-- Refused with `EXISTS`, nothing written, when the card holds files: counted on a card the stick mounts; on a FAT or
-  exFAT card it cannot mount (another partition layout, a superfloppy) any entry in the root folder but the label
-  counts. Ask the person to empty the card on a computer first. A blank card is prepared.
+- Without `erase = 1` refused with `EXISTS`, nothing written, when the card holds files: counted on a card the stick
+  mounts (the body gives files and folders, capped at 5000 entries: flags bit0 "or more"); on a FAT or exFAT card it
+  cannot mount (another partition layout, a superfloppy) any entry in the root folder but the label counts (body
+  counts 0, flags bit1 "unknown contents"). A blank card is prepared. With `erase = 1` and the size confirmed the
+  card is formatted whatever it held. The app asks the person twice before it sends `erase = 1` (design.md 8.1).
 - Refused with `BUSY_STICK` while this link has a send open (end it with SEND_ABORT or the commit first), and with
   `BUSY_OTHER_DEVICE` while another device sends.
 - Then use `READ_TEST`:

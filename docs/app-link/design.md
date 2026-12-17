@@ -31,7 +31,7 @@ setup access point.
 - Firmware update over the air. Firmware goes on by cable only (owner decision; OTA was removed in `506dcef`).
 - Accounts, cloud, queues, background sync. The app talks to a stick in range, nothing else.
 - Reading designs back from the stick into the app (only names, sizes and receipts travel back).
-- Automatic choice of the "old machine" card format. It is offered only after a failed machine-read test.
+- Automatic choice of the "old machine" card format. The app never picks it for the person (the person chooses the profile, 8.1).
 - Changing how the refresh/replug works. It works on the owner's Janome MC100E and is reused as is.
 
 ## 2. Decisions (binding, from the owner)
@@ -40,7 +40,7 @@ setup access point.
 |---|---|
 | D1 | DIY hardware (users buy the dongle and card). No OTA. |
 | D2 | Settings live only in on-board NVS. The card holds designs only: no setup file, help file or logs on it. |
-| D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, offered only after a failed machine-read test. The rest of a large card is left unused. No internal-flash disk: the variant was removed before beta (review-5 Q3: no power-cut protection). |
+| D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, a choice of the person at any time (owner 2026-12-18; the firmware accepts either profile on any card). The rest of a large card is left unused. No internal-flash disk: the variant was removed before beta (review-5 Q3: no power-cut protection). |
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
 | D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
@@ -49,6 +49,7 @@ setup access point.
 | D9 | Placement is decided by the app per format: Janome JEF goes to exactly `EMB/Embf/`, everything else to the root. The folder is pre-created. "Sent" only on the stick's receipt. No auto re-upload; a read-only "다시 확인" receipt query. A test transfer at first connection. File list (paged, 16 entries, opaque cursor, disk generation number), delete (one, or a batch of up to 32 paths with one detach/re-attach) and move between folders, for all files whoever put them there. |
 | D10 | One owner of the disk: a wireless write/delete detaches from USB, writes, re-attaches, using the existing refresh/replug code. If the host wrote within the quiet window the stick refuses with BUSY and the app offers a manual retry. The host's eject (START STOP UNIT, PREVENT/ALLOW MEDIUM REMOVAL) counts as "host let go". |
 | D11 | No staging area (2026-12-17). A received file is written straight to the card while the disk is detached from the machine for the whole reception (section 5.8). The partition table stays as it is unless a later stage needs a change for its own reason. |
+| D13 | Owner 2026-12-18: any card can be formatted from the app, in the format the person chooses, including a card the stick cannot read and a card that holds files, with an explicit erase confirmation in CARD_PREPARE; never from the button (the button never touches the card's files; factory reset keeps files and format). The app asks twice when something would be lost (8.1). No protocol version or capability change (nothing was released). |
 | D12 | The firmware never deletes the old setup files (`silbap-setup*.txt`, `silbap-help.txt`) from the card; the user does (2026-12-17). |
 
 ## 3. Today's code (read, not run)
@@ -224,7 +225,7 @@ while its window is open (USB).
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | state (u8) |
 | 0x32 | APP_KEY_SET | bonded | key (32 bytes, app random) | – (stored with this bond; used by the Wi-Fi transport, 5.7) |
 | 0x40 | CARD_STATE | bonded | – | state (u8, 5.6), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it) | phase notifications, then state; `EXISTS` when the card holds any file (counted with the host away; review-4 S5; on a FAT/exFAT card the stick cannot mount, any root entry but the label, review-5 MUST-2): the stick never formats a card with designs on it, the person empties it on a PC first |
+| 0x41 | CARD_PREPARE | bonded | profile (u8: 0 default FAT32 4 GiB, 1 old machine FAT16 1.9 GiB), confirm (u32 = card size in MiB as the app showed it), erase (u8: 1 = the person confirmed that files on the card may be erased, else 0) | state (u8). `EXISTS` when the card holds files and erase is 0 (counted with the host away, review-4 S5; on a FAT/exFAT card the stick cannot mount, any root entry but the label, review-5 MUST-2); the body then is files (u32), folders (u32), flags (u8: bit0 = "or more", the count stopped at 5000 entries; bit1 = unknown contents, a volume the stick cannot mount, counts 0). With erase = 1 and the size confirmed the format runs whatever the card held (FAT12/16/32, exFAT, GPT, anything); `BAD_FRAME` when the size does not match, nothing written |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 result) | result (u8: 0 running, 1 read the list, 2 not read in 60 s) |
 
 Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, contiguous bytes}`,
@@ -252,7 +253,7 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 | 24 | – | Reserved (was TOO_LARGE for a staging area; D11 removed it. The only size limit is the card's free space) |
 | 30 | BAD_PATH | Path syntax, length, hidden name, or folder outside the rules |
 | 31 | NOT_FOUND | |
-| 32 | EXISTS | Target exists and on-conflict = fail |
+| 32 | EXISTS | Target exists and on-conflict = fail. For CARD_PREPARE without the erase confirmation: the card holds files; the body carries the counts (5.3) |
 | 33 | BAD_CURSOR | Cursor from another generation; app restarts the list at the top |
 | 40 | XFER_UNKNOWN | No such transfer (aborted, timed out after 10 s without data, or the link dropped) |
 | 41 | XFER_INCOMPLETE | Commit before all bytes arrived; body carries contiguous bytes |
@@ -523,6 +524,33 @@ STAT on the path ("다시 확인") and compares size; it never resends by itself
 - First connection: TEST_FILE, then show the receipt and "기계에서 USB 열기".
 - LIST restarts at the top on `BAD_CURSOR` or a changed generation; never shows a mixed list.
 
+### 8.1 Screen contract for preparing a card (for the app team; words only)
+
+Owner decisions 2026-12-18: any card can be formatted from the app, in the format the person chooses; the app asks
+twice when something would be lost; the buttons follow the app's ordinary confirmation dialog (its shared dialog
+primitive and each platform's convention), like every other confirmation in the app. The firmware stays one command
+(CARD_PREPARE); the two steps are the app's.
+
+- **Profile choice.** Two rows, always both offered, whatever the card is and whether or not a machine-read test
+  failed: "default" with the secondary line "FAT32 4 GiB", and "old machines" with the secondary line "FAT16 1.9 GiB".
+  The person picks; the app never picks for them. The card size shown (MiB for `confirm`) is the one CARD_STATE gave.
+- **Sending without files at risk.** An empty card, a card that needs preparing and holds nothing, or a blank card:
+  send CARD_PREPARE with erase = 0 right after the profile choice. No second dialog: there is nothing to lose.
+- **When the answer is `EXISTS`** (the body says what the stick found): show what will be erased, with the chosen
+  format. Counts: "N files and M folders"; with the "or more" flag: "N or more"; with the "unknown contents" flag
+  (a card the stick cannot read): say the contents are unknown and may include files, and give no number.
+- **First dialog:** what will be erased (the count or the unknown contents) and the chosen format, with the cancel
+  action and an erase action; the erase action is styled as destructive.
+- **Second dialog**, only after the first erase action: says this cannot be undone. Same buttons, erase action
+  destructive. Only after its OK does the app send CARD_PREPARE again, with erase = 1 and the same profile and
+  size. Cancelling at either dialog sends nothing and the card is untouched.
+- **No Undo, anywhere.** The app offers none after the format.
+- **After OK:** show progress while the stick works (the machine loses the disk meanwhile), then the READ_TEST flow.
+  Errors: `BUSY_MACHINE` (manual retry), `BUSY_OTHER_DEVICE`, `BUSY_STICK`, `CARD_ERROR` (the card may now need
+  preparing again; offer it again), `WRONG_LINK` (use Bluetooth or the cable), `BAD_FRAME` (the size shown was out
+  of date: refresh CARD_STATE and ask again from the first dialog).
+- The stick's button never formats and never touches the card's files; factory reset keeps files and format.
+
 ## 9. Button, LCD and LED
 
 The LCD has **no words** (owner, 2026-12-17): icons, the 4-character stick ID in the stick's colour, the 6-digit
@@ -685,7 +713,7 @@ settings" message), 9 devices -> oldest is evicted, measure a 500 KB send time.
 
 Content: `card_layout` (classify, plan per profile, MBR builder; byte-equal test against `mkcard.py`), `card_prep`
 through `refresh_exclusive`, widened accepted types and the size bound, READ_TEST (highest LBA read after the
-prompt). Size: 3 + 1 days. Risk: erasing the wrong card; mitigated by the size confirmation and by the refusal of any card that holds a file.
+prompt). Size: 3 + 1 days. Risk: erasing the wrong card; mitigated by the size confirmation, the explicit erase confirmation (the app asks twice) and the EXISTS answer with the counts.
 Owner checklist: new exFAT card, factory FAT32 32 GB, an old 16 GiB layout (TOO_BIG), a 2 GB card, pull power
 mid-prepare and prepare again; the machine reads both profiles; the read test says "read" on the MC100E.
 
@@ -847,16 +875,21 @@ Put a card in the stick before each step; use the default build unless a step sa
    EMB/Embf missing, a design missing or damaged, the card unreadable.
 7. **Card preparation** (needs the app). Pass and fail are the same for each case: after a refusal the card is unchanged
    on the PC; after a preparation the machine lists EMB/Embf.
-   - (a) A card with one design: the app says it holds files; the LCD never shows the card with the warning triangle.
-   - (b) An old FAT card with designs (2 GB, or one formatted by a machine): refused the same way.
+   - (a) A card with one design: the app says it holds files (with their number), asks twice; on cancel at either
+     dialog the card is unchanged on the PC; after the second OK the card is prepared and the design is gone. The LCD
+     never shows the card with the warning triangle before the second OK.
+   - (b) An old FAT card with designs (2 GB, or one formatted by a machine): the same, and then again choosing the
+     old-machine profile.
    - (c) A new exFAT card: the card with a triangle and moving dots, then the ID; the machine lists EMB/Embf; the read
      test says "read".
    - (d) Pull the stick out of its USB port during (c), then prepare again: it succeeds.
    - (e) A new exFAT card that you formatted and opened on a Windows PC (it may now hold a hidden `System Volume
      Information` folder and nothing else): prepared like (c). A card opened on a Mac (dot folders): not documented
      whether it is prepared; write down what the app says.
-   - (f) A Windows-formatted FAT32 card with designs: refused.
-   Fail: a card with files is prepared (its designs are gone), or a card with nothing is refused.
+   - (f) A Windows-formatted FAT32 card with designs: as (a).
+   - (g) A card the stick cannot read (NTFS, or GPT with data): the app says the contents are unknown, asks twice, then
+     prepares it. The button never prepares anything: press it on a card with files and check nothing changed.
+   Fail: a card with files is prepared without the second OK, or a card with nothing is refused.
 8. **Card swap within 2 s.** Do: with the stick powered, take out the card and put another one in within 2 s, once idle
    and once mid-send. Pass: the LCD shows the card crossed out, then the ID (mid-send: a cross in a ring); the second
    card's designs are untouched; both cards read on the PC; the interrupted design on the first card is absent or
