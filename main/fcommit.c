@@ -415,7 +415,10 @@ static int recover_commit(const rec_t *c) {
         /* Someone else's file has the name. The temp is ours alone (N is no copy of it): it goes; a parked old file
          * is a design and stays where it is. */
         LOGW("%s is not this commit's file: left alone", n);
-        return ht ? fsio_unlink(t) : FS_OK;
+        if (!ht) return FS_OK;
+        /* T's chain is its own unless the other file under N was written onto it (a host that changed N while a
+         * cut had left N and T on one chain): then only T's entry goes. */
+        return st.cluster && st.cluster == sn.cluster ? fsio_forget(t) : fsio_unlink(t);
     }
     if (ht && n_new) {
         /* The rename T -> N wrote N's entry, the cut came before T's entry was removed: forward. (New and old both
@@ -577,10 +580,13 @@ int fc_recover(void) {
     int rc = FS_OK;
     if (rec_exists(REC_G) && (rc = rec_drop(REC_G)) != FS_OK) return rc;   /* the earlier design's: nothing to do */
     if (rec_read(REC_M, &m) && (rc = recover_move(&m)) != FS_OK) return rc;
-    if (rec_read(REC_C, &c) && (rc = recover_commit(&c)) != FS_OK) return rc;
-    if (rec_read(REC_R, &r)) {
+    bool have_c = rec_read(REC_C, &c);
+    if (have_c && (rc = recover_commit(&c)) != FS_OK) return rc;
+    if (!have_c && rec_read(REC_R, &r)) {
         /* No valid C: no rename of this upload ever started, so its temp (if it exists) has a chain of its own. With a
-         * valid C, recover_commit has dealt with it and T is gone or forgotten. */
+         * valid C, recover_commit has decided about T: gone, forgotten, or (the card no longer matches the record,
+         * e.g. it was changed in another computer) left alone with every other file (self-attack: test_card_elsewhere
+         * found this step unlinking a temp the record had refused to judge). */
         fsio_stat_t st;
         reserved(t, r.dir, r.id, "NEW");
         if (fsio_stat(t, &st) == FS_OK && (rc = fsio_unlink(t)) != FS_OK) return rc;

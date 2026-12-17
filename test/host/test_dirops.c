@@ -415,6 +415,85 @@ static int move_transient(bool settle) {
     rd_free(b);
     return bad;
 }
+/* Self-attack: a replace cut at every sector, then the card taken to a PC before the stick mounts it again, and the
+ * PC changes the stick's leftover files (appends to the parked ~HL…OLD and to the temp, which are plain files to it).
+ * The records no longer match the card; recovery must not free any chain another entry still uses (without the
+ * journal a cut can leave the temp and the name on one chain), and every design must stay readable. */
+static uint32_t crc_of(const char *path) {
+    FIL f; UINT r; uint8_t b[512]; uint32_t c = 0x811C9DC5u; char a[300]; snprintf(a, sizeof a, "0:/%s", path);
+    if (f_open(&f, a, FA_READ) != FR_OK) return 0;
+    while (f_read(&f, b, sizeof b, &r) == FR_OK && r) for (UINT i = 0; i < r; i++) c = (c ^ b[i]) * 16777619u;
+    f_close(&f);
+    return c;
+}
+/* The contents (FNV hashes) of every file in a folder. */
+static int contents(const char *dir, uint32_t *out, int max, bool skip_temp) {
+    FF_DIR d; FILINFO fi; int n = 0; char a[300], p[300]; snprintf(a, sizeof a, "0:/%s", dir);
+    if (f_opendir(&d, a) != FR_OK) return 0;
+    while (n < max && f_readdir(&d, &fi) == FR_OK && fi.fname[0])
+        if (!(fi.fattrib & AM_DIR) && !(skip_temp && !strncasecmp(fi.fname, "~HL", 3) && strstr(fi.fname, ".NEW"))) { snprintf(p, sizeof p, "%s/%s", dir, fi.fname); out[n++] = crc_of(p); }
+    f_closedir(&d);
+    return n;
+}
+static void test_card_elsewhere(void) {
+    s_f32 = true; s_nb = 14;
+    int bad = 0;
+    rd_img_t *b = fresh_send();
+    rd_img_t *img = rd_clone(b);
+    rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
+    T_EQ_INT(replace_op(), FS_OK);
+    long total = rd_writes();
+    unmount(); rd_free(img);
+    for (long k = 0; k <= total; k++) {
+        img = rd_clone(b);
+        rd_use(img); rd_revive(); mount(); rd_reset_count(); fc_init(".hooploop");
+        rd_cut_after(k);
+        (void)replace_op();
+        unmount(); rd_revive();
+        /* the PC */
+        mount();
+        FF_DIR d; FILINFO fi; int touched = 0;
+        uint32_t before[16]; int nb = 0;
+        if (f_opendir(&d, "0:/EMB/Embf") == FR_OK) {
+            static char names[8][300]; int nn = 0;
+            while (f_readdir(&d, &fi) == FR_OK && fi.fname[0] && nn < 8)
+                if (!strncasecmp(fi.fname, "~HL", 3)) snprintf(names[nn++], 300, "0:/EMB/Embf/%s", fi.fname);
+            f_closedir(&d);
+            for (int i = 0; i < nn; i++) {
+                FIL f; UINT w;
+                if (f_open(&f, names[i], FA_WRITE | FA_OPEN_APPEND) == FR_OK) { f_write(&f, s_later, 100, &w); f_close(&f); touched++; }
+            }
+        }
+        /* Before the commit record exists, the temp is an unfinished send the R record owns: removing it is right. */
+        FILINFO cf;
+        size_t clen = 4 + 1 + 4 + 2 + strlen("EMB/Embf") + 2 + strlen("장미 Rose design long name.JEF") + 2 + 2 + 13 + 13 + 4;
+        bool c_whole = f_stat("0:/.hooploop/COMMIT.JNL", &cf) == FR_OK && cf.fsize == clen;   /* written and closed */
+        nb = contents("EMB/Embf", before, 16, !c_whole);
+        unmount();
+        /* back in the stick */
+        mount(); fc_init(".hooploop");
+        int rr = fc_recover();
+        int t_new = is(TGT, s_new, sizeof s_new), t_old = is(TGT, s_old, sizeof s_old);
+        uint32_t after[16];
+        int na = contents("EMB/Embf", after, 16, false), kept = 0;
+        for (int i = 0; i < nb; i++) for (int j = 0; j < na; j++) if (before[i] == after[j]) { kept++; break; }
+        unmount();
+        fatcheck_t fc;
+        fatcheck(rdcb, img, 0, &fc);
+        /* Untouched by the PC: the name holds the new or the old design. Changed by the PC: the records no longer
+         * match, and every file the PC left (its contents, under whatever name) is still there. */
+        bool ok = rr == FS_OK && !fc.errors && !fc.crosslinks && (touched ? kept == nb : (t_new == 1 || t_old == 1));
+        if (!ok) {
+            bad++;
+            printf("  card elsewhere, cut %ld/%ld (%d leftover(s) changed): rec=%d new=%d old=%d fatcheck=%d/%d %s\n",
+                   k, total, touched, rr, t_new, t_old, fc.errors, fc.crosslinks, fc.first_error);
+        }
+        rd_free(img);
+    }
+    rd_free(b);
+    T_EQ_INT(bad, 0);
+}
+
 /* review-3 I4: a record whose folder the machine removed meanwhile. Recovery must finish (nothing to act on) and
  * drop it, not fail at every mount and refuse every send. */
 static void test_record_folder_gone(void) {
@@ -468,6 +547,7 @@ int main(void) {
     T_RUN(test_cut_every_sector);
     T_RUN(test_transient_errors);
     T_RUN(test_record_folder_gone);
+    T_RUN(test_card_elsewhere);
     if (!getenv("RD_NOJOURNAL") || getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);   /* measured only, without the journal */
     T_DONE();
 }
