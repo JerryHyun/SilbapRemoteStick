@@ -190,8 +190,8 @@ offset size field
 8      len  body
 ```
 
-Maximum body: 1024 bytes for control frames (a list page is about 1.2 KB, so a list response may span two frames
-with `flags.bit0`). File data does not travel in control frames (5.5).
+Maximum body: 1024 bytes for control frames. A list page holds up to 16 entries and fewer when they would not fit
+in one body (`listing.c`), so responses are single frames; `flags.bit0` stays reserved for later. File data does not travel in control frames (5.5).
 
 ### 5.3 Commands
 
@@ -502,7 +502,7 @@ Sizes are firmware days for one engineer, host tests included; the app side is s
 |---|---|---|
 | 1 settings in NVS only | Done, pushed; builds (0 warnings); host tests pass; not yet on hardware | `faa6a19` |
 | 2 ownership gate | Done, pushed; builds (0 warnings, app 1,597,216 B of 8 MiB); host tests pass; not yet on hardware | `2f8f04a` |
-| 3 protocol core | Not started | |
+| 3 protocol core | Started: `proto_frame`, `xfer`, `listing`, `proto_cmd` (HELLO, INFO, LIST, STAT, DELETE, SEND_*) pure and host-tested, compiled into the firmware but not wired to a transport; generation bump after host writes. Left: fsops-backed store, `POST /api/app` test route, web upload on `xfer`, LCD receiving screen, `stick_id` | `2bf3096`+ |
 | 4-8 | Planned | |
 
 ### Stage 1: settings in NVS only (done on `app-link`)
