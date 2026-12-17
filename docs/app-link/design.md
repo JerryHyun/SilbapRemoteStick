@@ -216,7 +216,7 @@ while its window is open (USB).
 | 0x21 | SEND_STATUS | bonded | xfer id | contiguous bytes received (u32), state (u8) |
 | 0x22 | SEND_COMMIT | bonded | xfer id | receipt: stored path (str), bytes (u32), crc32 (u32), generation (u32) |
 | 0x23 | SEND_ABORT | bonded | xfer id | – |
-| 0x24 | TEST_FILE | bonded | folder (str) | receipt (as SEND_COMMIT) of a small file the stick writes itself (`TEST.TXT`, 38 bytes) |
+| 0x24 | TEST_FILE | bonded | folder (str) | receipt (as SEND_COMMIT) of a small file the stick writes itself (`TEST.TXT`, 36 bytes) |
 | 0x30 | WIFI_SET | bonded | ssid (str ≤32), password (str 0 or 8..64) | – (stored in NVS, never echoed) |
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | state (u8) |
 | 0x32 | APP_KEY_SET | bonded | key (32 bytes, app random) | – (stored with this bond; used by the Wi-Fi transport, 5.7) |
@@ -275,8 +275,8 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 - Card writes: chunks go straight to a temp file on the card while the disk is detached (section 5.8). Writes are
   gathered into 16 KiB blocks (as `fsops` does today) so a slow card is not hit per BLE packet.
 - USB setup channel and Wi-Fi: the same frames with a length prefix on a byte stream (CDC-ACM; TCP). File data
-  uses SEND_CHUNK as a frame op (0x25, body = xfer id + offset + bytes, up to 4 KiB) because those transports have
-  no separate characteristic. Same acks.
+  uses SEND_CHUNK as a frame op (0x25, body = xfer id + offset + bytes, up to 1019 bytes) because those transports
+  have no separate characteristic. Same acks. As built, frames go on the stream as they are (no length prefix).
 
 ### 5.6 Card states (stage 5; until then only 0, 1, 7)
 
@@ -328,7 +328,8 @@ Consequences, built in stage 2 (web) and stage 3 (`xfer`, shared by the web uplo
    reception, and `.silbap` is hidden from listings), and the cleanup is one folder with one exact pattern, never a
    scan that could match a user's file. Stage 3 keeps it unless the owner prefers the target folder (then:
    `~stk-XXXXXXXX.tmp` in the folder, its path journalled in NVS at SEND_BEGIN and removed at the next mount only
-   if it still matches that pattern).
+   if it still matches that pattern). **Open (owner, 2026-12-17):** `.silbap/tmp/` stays for now; the in-folder
+   variant remains possible if the owner prefers it after testing.
 5. FatFs writes are flushed before the re-attach: every step ends in close/rename/unlink, which run FatFs's
    `sync_fs`, and the re-attach re-mounts (dropping a now clean cache) before VBUS comes back.
 6. The LCD shows receiving progress while detached (arrow-up + percent, section 9), so a person at the machine
@@ -498,12 +499,26 @@ answer irrelevant.
 
 Sizes are firmware days for one engineer, host tests included; the app side is separate.
 
-| Stage | Status (2026-12-17) | Head |
-|---|---|---|
-| 1 settings in NVS only | Done, pushed; builds (0 warnings); host tests pass; not yet on hardware | `faa6a19` |
-| 2 ownership gate | Done, pushed; builds (0 warnings, app 1,597,216 B of 8 MiB); host tests pass; not yet on hardware | `2f8f04a` |
-| 3 protocol core | Started: `proto_frame`, `xfer`, `listing`, `proto_cmd` (HELLO, INFO, LIST, STAT, DELETE, SEND_*) pure and host-tested, compiled into the firmware but not wired to a transport; generation bump after host writes. Left: fsops-backed store, `POST /api/app` test route, web upload on `xfer`, LCD receiving screen, `stick_id` | `2bf3096`+ |
-| 4-8 | Planned | |
+| Stage | Status (2026-12-17, end of the build-all pass) | Built | Host-tested | Emulator | Needs hardware |
+|---|---|---|---|---|---|
+| 1 settings in NVS only | Done | yes, 0 warnings | yes | no (see `emulator.md`) | flash, restart rule |
+| 2 ownership gate | Done | yes | yes (`test_disk_gate`, `test_session`) | no | detach/attach on the MC100E |
+| 3 protocol core | Done: frame, xfer, listing, proto_cmd, store over fsops, stick ID; LCD receiving screen in `applink.c`. The temporary `POST /api/app` web route was dropped with the web (stage 7) | yes | yes (`test_proto_*`, 11 scripted journeys in `test_session`) | no | everything over a real link |
+| 4 BLE | Done: NimBLE GATT, LCD passkey, bonds LRU 8, 2 connections, one sender, 2 s button window, IDENTIFY, Pair characteristic for iOS | yes | pairing/bond logic yes (`pairing.c`); GATT no | no | all of it |
+| 5 card preparation | Done: `card_layout` (tested against `mkcard.py`), `card_prep` (raw writes, size confirmation, re-mount), FAT16 0x0E accepted, READ_TEST | yes | layout yes; device glue no | no | real cards, power cut mid-prepare |
+| 6 Wi-Fi + USB setup | Done: Wi-Fi app carrier (STA only, off by default, key handshake, LAN only, mDNS). USB setup channel built behind `CONFIG_SILBAP_USB_SETUP` (default off: MSC only), compiles with 0 warnings | yes (both variants) | no (transport glue) | no | all of it; composite USB on machines first |
+| 7 remove web, WebDAV, setup AP | Done: app 1,505,920 B against 1,807,312 B with the web (stage 5 head), about 300 KB less even with the Wi-Fi link added; 13 web-only host tests removed with their code | yes | 22/22 | no | every app path again |
+| 8 internal no-card disk | Built behind `CONFIG_SILBAP_INTERNAL_DISK` (default off; `partitions_internal.csv`, `sdkconfig.defaults.internal`): FAT16 on wear levelling, a prepared card takes over. INFO disk kind 2 | yes (both variants) | protocol side yes | no | all of it |
+
+Variants: default `idf.py build`; USB setup `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup"`;
+internal disk `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.internal"` (use a separate `-B` folder
+and `-D SDKCONFIG=<folder>/sdkconfig` for each). The wire spec is `protocol.md`.
+
+Differences from the plan below, decided while building: READ_TEST reports any host read after the start (not the
+highest LBA); stream transports carry plain frames (the header's `len` delimits them, no extra length prefix) and
+SEND_CHUNK carries at most 1019 bytes; the USB setup channel's CDC interface is always present when built in (the
+protocol answers only inside the window) instead of being added and removed with the window, because re-enumerating
+in front of the machine is the bigger risk; TEST.TXT is 36 bytes.
 
 ### Stage 1: settings in NVS only (done on `app-link`)
 
