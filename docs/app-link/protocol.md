@@ -42,7 +42,7 @@ offset size field
 Rules:
 
 - Every request gets exactly one response frame with the same `seq`. Responses are always a single frame.
-- A request with `op` ≥ 0x80, `op` = 0x7F, a nonzero `status`, unknown flag bits, or `len` > 1024 is answered
+- A request with `op` ≥ 0x80, `op` = 0x7F, a nonzero `status`, or `len` > 1024 is answered
   `BAD_FRAME` with an empty body.
 - A frame whose `ver` is not 2 is answered `VERSION` (section 4, HELLO).
 - Tolerance (design.md 5.1), both sides: bytes after a command's known fields are ignored (a shorter body is
@@ -366,7 +366,7 @@ up here.
 - Without `erase = 1` refused with `EXISTS`, nothing written, when the card holds files: counted on a card the stick
   mounts (the body gives files and folders, capped at 5000 entries: flags bit0 "or more"); on a FAT or exFAT card it
   cannot mount (another partition layout, a superfloppy) any entry in the root folder but the label counts (body
-  counts 0, flags bit1 "unknown contents"); so does any card with no FAT/exFAT volume the stick can read (NTFS, GPT, unknown content) that is not blank. Blank means LBA 0, LBA 1, LBA 2048 and the last LBA are each all 0x00 or all 0xFF; only a blank card is prepared without `erase = 1`. The format also zeroes the card's last sector (a GPT backup header). With `erase = 1` and the size confirmed the
+  counts 0, flags bit1 "unknown contents"); so does any card with no FAT/exFAT volume the stick can read (NTFS, GPT, unknown content) that is not blank. Blank means LBA 0, LBA 1, LBA 2048 and the last LBA are each all 0x00 or all 0xFF; only a blank card is prepared without `erase = 1`. The format also zeroes the card's last sector (a GPT backup header). Without `erase = 1` these also answer `EXISTS`: a mounted card with any folder (flags bit1 when a folder could not be read), and a card whose MBR entries 1 to 3 are not empty (flags bit1). Hidden names differ on purpose: the mounted count skips the stick's own hidden names (`.hooploop`, `.silbap`, names `fs_hidden_name` hides), the unmounted root check skips only entries that are both hidden and system (`System Volume Information`). With `erase = 1` and the size confirmed the
   card is formatted whatever it held. The app asks the person twice before it sends `erase = 1` (design.md 8.1).
 - Refused with `BUSY_STICK` while this link has a send open (end it with SEND_ABORT or the commit first), and with
   `BUSY_OTHER_DEVICE` while another device sends.

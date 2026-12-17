@@ -69,6 +69,9 @@ typedef int (*card_read_fn)(void *ctx, uint32_t lba, uint8_t out[512]);
 int card_root_has_files(card_read_fn rd, void *ctx, uint8_t buf[512]);
 /* The 0 above also meant "no FAT/exFAT volume here"; that is now 2 (blank, NTFS, GPT, anything unreadable to us):
  * the caller then asks card_blank, and a card that is not blank may hold data it cannot see. */
+/* 1 when sector 0 is an MBR (0x55AA) whose entries 1..3 are not empty (a type, a start or a size): another partition
+ * the stick does not look at, which may hold data. */
+int card_other_partitions(const uint8_t mbr[512]);
 /* 1 when LBA 0, 1, 2048 and the last LBA are each all 0x00 or all 0xFF (and readable); buf is scratch. */
 int card_blank(card_read_fn rd, void *ctx, uint32_t card_sectors, uint8_t buf[512]);
 

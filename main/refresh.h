@@ -30,7 +30,7 @@ void refresh_close_data_files(void);
  * count of the disk. */
 /* The count walk stops at this many entries (refresh.c count_dir); card preparation reports "or more" from it. */
 #define CNT_MAX_ENTRIES  5000u
-typedef struct { uint32_t files, dirs; bool busy, sd_ok, fs_ok, started; uint32_t last_ms; int64_t last_wall; } refresh_status_t;
+typedef struct { uint32_t files, dirs; bool partial /* a folder was not read or the walk stopped early */, busy, sd_ok, fs_ok, started; uint32_t last_ms; int64_t last_wall; } refresh_status_t;
 void refresh_status(refresh_status_t *out);
 /* Recovery, the write probe (which makes SILBAP_DIR through the folder-growth guard), and EMB/Embf on an empty card
  * (fs_mkdir_at_mount, guarded too). Call with the card mounted, before the host sees it. */

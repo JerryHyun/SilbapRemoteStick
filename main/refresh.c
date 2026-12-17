@@ -143,9 +143,9 @@ void refresh_status(refresh_status_t *out) {
 
 /* The counts are published separately: the walk runs on the refresh task and must not touch busy, which stays the
  * user-visible "an operation is in progress" flag (there is none during a background count). */
-static void status_counts_set(uint32_t files, uint32_t dirs) {
+static void status_counts_set(uint32_t files, uint32_t dirs, bool partial) {
     portENTER_CRITICAL(&s_mux);
-    s_status.files = files; s_status.dirs = dirs;
+    s_status.files = files; s_status.dirs = dirs; s_status.partial = partial;
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -153,7 +153,7 @@ static void status_set(bool busy, bool sd_ok) {
     bool fs_ok = sd_ok && s_fs_ok;
     portENTER_CRITICAL(&s_mux);
     s_status.busy = busy; s_status.sd_ok = sd_ok; s_status.fs_ok = fs_ok; s_status.started = true;
-    if (!fs_ok) s_status.files = s_status.dirs = 0;   /* no usable volume, no contents: never report the last card's */
+    if (!fs_ok) { s_status.files = s_status.dirs = 0; s_status.partial = false; }   /* no usable volume, no contents: never report the last card's */
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -188,7 +188,7 @@ static void fs_broken(void) {
  * price is that the answer is a snapshot stitched from many instants: a file deleted while the walk is in another
  * folder is counted, one created behind the cursor is not. That is fine for a header figure refreshed on the next
  * change anyway; it is not, and must not be used as, an atomic count. */
-typedef struct { uint32_t files, dirs, entries; bool capped; } count_t;
+typedef struct { uint32_t files, dirs, entries; bool capped, partial; } count_t;   /* partial: a folder was not read */
 
 /* One path, one name and one stat buffer for the whole walk: only the refresh task walks. */
 static char s_cpath[sizeof SD_MOUNT + WC_PATH_MAX + 2];
@@ -234,7 +234,7 @@ static void count_dir(size_t len0, count_t *c) {
     sdcard_lock();
     DIR *d = opendir(s_cpath);
     sdcard_unlock();
-    if (!d) return;
+    if (!d) { c->partial = true; return; }
     int top = 0;
     stk[0] = d; lens[0] = len0;
     while (top >= 0) {
@@ -257,6 +257,7 @@ static void count_dir(size_t len0, count_t *c) {
                 sdcard_unlock();
                 if (sub) { top++; stk[top] = sub; lens[top] = len + 1 + strlen(s_cname); continue; }
             }
+            c->partial = true;                       /* not descended: its files are not in the count */
         } else c->files++;
         s_cpath[len] = 0;
     }
@@ -268,12 +269,12 @@ static void count_volume(void) {
      * then still "unseen", so the re-mount after the quiet window re-arms the count instead of the walk silently
      * publishing a number that missed the new file. */
     uint32_t w0 = usb_msc_last_write_ms();
-    count_t c = {0, 0, 0, false};
+    count_t c = {0, 0, 0, false, false};
     strcpy(s_cpath, SD_MOUNT);
     count_dir(strlen(SD_MOUNT), &c);
     if (c.capped) ESP_LOGW(TAG, "count stopped at %u entries: %u files, %u folders so far (volume is larger)",
                            (unsigned)CNT_MAX_ENTRIES, (unsigned)c.files, (unsigned)c.dirs);
-    status_counts_set(c.files, c.dirs);
+    status_counts_set(c.files, c.dirs, c.partial);
     s_count_seen_write = w0;
 }
 

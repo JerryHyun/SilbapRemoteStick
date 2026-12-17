@@ -24,6 +24,7 @@
 
 /* ---- fakes ---- */
 static uint32_t g_files, g_dirs;
+static bool g_partial;
 static bool g_sd_ok, g_fs_ok;
 static dg_result_t g_gate = DG_GO;
 static int g_ends, g_writes;
@@ -33,7 +34,7 @@ uint32_t esp_random(void) { return 0x5EED1234u; }
 int64_t esp_timer_get_time(void) { return 1000000; }
 void refresh_status(refresh_status_t *o) {
     memset(o, 0, sizeof *o);
-    o->files = g_files; o->dirs = g_dirs; o->sd_ok = g_sd_ok; o->fs_ok = g_fs_ok;
+    o->files = g_files; o->dirs = g_dirs; o->partial = g_partial; o->sd_ok = g_sd_ok; o->fs_ok = g_fs_ok;
 }
 dg_result_t refresh_exclusive_begin_prep(void) { return g_gate; }
 void refresh_exclusive_end(void) { g_ends++; }
@@ -198,6 +199,53 @@ static void expect_untouched_refusal(rd_img_t *img, proto_result_t want, int pro
 }
 
 /* ---- tests ---- */
+/* check-7 MUST-FIX: entry 0 is the stick's empty volume, entry 1 another partition with data. Without the erase
+ * confirmation that is "may hold data" on both paths; with it the card is formatted. */
+static rd_img_t *two_partition_card(void) {
+    card_plan_t p;
+    card_plan(0, 256ull * MIB, &p);
+    rd_img_t *img = rd_new(256ull * MIB);
+    format_img(img, &p);
+    static uint8_t m[512];
+    rd_read(img, 0, m);
+    m[446 + 16 + 4] = 0x83;                            /* entry 1: a Linux partition at LBA 300000 */
+    m[446 + 16 + 8] = 0xE0; m[446 + 16 + 9] = 0x93; m[446 + 16 + 10] = 0x04;
+    m[446 + 16 + 12] = 0xE8; m[446 + 16 + 13] = 0x03;
+    rd_write(img, 0, m);
+    memset(m, 0x77, 512);
+    rd_write(img, 300000, m);
+    return img;
+}
+static void test_other_partition_needs_confirmation(void) {
+    for (int mounted = 0; mounted < 2; mounted++) {
+        rd_img_t *img = two_partition_card();
+        g_sd_ok = g_fs_ok = mounted; g_files = g_dirs = 0;
+        expect_untouched_refusal(img, PR_EXISTS, 0, mib(img), false, PC_EXISTS_UNKNOWN);
+        card_now(img);
+        pc_exists_t ex;
+        T_EQ_INT(prepare(0, mib(img), true, &ex), PR_OK);
+        check_new(img, 0);
+        uint8_t m[512];
+        rd_read(img, 0, m);
+        T_EQ_INT(m[446 + 16 + 4], 0);                  /* the new MBR has no entry 1 */
+        rd_free(img);
+    }
+    /* mounted, no files but folders: contents (the counts say how many); a folder the count could not read: unknown */
+    rd_img_t *img = stick_card(0, 256ull * MIB);
+    g_sd_ok = g_fs_ok = true; g_files = 0; g_dirs = 2;
+    pc_exists_t ex;
+    card_now(img);
+    T_EQ_INT(prepare(0, mib(img), false, &ex), PR_EXISTS);
+    T_EQ_INT(ex.files, 0); T_EQ_INT(ex.dirs, 2); T_EQ_INT(ex.flags, 0); T_EQ_INT(g_writes, 0);
+    g_partial = true;
+    T_EQ_INT(prepare(0, mib(img), false, &ex), PR_EXISTS);
+    T_EQ_INT(ex.flags, PC_EXISTS_UNKNOWN);
+    g_partial = false; g_dirs = 0;                      /* a mounted card with nothing at all is prepared */
+    T_EQ_INT(prepare(0, mib(img), false, &ex), PR_OK);
+    g_sd_ok = g_fs_ok = false;
+    rd_free(img);
+}
+
 static void test_exists_with_counts(void) {
     rd_img_t *img = stick_card(0, 256ull * MIB);
     card_now(img);
@@ -415,6 +463,7 @@ int main(void) {
     T_RUN(test_exists_with_counts);
     T_RUN(test_erase_over_stick_volume);
     T_RUN(test_unmounted_cards);
+    T_RUN(test_other_partition_needs_confirmation);
     T_RUN(test_protocol);
     T_RUN(test_power_cut);
     T_DONE();

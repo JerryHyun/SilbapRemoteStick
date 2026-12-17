@@ -89,6 +89,15 @@ int card_blank(card_read_fn rd, void *ctx, uint32_t card_sectors, uint8_t b[512]
     return 1;
 }
 
+int card_other_partitions(const uint8_t m[512]) {
+    if (!has_sig(m)) return 0;
+    for (int k = 1; k < 4; k++) {
+        const uint8_t *e = m + MBR_PART_TABLE + 16 * k;
+        if (e[MBR_TYPE_OFF] || le32(e + MBR_LBA_OFF) || le32(e + MBR_COUNT_OFF)) return 1;
+    }
+    return 0;
+}
+
 int card_root_has_files(card_read_fn rd, void *ctx, uint8_t b[512]) {
     uint32_t vbr = 0, first, sectors;
     if (!has_sig(b)) return 2;
