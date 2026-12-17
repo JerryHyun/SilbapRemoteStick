@@ -504,6 +504,7 @@ static void test_in_use_alias(void) {
     rd_img_t *b = fresh();
     rd_use(b); rd_revive(); mount();
     T_CHECK(f_mkdir("0:/Embroidery designs") == FR_OK && f_mkdir("0:/Embroidery designs/Roses and leaves") == FR_OK);
+    T_CHECK(f_unlink("0:/.hooploop") == FR_OK);  /* a card the stick has never written to */
     fc_init(".hooploop");
     fc_up_t *u;
     T_EQ_INT(fc_begin("Embroidery designs/Roses and leaves", "a.jef", &u), FS_OK);
@@ -514,6 +515,8 @@ static void test_in_use_alias(void) {
     T_CHECK(!fc_path_in_use("A"));
     T_CHECK(!fc_path_in_use("Embroidery designs/other"));
     T_EQ_INT(fc_remove("EMBROI~1/ROSESA~1"), FS_EINUSE);
+    FILINFO hf;                                  /* a fresh card's first send made the folder: hidden from the start */
+    T_CHECK(f_stat("0:/.hooploop", &hf) == FR_OK && (hf.fattrib & AM_HID));
     fc_abort(u);
     unmount();
     rd_free(b);

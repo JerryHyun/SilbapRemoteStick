@@ -366,6 +366,7 @@ never listed, and never removed or moved by a delete or move of their folder's c
 | `RECV.JNL`, `COMMIT.JNL`, `MOVE.JNL` | `.hooploop` | the records R, C, M | |
 | `GROW.JNL` | `.hooploop` | the earlier design's record G: dropped unread by the recovery | |
 | `WPROBE.JNL` | `.hooploop` | the mount's write probe (I9), removed at once | hidden |
+| `.hooploop` | root | the stick's folder | hidden: set when the stick makes it, and again by every recovery (a machine may clear it) |
 
 Where work files live (review-3 I1): always in the folder they are about, as `~HL` 8.3 names, and they are always
 gone before the host gets the card: at the end of the operation, or by the recovery that runs at mount (before USB

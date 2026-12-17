@@ -222,6 +222,7 @@ static int stick_dir(void) {
     size_t need[] = { 2 };                       /* ".hooploop": its long name and its short entry */
     int rc = make_room("", need, 1);
     if (!rc) rc = fsio_mkdir(s_stick);
+    if (!rc) (void)fsio_set_hidden(s_stick, true);   /* hidden from the first send on, not from the next mount */
     return rc == FS_EEXIST ? FS_OK : rc;
 }
 
