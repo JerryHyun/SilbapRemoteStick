@@ -400,6 +400,39 @@ static int move_transient(bool settle) {
     rd_free(b);
     return bad;
 }
+/* review-3 I4: a record whose folder the machine removed meanwhile. Recovery must finish (nothing to act on) and
+ * drop it, not fail at every mount and refuse every send. */
+static void test_record_folder_gone(void) {
+    s_f32 = true; s_nb = 14;
+    rd_img_t *b = fresh_send();
+    for (long k = 0;; k++) {
+        rd_img_t *img = rd_clone(b);
+        rd_use(img); rd_revive(); mount(); fc_init(".hooploop"); rd_reset_count();
+        rd_cut_after(k);
+        int rc = move_op();
+        unmount(); rd_revive(); mount();
+        bool rec = count(".hooploop", "MOVE") == 1;
+        if (rec) {
+            /* the machine removes the source folder and everything in it, and the destination folder */
+            char a[300];
+            f_unlink("0:/EMB/Embf/장미 Rose design long name.JEF");
+            snprintf(a, sizeof a, "0:/C/%s", "장미 Rose design long name.JEF"); f_unlink(a);
+            T_CHECK(f_unlink("0:/EMB/Embf") == FR_OK && f_unlink("0:/C") == FR_OK);
+            unmount(); mount(); fc_init(".hooploop");
+            T_EQ_INT(fc_recover(), FS_OK);
+            T_EQ_INT(count(".hooploop", "MOVE"), 0);
+            unmount();
+            rd_free(img);
+            break;
+        }
+        unmount();
+        rd_free(img);
+        T_CHECK(rc != FS_OK);                    /* the record exists before the move can finish */
+        if (rc == FS_OK) break;
+    }
+    rd_free(b);
+}
+
 static void test_transient_errors(void) {
     s_f32 = true; s_nb = 14;
     T_EQ_INT(transient(replace_op, true, false, true), 0);    /* settled before the host: old or new, nothing left */
@@ -419,6 +452,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof s_later; i++) s_later[i] = (uint8_t)(i * 3 + 9);
     T_RUN(test_cut_every_sector);
     T_RUN(test_transient_errors);
+    T_RUN(test_record_folder_gone);
     if (getenv("DIROPS_TORN")) T_RUN(test_torn_sectors);
     T_DONE();
 }

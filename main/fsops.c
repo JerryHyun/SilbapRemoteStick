@@ -26,6 +26,12 @@
 #include "webcore.h"
 #include "fcommit.h"
 #include "fsio.h"
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+#define LOGE_SETTLE() ESP_LOGE("fsops", "records left on the card; recovery runs again at the next mount")
+#else
+#define LOGE_SETTLE() ((void)0)
+#endif
 
 #define FS_PATH_CAP 1024              /* root + '/' + rel (< WC_PATH_MAX) + '/' + name (<= 255) + " (999)" */
 #define NAME_CAP    256
@@ -67,7 +73,16 @@ int fs_claim(void) {
     if (s_vol_ro) return FS_EROFS;                        /* before the host is detached for nothing */
     return s_h.claim ? s_h.claim() : FS_OK;
 }
-void fs_release(void) { if (s_ready && s_h.release) s_h.release(); }
+/* Before the host may get the card back: no record of the stick's may outlive the operation that wrote it (a failed
+ * drop, a step that failed half-way), or recovery would later act on a card the machine has changed (review-3 I4).
+ * Nothing to do (no card access) in the normal case. */
+void fs_release(void) {
+    if (!s_ready) return;
+    lock();
+    if (fc_settle() != FS_OK) LOGE_SETTLE();
+    unlock();
+    if (s_h.release) s_h.release();
+}
 
 static int map_errno(int e) {
     switch (e) {
