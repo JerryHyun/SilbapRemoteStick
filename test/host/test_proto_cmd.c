@@ -1,0 +1,241 @@
+#include <stdio.h>
+#include <string.h>
+#include "t.h"
+#include "proto_cmd.h"
+
+/* ---- a fake store: up to 8 files in memory, a gate that can say busy, claim/release accounting ---- */
+typedef struct { char path[80]; uint32_t size, crc; bool used; } ffile_t;
+static ffile_t F[8];
+static int depth, claims, releases, aborts;
+static proto_result_t gate = PR_OK;
+static uint64_t free_b = 1u << 20;
+static struct pc_upload { char path[80]; uint32_t size, crc, have; bool open; } U;
+static uint32_t gen = 5;
+
+static ffile_t *find(const char *p) { for (int i = 0; i < 8; i++) if (F[i].used && !strcmp(F[i].path, p)) return &F[i]; return NULL; }
+static proto_result_t claim(void *c) { (void)c; claims++; if (gate) return gate; depth++; return PR_OK; }
+static void release(void *c) { (void)c; releases++; depth--; gen++; }
+static int di;
+static proto_result_t dopen(void *c, const char *p) { (void)c; di = 0; return p[0] ? PR_NOT_FOUND : PR_OK; }
+static bool dnext(void *c, ls_entry_t *e) {
+    (void)c;
+    while (di < 8 && !F[di].used) di++;
+    if (di >= 8) return false;
+    e->name = F[di].path; e->size = F[di].size; e->kind = 0; e->fat_time = 0; di++;
+    return true;
+}
+static void dclose(void *c) { (void)c; }
+static proto_result_t fstat_(void *c, const char *p, uint32_t *sz, uint32_t *t, bool *d) {
+    (void)c; ffile_t *f = find(p); if (!f) return PR_NOT_FOUND; *sz = f->size; *t = 0; *d = false; return PR_OK;
+}
+static proto_result_t fremove(void *c, const char *p) { (void)c; ffile_t *f = find(p); if (!f) return PR_NOT_FOUND; f->used = false; return PR_OK; }
+static proto_result_t ubegin(void *c, const char *p, uint32_t size, uint8_t onc, pc_upload_t **u) {
+    (void)onc;
+    if (size > free_b) return PR_NO_SPACE;                    /* checked before the disk is taken */
+    proto_result_t rc = claim(c);
+    if (rc) return rc;
+    snprintf(U.path, sizeof U.path, "%s", p); U.size = size; U.crc = 0; U.have = 0; U.open = true;
+    *u = &U;
+    return PR_OK;
+}
+static proto_result_t uwrite(void *c, pc_upload_t *u, const uint8_t *d, uint32_t n) {
+    (void)c; u->crc = pf_crc32(u->crc, d, n); u->have += n; return PR_OK;
+}
+static proto_result_t ucommit(void *c, pc_upload_t *u, char *stored, size_t sz) {
+    for (int i = 0; i < 8; i++) if (!F[i].used) {
+        F[i].used = true; snprintf(F[i].path, sizeof F[i].path, "%s", u->path); F[i].size = u->have; F[i].crc = u->crc;
+        break;
+    }
+    snprintf(stored, sz, "%s", u->path);
+    u->open = false;
+    release(c);
+    return PR_OK;
+}
+static void uabort(void *c, pc_upload_t *u) { aborts++; u->open = false; release(c); }
+static uint32_t generation(void *c) { (void)c; return gen; }
+static void space(void *c, uint64_t *t, uint64_t *f) { (void)c; *t = 4u << 20; *f = free_b; }
+
+static pc_store_t S = {
+    .dir_open = dopen, .dir_next = dnext, .dir_close = dclose, .stat = fstat_, .claim = claim, .release = release,
+    .remove = fremove, .up_begin = ubegin, .up_write = uwrite, .up_commit = ucommit, .up_abort = uabort,
+    .generation = generation, .space = space, .card_state = 1, .fw_version = "1.2.3", .stick_id = "K7QX",
+    .name = "", .colour = 3,
+};
+static void reset(void) {
+    memset(F, 0, sizeof F); depth = claims = releases = aborts = 0; gate = PR_OK; free_b = 1u << 20; S.card_state = 1;
+}
+
+/* ---- frame helpers ---- */
+static uint8_t req[PF_HDR + PF_MAX_BODY], resp[PF_HDR + PF_MAX_BODY];
+static pf_wr_t W;
+static uint16_t seqno;
+static void start(void) { pf_wr_init(&W, req + PF_HDR, PF_MAX_BODY); }
+static pf_frame_t R;
+static pf_rd_t RD;
+static int call(pc_link_t *l, uint8_t op, uint32_t now) {
+    size_t n = pf_encode_hdr(req, sizeof req, op, ++seqno, 0, 0, (uint16_t)W.at);
+    size_t m = pc_handle(&S, l, req, n, now, resp, sizeof resp);
+    T_CHECK(m >= PF_HDR);
+    T_EQ_INT(pf_decode(resp, m, &R, NULL), PR_OK);
+    T_EQ_INT(R.op, op | PF_OP_RESPONSE); T_EQ_INT(R.seq, seqno);
+    pf_rd_init(&RD, R.body, R.len);
+    return R.status;
+}
+
+static void test_hello_and_auth(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, false, 0);
+    start(); pf_put_u8(&W, 1); pf_put_u8(&W, 1); pf_put_u32(&W, 0); pf_put_str(&W, "iPad");
+    T_EQ_INT(call(&l, PC_HELLO, 0), PR_OK);
+    uint8_t v; uint32_t caps; char fw[16], id[8];
+    pf_get_u8(&RD, &v); pf_get_u32(&RD, &caps); pf_get_str(&RD, fw, sizeof fw); pf_get_str(&RD, id, sizeof id);
+    T_EQ_INT(v, PROTO_VERSION); T_EQ_STR(fw, "1.2.3"); T_EQ_STR(id, "K7QX");
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_NOT_PAIRED);           /* unbonded: HELLO only */
+    start(); pf_put_u8(&W, 2); pf_put_u8(&W, 3); pf_put_u32(&W, 0); pf_put_str(&W, "x");
+    T_EQ_INT(call(&l, PC_HELLO, 0), PR_VERSION);
+    pf_get_u8(&RD, &v); T_EQ_INT(v, PROTO_VERSION);                   /* the stick says what it speaks */
+    pc_link_init(&l, true, 0);
+    start(); T_EQ_INT(call(&l, 0x55, 0), PR_UNSUPPORTED);
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    uint8_t garbage[3] = { 9, 9, 9 };
+    size_t m = pc_handle(&S, &l, garbage, sizeof garbage, 0, resp, sizeof resp);
+    T_CHECK(m == PF_HDR); T_EQ_INT(resp[4], PR_BAD_FRAME);
+}
+
+/* SEND_BEGIN .. chunks .. SEND_COMMIT: the disk is taken once at BEGIN and given back once at COMMIT. */
+static void send_file(pc_link_t *l, const char *path, const uint8_t *data, uint32_t n, uint32_t crc, uint8_t *id) {
+    start(); pf_put_str(&W, path); pf_put_u32(&W, n); pf_put_u32(&W, crc); pf_put_u8(&W, 0);
+    T_EQ_INT(call(l, PC_SEND_BEGIN, 0), PR_OK);
+    pf_get_u8(&RD, id);
+    for (uint32_t off = 0; off < n; off += 1000) {
+        start(); pf_put_u8(&W, *id); pf_put_u32(&W, off);
+        uint32_t k = n - off < 1000 ? n - off : 1000;
+        memcpy(W.p + W.at, data + off, k); W.at += k;
+        T_EQ_INT(call(l, PC_SEND_CHUNK, off), PR_OK);
+    }
+}
+static void test_send(void) {
+    reset();
+    static uint8_t data[5000]; for (int i = 0; i < 5000; i++) data[i] = (uint8_t)(i * 7);
+    uint32_t crc = pf_crc32(0, data, sizeof data);
+    pc_link_t l; pc_link_init(&l, true, 0);
+    uint8_t id; send_file(&l, "EMB/Embf/A.JEF", data, sizeof data, crc, &id);
+    T_EQ_INT(depth, 1);                                               /* detached for the whole reception */
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_OK);
+    char stored[80]; uint32_t sz, c2, g;
+    pf_get_str(&RD, stored, sizeof stored); pf_get_u32(&RD, &sz); pf_get_u32(&RD, &c2); pf_get_u32(&RD, &g);
+    T_EQ_STR(stored, "EMB/Embf/A.JEF"); T_EQ_INT(sz, 5000); T_EQ_INT(c2, crc); T_EQ_INT(g, gen);
+    T_EQ_INT(depth, 0); T_EQ_INT(claims, 1); T_EQ_INT(releases, 1);
+    ffile_t *f = find("EMB/Embf/A.JEF"); T_CHECK(f && f->crc == crc);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_XFER_UNKNOWN);   /* done is done */
+}
+
+static void test_send_refusals(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0);
+    gate = PR_BUSY_MACHINE;
+    start(); pf_put_str(&W, "A.JEF"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_BUSY_MACHINE); T_EQ_INT(R.len, 0); T_EQ_INT(depth, 0);
+    gate = PR_OK; free_b = 5;
+    start(); pf_put_str(&W, "A.JEF"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_NO_SPACE); T_EQ_INT(claims, 1);   /* only the busy attempt claimed */
+    free_b = 1u << 20;
+    start(); pf_put_str(&W, ".silbap/x"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_BAD_PATH);
+    S.card_state = 0;
+    start(); pf_put_str(&W, "A.JEF"); pf_put_u32(&W, 10); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_NO_CARD);
+    T_EQ_INT(depth, 0);
+}
+
+/* Every way a transfer can die gives the disk back exactly once and leaves no file. */
+static void test_send_endings(void) {
+    reset();
+    uint8_t data[300]; memset(data, 'z', sizeof data);
+    pc_link_t l; pc_link_init(&l, true, 0); uint8_t id;
+    /* wrong CRC */
+    send_file(&l, "A.JEF", data, sizeof data, 1234, &id);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_CRC_MISMATCH);
+    T_EQ_INT(depth, 0); T_CHECK(!find("A.JEF")); T_EQ_INT(aborts, 1);
+    /* commit before all bytes: the transfer stays, the answer carries the offset */
+    start(); pf_put_str(&W, "B.JEF"); pf_put_u32(&W, 300); pf_put_u32(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK); pf_get_u8(&RD, &id);
+    start(); pf_put_u8(&W, id); pf_put_u32(&W, 0); memcpy(W.p + W.at, data, 100); W.at += 100;
+    T_EQ_INT(call(&l, PC_SEND_CHUNK, 0), PR_OK);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_XFER_INCOMPLETE);
+    uint32_t have; pf_get_u32(&RD, &have); T_EQ_INT(have, 100); T_EQ_INT(depth, 1);
+    /* 10 s without data */
+    T_CHECK(!pc_tick(&S, &l, XFER_IDLE_MS - 1));
+    T_CHECK(pc_tick(&S, &l, XFER_IDLE_MS)); T_EQ_INT(depth, 0); T_CHECK(!find("B.JEF"));
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_STATUS, 0), PR_XFER_UNKNOWN);
+    /* link lost */
+    send_file(&l, "C.JEF", data, 100, 0, &id);
+    pc_link_end(&S, &l); T_EQ_INT(depth, 0); T_CHECK(!find("C.JEF"));
+    /* explicit abort; and a new BEGIN replaces a live transfer without leaking the disk */
+    send_file(&l, "D.JEF", data, 100, 0, &id);
+    send_file(&l, "E.JEF", data, 100, 0, &id);
+    T_EQ_INT(depth, 1);
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_ABORT, 0), PR_OK);
+    T_EQ_INT(depth, 0); T_EQ_INT(claims, releases);
+}
+
+/* BLE-style data writes: out of order is dropped and acked at the contiguous offset. */
+static void test_data_channel(void) {
+    reset();
+    uint8_t data[9000]; for (int i = 0; i < 9000; i++) data[i] = (uint8_t)i;
+    pc_link_t l; pc_link_init(&l, true, 185);
+    start(); pf_put_str(&W, "X.PES"); pf_put_u32(&W, 9000); pf_put_u32(&W, pf_crc32(0, data, 9000)); pf_put_u8(&W, 1);
+    T_EQ_INT(call(&l, PC_SEND_BEGIN, 0), PR_OK);
+    uint8_t id; uint16_t mc; pf_get_u8(&RD, &id); pf_get_u16(&RD, &mc); T_EQ_INT(mc, 180);
+    uint8_t pkt[5 + 180]; int acks = 0;
+    for (uint32_t off = 0; off < 9000; off += 180) {
+        if (off == 1800) {                                            /* one packet lost: next one is a gap */
+            pkt[0] = id; pkt[1] = (uint8_t)(off + 180); pkt[2] = (uint8_t)((off + 180) >> 8); pkt[3] = pkt[4] = 0;
+            memcpy(pkt + 5, data + off + 180, 180);
+            T_CHECK(pc_data(&S, &l, pkt, sizeof pkt, 1)); T_EQ_INT(l.x.have, 1800);
+        }
+        pkt[0] = id; pkt[1] = (uint8_t)off; pkt[2] = (uint8_t)(off >> 8); pkt[3] = pkt[4] = 0;
+        uint32_t k = 9000 - off < 180 ? 9000 - off : 180;
+        memcpy(pkt + 5, data + off, k);
+        if (pc_data(&S, &l, pkt, 5 + k, 1)) acks++;
+    }
+    T_EQ_INT(acks, 2);                                                /* 4 KiB after the gap ack at 1800, and the end */
+    pkt[0] = (uint8_t)(id + 1); T_CHECK(!pc_data(&S, &l, pkt, 10, 1));   /* another id: ignored */
+    start(); pf_put_u8(&W, id); T_EQ_INT(call(&l, PC_SEND_COMMIT, 0), PR_OK);
+    T_EQ_INT(depth, 0);
+}
+
+static void test_delete_list_stat(void) {
+    reset();
+    pc_link_t l; pc_link_init(&l, true, 0);
+    const char *names[] = { "A.JEF", "B.JEF", "C.PES" };
+    for (int i = 0; i < 3; i++) { F[i].used = true; strcpy(F[i].path, names[i]); F[i].size = (uint32_t)i + 1; }
+    start(); pf_put_str(&W, ""); for (int i = 0; i < 8; i++) pf_put_u8(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_LIST, 0), PR_OK);
+    uint32_t g, total; pf_get_u32(&RD, &g); pf_get_u32(&RD, &total); T_EQ_INT(total, 3);
+    start(); pf_put_str(&W, "nope"); for (int i = 0; i < 8; i++) pf_put_u8(&W, 0); pf_put_u8(&W, 0);
+    T_EQ_INT(call(&l, PC_LIST, 0), PR_NOT_FOUND);
+    start(); pf_put_str(&W, "B.JEF"); T_EQ_INT(call(&l, PC_STAT, 0), PR_OK);
+    uint8_t ex; uint32_t sz; pf_get_u8(&RD, &ex); pf_get_u32(&RD, &sz); T_EQ_INT(ex, 1); T_EQ_INT(sz, 2);
+    start(); pf_put_str(&W, "Z.JEF"); T_EQ_INT(call(&l, PC_STAT, 0), PR_OK);
+    pf_get_u8(&RD, &ex); T_EQ_INT(ex, 0);
+    T_EQ_INT(claims, 0);                                              /* reads never take the disk */
+    start(); pf_put_u8(&W, 3); pf_put_str(&W, "A.JEF"); pf_put_str(&W, "Z.JEF"); pf_put_str(&W, "C.PES");
+    T_EQ_INT(call(&l, PC_DELETE, 0), PR_OK);
+    uint64_t fr; uint8_t r1, r2, r3;
+    pf_get_u32(&RD, &g); pf_get_u64(&RD, &fr); pf_get_u8(&RD, &r1); pf_get_u8(&RD, &r2); pf_get_u8(&RD, &r3);
+    T_EQ_INT(r1, PR_OK); T_EQ_INT(r2, PR_NOT_FOUND); T_EQ_INT(r3, PR_OK);
+    T_EQ_INT(claims, 1); T_EQ_INT(releases, 1);                       /* one detach for the batch */
+    T_CHECK(find("B.JEF")); T_CHECK(!find("A.JEF"));
+    start(); pf_put_u8(&W, 2); pf_put_str(&W, "B.JEF"); pf_put_str(&W, "../x");
+    T_EQ_INT(call(&l, PC_DELETE, 0), PR_BAD_PATH); T_CHECK(find("B.JEF"));   /* all or nothing */
+    gate = PR_BUSY_MACHINE;
+    start(); pf_put_u8(&W, 1); pf_put_str(&W, "B.JEF");
+    T_EQ_INT(call(&l, PC_DELETE, 0), PR_BUSY_MACHINE); T_CHECK(find("B.JEF"));
+}
+
+int main(void) {
+    T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_send_endings);
+    T_RUN(test_data_channel); T_RUN(test_delete_list_stat);
+    T_DONE();
+}
