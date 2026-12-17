@@ -80,11 +80,20 @@ int fc_probe_writable(void) {
     return rc == FS_OK ? FS_OK : FS_EROFS;
 }
 
+/* FAT looks names up case-insensitively and drops trailing dots and spaces ("~hl0001a.new. " is the temp's entry), so
+ * the test is made on the name as FAT would store it, in any case (review-3 I6). The reserved names are pure 8.3
+ * entries (no long name), so they have no other alias. */
 bool fc_reserved_name(const char *name) {
-    if (is_placeholder(name)) return true;
-    if (!name || strncmp(name, FC_TEMP_PREFIX, 3)) return false;
-    for (int i = 3; i < 8; i++) if (!isxdigit((unsigned char)name[i])) return false;
-    return name[8] == '.' && (!strcasecmp(name + 9, "NEW") || !strcasecmp(name + 9, "OLD")) && !name[12];
+    if (!name) return false;
+    char b[16];
+    size_t n = strlen(name);
+    while (n && (name[n - 1] == '.' || name[n - 1] == ' ')) n--;
+    if (n != 12) return false;
+    memcpy(b, name, n); b[n] = 0;
+    if (is_placeholder(b)) return true;
+    if (strncasecmp(b, FC_TEMP_PREFIX, 3)) return false;
+    for (int i = 3; i < 8; i++) if (!isxdigit((unsigned char)b[i])) return false;
+    return b[8] == '.' && (!strcasecmp(b + 9, "NEW") || !strcasecmp(b + 9, "OLD"));
 }
 
 /* ---- records: R (RECV.JNL) and C (COMMIT.JNL) in the stick's folder ----

@@ -151,6 +151,11 @@ static void p4_reserved_case(void) {
     T_CHECK(fc_reserved_name("~HL0001A.NEW"));
     T_CHECK(fc_reserved_name("~hl0001a.new"));      /* FAT: the same entry */
     T_CHECK(fc_reserved_name("~HL0001A.new"));
+    T_CHECK(fc_reserved_name("~hl0001a.new. "));    /* FAT drops trailing dots and spaces: the same entry */
+    T_CHECK(fc_reserved_name("~Hlg00aB.Tmp"));
+    T_CHECK(!fc_reserved_name("~HL0001A.NEWS"));
+    T_CHECK(!fc_reserved_name("~HL0001.NEW"));
+    T_CHECK(!fc_reserved_name("x~HL0001A.NEW"));
 }
 
 /* P5: a GROW.JNL that outlived its grow phase (rec_drop(REC_G) failed and fc_begin went on: its result is ignored).

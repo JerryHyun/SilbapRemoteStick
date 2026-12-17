@@ -64,7 +64,7 @@ static bool vol_path_ok(const char *path) {
             lk();
             int rc = fsio_real_name(pre, real, sizeof real);
             ul();
-            if (rc == FS_OK && real[0] == '.') return false;
+            if (rc == FS_OK && (real[0] == '.' || fc_reserved_name(real))) return false;
         }
         seg = i + 1;
     }
