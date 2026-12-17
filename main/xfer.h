@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include "proto_frame.h"
 
-#define XFER_IDLE_MS    10000u      /* no chunk for this long: the transfer is aborted and the disk goes back */
+#define XFER_IDLE_MS    10000u      /* no new bytes for this long: the transfer is aborted and the disk goes back */
 #define XFER_ACK_EVERY  4096u       /* SEND_ACK after this many new contiguous bytes */
 
 typedef enum { XS_IDLE, XS_RECEIVING, XS_COMPLETE } xfer_state_t;

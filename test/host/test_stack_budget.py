@@ -30,7 +30,8 @@ import sys
 
 LIMIT = 1024  # bytes
 EXPR = r"[A-Za-z_0-9\s+*()-]+"   # literals, identifiers, simple arithmetic
-DECL = re.compile(r"\bchar\s+([A-Za-z_]\w*)\s*\[\s*([^\]]*?)\s*\]")
+# char name[a] or char name[a][b]...: every dimension counts (DELETE's 32 x 65 path table hid behind its first one)
+DECL = re.compile(r"\b(?:char|uint8_t)\s+([A-Za-z_]\w*)\s*((?:\[[^\]]*\]\s*)+)")
 
 
 def strip_comments(text):
@@ -150,18 +151,22 @@ def main(root):
             if members[m.start()]:
                 continue                    # a struct/union member
             lineno = text.count("\n", 0, m.start()) + 1
-            n = size_of(m.group(2), syms)
+            dims = re.findall(r"\[([^\]]*)\]", m.group(2))
+            n = 1
+            for d in dims:
+                k = size_of(d, syms)
+                n = None if k is None or n is None else n * k
             if n is None:
-                if m.group(2).strip():
-                    unresolved.append("%s:%d: char %s[%s]" % (path, lineno, m.group(1), m.group(2)))
+                if any(d.strip() for d in dims):
+                    unresolved.append("%s:%d: char %s%s" % (path, lineno, m.group(1), m.group(2).strip()))
                 continue
             if n >= LIMIT:
-                offenders.append("%s:%d: char %s[%s] = %d bytes on the stack"
-                                 % (path, lineno, m.group(1), m.group(2), n))
+                offenders.append("%s:%d: char %s%s = %d bytes on the stack"
+                                 % (path, lineno, m.group(1), m.group(2).strip(), n))
     for u in unresolved:
         print("note (size not resolved, skipped):", u)
     if offenders:
-        print("FAIL large stack arrays (the esp_http_server task has 8192 bytes):")
+        print("FAIL large stack arrays (task stacks: applink 6144, NimBLE host 6144, TinyUSB 4096 bytes):")
         for o in offenders:
             print("  ", o)
         print("Make them static (one request at a time, say so in a comment) or malloc them.")

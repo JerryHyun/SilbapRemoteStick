@@ -16,13 +16,15 @@ xfer_chunk_t xfer_chunk(xfer_t *x, uint32_t offset, const uint8_t *data, uint32_
                         uint32_t *take_off, uint32_t *take_n) {
     if (x->state != XS_RECEIVING) return XC_NOT_RECEIVING;
     if (n > x->size || offset > x->size - n) return XC_TOO_LONG;
-    x->last_ms = now;                               /* any well-formed chunk keeps the transfer alive */
+    /* Only progress keeps the transfer alive: a sender stuck resending a stale or future offset must not keep the
+     * machine's disk away forever (review M2). */
     if (offset > x->have) return XC_GAP;
     uint32_t end = offset + n;
     if (end <= x->have) return XC_DUP;
     uint32_t skip = x->have - offset;               /* overlap with what is already in */
     *take_off = x->have;
     *take_n = end - x->have;
+    x->last_ms = now;
     x->crc_have = pf_crc32(x->crc_have, data + skip, *take_n);
     x->have = end;
     if (x->have == x->size) x->state = XS_COMPLETE;

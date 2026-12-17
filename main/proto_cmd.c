@@ -91,7 +91,7 @@ static proto_result_t do_stat(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
 
 static proto_result_t do_delete(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t count;
-    char paths[PC_DELETE_MAX][PF_PATH_MAX + 1];
+    static char paths[PC_DELETE_MAX][PF_PATH_MAX + 1];       /* 2 KiB: off the protocol task's 6 KiB stack */
     if (!pf_get_u8(r, &count) || count == 0 || count > PC_DELETE_MAX) return PR_BAD_FRAME;
     for (int i = 0; i < count; i++) if (!pf_get_str(r, paths[i], sizeof paths[i])) return PR_BAD_FRAME;
     if (!pf_rd_done(r)) return PR_BAD_FRAME;

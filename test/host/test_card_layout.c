@@ -358,6 +358,40 @@ static int dump_mbr(int prof, const char *sectors) {
     return 0;
 }
 
+/* --volume prof sectors path: writes the prepared volume (the partition only, as fsck.fat and mtools read it) into a
+ * sparse file, for test_card_layout_fsck.py. */
+static int dump_volume(int prof, const char *sectors, const char *path) {
+    card_plan_t p;
+    if (card_plan(prof, strtoull(sectors, NULL, 10), &p)) return 2;
+    card_write_t w[CARD_WRITES_MAX];
+    int n = card_write_list(&p, w, CARD_WRITES_MAX);
+    FILE *f = fopen(path, "w+b");
+    if (n <= 0 || !f) return 2;
+    if (fseeko(f, (off_t)p.part_sectors * 512 - 1, SEEK_SET) || fputc(0, f) == EOF) return 2;
+    static uint8_t zero[64 * 512], sec[512];
+    for (int i = 0; i < n; i++) {
+        if (w[i].lba < p.part_lba) continue;                         /* the MBR and the gap are not the volume */
+        off_t at = (off_t)(w[i].lba - p.part_lba) * 512;
+        if (w[i].kind == CARD_W_ZERO) {
+            for (uint32_t k = 0; k < w[i].count; k += 64) {
+                uint32_t c = w[i].count - k < 64 ? w[i].count - k : 64;
+                if (fseeko(f, at + (off_t)k * 512, SEEK_SET) || fwrite(zero, 512, c, f) != c) return 2;
+            }
+            continue;
+        }
+        memset(sec, 0, sizeof sec);
+        switch (w[i].kind) {
+        case CARD_W_VBR: case CARD_W_VBR_BACKUP: card_vbr(&p, 0x1234ABCD, "HOOPLOOP   ", sec); break;
+        case CARD_W_FSINFO: case CARD_W_FSINFO_BACKUP: card_fsinfo(&p, sec); break;
+        case CARD_W_FAT_FIRST: card_fat_first_sector(&p, sec); break;
+        case CARD_W_ROOT_FIRST: card_root_first_sector(&p, "HOOPLOOP   ", sec); break;
+        default: return 2;
+        }
+        if (fseeko(f, at, SEEK_SET) || fwrite(sec, 512, 1, f) != 1) return 2;
+    }
+    return fclose(f) ? 2 : 0;
+}
+
 /* Review I6: READ_TEST ignores the reads that come with the re-attach (enumeration, mount: within the settle time) and
  * reads of the root's first cluster; a read past it after the settle time counts; 60 s without one is "not read". */
 static void test_read_test_ignores_enumeration_reads(void) {
@@ -374,6 +408,7 @@ static void test_read_test_ignores_enumeration_reads(void) {
 
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--mbr") == 0) return dump_mbr(atoi(argv[2]), argv[3]);
+    if (argc == 5 && strcmp(argv[1], "--volume") == 0) return dump_volume(atoi(argv[2]), argv[3], argv[4]);
     T_RUN(test_plan_limits);
     T_RUN(test_read_test_ignores_enumeration_reads);
     T_RUN(test_plan_numbers);

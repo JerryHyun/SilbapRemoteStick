@@ -81,3 +81,6 @@ add_test(NAME test_applink COMMAND test_applink)
 add_executable(applink_host applink_host.c ${APPLINK_STACK})
 target_include_directories(applink_host PRIVATE ../../main)
 target_link_libraries(applink_host webcore)
+# The formatter against dosfstools and mtools (skipped, not passed, when they are missing).
+add_test(NAME card_layout_fsck COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/test_card_layout_fsck.py $<TARGET_FILE:test_card_layout>)
+set_tests_properties(card_layout_fsck PROPERTIES SKIP_RETURN_CODE 77)
