@@ -8,6 +8,7 @@
 #include "card_prep.h"
 #include "wifi_link.h"
 #include "refresh.h"
+#include "sdcard.h"
 #include "stick_id.h"
 
 void applink_dev_unpair(const uint8_t addr[7]) { ble_link_unpair(addr); }
@@ -15,8 +16,10 @@ void applink_dev_unpair_all(void) { ble_link_unpair_all(); }
 
 uint64_t applink_dev_free_bytes(void) {
     uint64_t total = 0, fr = 0;
-    if (esp_vfs_fat_info("/sd", &total, &fr) != ESP_OK) return 0;
-    return fr;
+    sdcard_lock();                               /* a coherency re-mount deletes the FATFS object (review I10) */
+    esp_err_t e = esp_vfs_fat_info("/sd", &total, &fr);
+    sdcard_unlock();
+    return e == ESP_OK ? fr : 0;
 }
 
 uint8_t applink_dev_card_state(void) { return card_prep_state(); }

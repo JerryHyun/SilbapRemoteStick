@@ -369,11 +369,14 @@ fail:
     return e;
 }
 
-/* Card preparation: unmounts, brings the card up with nothing mounted, runs fn under the SD lock, takes it down.
- * The caller mounts again afterwards (sdcard_mount). */
-esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) {
+/* Brings the card up with nothing mounted, runs fn under the SD lock, takes it down. take_mounted: the caller holds
+ * the disk (card preparation inside an exclusive section) and a mounted card is unmounted first; otherwise a
+ * mounted card is refused with ESP_ERR_INVALID_STATE, decided under the same lock the mount takes, so a classify
+ * poll can never unmount a card the refresh task is mounting or serving (review I2). */
+static esp_err_t raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx, bool take_mounted) {
     ensure_mutex();
     sdcard_lock();
+    if (s_card && !take_mounted) { sdcard_unlock(); return ESP_ERR_INVALID_STATE; }
     if (s_card) sdcard_unmount();                /* the internal disk does not use the host: it stays */
     xSemaphoreTake(s_host_mx, portMAX_DELAY);
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -402,6 +405,8 @@ esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) 
     sdcard_unlock();
     return e;
 }
+esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) { return raw(fn, ctx, false); }
+esp_err_t sdcard_raw_prepare(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) { return raw(fn, ctx, true); }
 
 void sdcard_unmount(void) {
     ensure_mutex();
