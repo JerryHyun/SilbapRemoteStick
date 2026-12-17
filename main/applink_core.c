@@ -151,6 +151,8 @@ static proto_result_t svc_app_key(void *c, void *peer, const uint8_t key[32]) {
     bool did = false;
     lk();
     if (!peer) {
+        for (int j = 0; j < PAIR_MAX_BONDS; j++)         /* the USB bond this key replaces in place: its sessions end */
+            if (s_bonds.b[j].used && s_bonds.b[j].addr[0] == BT_USB_TYPE) drop_later(s_bonds.b[j].addr);
         usb_addr[0] = BT_USB_TYPE;
         E->fill_random(usb_addr + 1, 6);
         bt_add(&s_bonds, usb_addr, "USB", &ev, &did);
