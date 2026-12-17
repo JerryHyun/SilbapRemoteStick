@@ -5,7 +5,7 @@
 typedef enum { REFRESH_CHANGED = 0, REFRESH_FORCED = 1 } refresh_kind_t;
 /* Starts the SD watcher task (core 0): presence poll, mount on insert, unmount + MSC state on removal, and the LED.
  * The disk itself is mounted by app_main before this call; there is no catalog and no rebuild any more, so this
- * only answers. Call after sdcard_mount was attempted, sdlog_init and usb_msc_start. */
+ * only answers. Call after sdcard_mount was attempted and usb_msc_start. */
 void refresh_start(const settings_t *s);
 /* Safe from any task, kept for the API surface (button, settings, fsops). Wakes the watcher for its coherency step
  * and asks it to re-count the volume (the count itself is coalesced: at most one walk per COUNT_MIN_MS). */

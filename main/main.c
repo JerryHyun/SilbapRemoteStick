@@ -13,7 +13,6 @@
 #include "netif.h"
 #include "refresh.h"
 #include "sdcard.h"
-#include "sdlog.h"
 #include "settings.h"
 #include "timekeep.h"
 #include "usb_msc.h"
@@ -40,7 +39,6 @@ void app_main(void) {
         if (se != ESP_OK) ESP_LOGE(TAG, "saving the setup AP password failed: %s", esp_err_to_name(se));
     }
     timekeep_start(&s_set);                     /* before the SD mount: FatFs stamps files with the guarded clock */
-    sdlog_init();
     fs_esp_init();                               /* before the mount: refresh_prepare_sd clears upload leftovers */
 
     /* No catalog and no VBUS swap: /sd is the machine's own FAT32 partition, so bringing the disk up is one mount

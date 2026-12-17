@@ -12,7 +12,6 @@
 #include "button_policy.h"
 #include "led.h"
 #include "refresh.h"
-#include "sdlog.h"
 #include "settings.h"
 #include "driver/gpio.h"
 #include "esp_err.h"
@@ -61,7 +60,7 @@ static void clear_password(void) {
     memset(s_set->pw_salt, 0, sizeof s_set->pw_salt);
     memset(s_set->pw_hash, 0, sizeof s_set->pw_hash);
     memset(&t, 0, sizeof t);
-    sdlog_event("button.log", 0x61, "BOOT 5 s: web password cleared");
+    ESP_LOGI(TAG, "BOOT 5 s: web password cleared");
     led_set(255, 160, 0);
     vTaskDelay(pdMS_TO_TICKS(SOLID_MS));
 }
@@ -70,7 +69,7 @@ static void clear_password(void) {
 static void factory_reset(void) {
     settings_factory_reset();
     settings_save_last_time(0);       /* settings_factory_reset keeps last_time; 0 reads back as "no floor" */
-    sdlog_event("button.log", 0x62, "BOOT 15 s: factory reset");
+    ESP_LOGW(TAG, "BOOT 15 s: factory reset");
     led_set(255, 0, 0);
     vTaskDelay(pdMS_TO_TICKS(200));
     esp_restart();

@@ -16,7 +16,6 @@
 #include "led.h"
 #include "refresh_policy.h"
 #include "sdcard.h"
-#include "sdlog.h"
 #include "usb_msc.h"
 #include "webcore.h"
 
@@ -306,17 +305,6 @@ static void led_state(int st) {
 
 void refresh_led_reset(void) { s_led = -1; }
 
-static void log_diag_once(void) {
-    static bool first = true;
-    static uint32_t last_dropped;
-    if (first) {
-        first = false;
-        ESP_LOGI(TAG, "sdlog stack high-water: %u bytes unused", (unsigned)sdlog_stack_hwm());
-    }
-    uint32_t d = sdlog_dropped();
-    if (d) { ESP_LOGW(TAG, "sdlog dropped %lu events so far (%lu new)", (unsigned long)d, (unsigned long)(d - last_dropped)); last_dropped = d; }
-}
-
 /* Takes the card away from USB, then unmounts. State first (new reads bounce), then the lock (an in-flight
  * READ10 finishes) and the mount that the callbacks use. */
 static void sd_gone(void) {
@@ -341,7 +329,6 @@ static bool sd_inserted(void) {
     usb_msc_set_volume(v);
     usb_msc_set_state(MSC_READY);
     ESP_LOGI(TAG, "SD card inserted");
-    log_diag_once();
     s_sd_ok = true;
     s_fs_ok = true;
     s_serial = sdcard_volume_serial();

@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include "api_list_core.h"
 #include "board.h"
 #include "esp_app_desc.h"
@@ -25,11 +24,9 @@ static settings_t *s_set;
 
 #define BODY_MAX 1024
 #define HELP_BUILTIN 16384
-#define DIAG_CHUNK 4096            /* well under the 16 KiB allowed per sdcard_lock hold */
 
 static char s_body[BODY_MAX];
 static char s_out[1024];
-static char s_chunk[DIAG_CHUNK];
 
 static esp_err_t s_body_rc;
 static bool read_body(httpd_req_t *req) { return web_read_body(req, s_body, sizeof s_body, "err.bad_request", &s_body_rc); }
@@ -205,50 +202,9 @@ static esp_err_t help_get(httpd_req_t *req) {
     return e;
 }
 
-/* ---- GET /api/diag?file=NAME: the .silbap logs, for field diagnosis ----
- * .silbap is unreachable from every other route on purpose (it holds the catalog and the card's
- * bookkeeping), but the logs in it are the only evidence available when a machine misbehaves and
- * the dongle is the thing under test. Serve exactly two known names, authenticated, text/plain,
- * with no directory traversal: the name must match one of the two literals. */
-static esp_err_t diag_get(httpd_req_t *req) {
-    char q[40] = "", name[24] = "";
-    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
-        httpd_query_key_value(q, "file", name, sizeof name) == ESP_OK) {
-        const char *ok = (!strcmp(name, "usb-diag.log") || !strcmp(name, "msc-writes.log")) ? name : NULL;
-        if (!ok) return web_error(req, 400, "err.bad_request");
-        char path[96];
-        snprintf(path, sizeof path, "%s/%s", SILBAP_DIR, ok);
-        long size = -1;
-        sdcard_lock();
-        struct stat st;
-        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 256 * 1024) size = (long)st.st_size;
-        sdcard_unlock();
-        httpd_resp_set_type(req, "text/plain; charset=utf-8");
-        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-        if (size < 0) return httpd_resp_send(req, "(no log yet)", HTTPD_RESP_USE_STRLEN);
-        long off = 0;
-        while (off < size) {
-            size_t got = 0;
-            sdcard_lock();                       /* reopen per chunk: a pulled card only ends the text */
-            FILE *f = fopen(path, "r");
-            if (f) {
-                if (fseek(f, off, SEEK_SET) == 0) got = fread(s_chunk, 1, sizeof s_chunk, f);
-                fclose(f);
-            }
-            sdcard_unlock();
-            if (got == 0) break;
-            if (httpd_resp_send_chunk(req, s_chunk, (ssize_t)got) != ESP_OK) return ESP_FAIL;
-            off += (long)got;
-        }
-        return httpd_resp_send_chunk(req, NULL, 0);
-    }
-    return web_error(req, 400, "err.bad_request");
-}
-
 void api_settings_register(settings_t *s) {
     s_set = s;
     web_route("/api/status", HTTP_GET, WEB_PUBLIC, status_get);
-    web_route("/api/diag", HTTP_GET, WEB_AUTH, diag_get);
     web_route("/api/help", HTTP_GET, WEB_PUBLIC, help_get);
     web_route("/api/settings", HTTP_GET, WEB_AUTH, settings_get);
     web_route("/api/settings", HTTP_POST, WEB_AUTH, settings_post);

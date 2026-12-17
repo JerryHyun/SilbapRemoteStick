@@ -36,7 +36,6 @@ void      sdcard_lock(void);    /* recursive mutex around every SD access */
 void      sdcard_unlock(void);
 /* Lock rule: every SD/VFS access takes sdcard_lock (recursive): mount/unmount/remount, the CMD13 status poll,
  * every fsops step, the refresh task's counting walk, the web's directory scans and the WebDAV file stream (one
- * short hold per readdir/stat/read chunk, never across a network send or receive). The sdlog task is the one
- * writer that relies on FatFs's own per-volume lock (FF_FS_REENTRANT=1) instead, because holding sdcard_lock
- * would stall every READ10 behind a log append. TinyUSB callbacks check the MSC state before taking the lock
+ * short hold per readdir/stat/read chunk, never across a network send or receive). The dongle keeps no logs on
+ * the card (events go to the console only), so nothing else writes the volume. TinyUSB callbacks check the MSC state before taking the lock
  * (and the diskio window again after), so a BUSY disk never makes USB wait on a long operation. */
