@@ -174,10 +174,56 @@ static void test_foreign_volume(void) {
     for (int i = 0; i < 5; i++) T_EQ_INT(s_dev[BASE + LB[i] + 10][0], 0x22 + i);
 }
 
+/* Review-4 M1: a cut leaves a valid header, then another computer changes a home sector before the next mount here.
+ * The stale group must not be written over that change: the journal is discarded (3) and the card left as it is. */
+static void cut_with_header(void) {
+    memset(s_dev, 0, sizeof s_dev);
+    for (int i = 0; i < 5; i++) sec(s_dev[BASE + LB[i]], 0x11);
+    boot(); s_writes = 0; s_cut = 5 + 1 + 2;                         /* images, header, two homes: header valid */
+    group();
+}
+static void test_changed_elsewhere(void) {
+    cut_with_header();
+    sec(s_dev[BASE + LB[3]], 0x5C);                                  /* a PC rewrote a sector the cut had not reached */
+    boot();
+    T_EQ_INT(mj_mount(), 3);
+    T_EQ_INT(s_dev[BASE + LB[3]][0], 0x5C);
+    T_EQ_INT(s_dev[BASE + LB[2]][0], 0x11);                          /* nothing of the stale group was written */
+    boot();
+    T_EQ_INT(mj_mount(), 0);                                         /* and it never comes back */
+    /* a PC change to a sector the cut had already written home: also seen */
+    cut_with_header();
+    sec(s_dev[BASE + LB[0]], 0x5C);
+    boot();
+    T_EQ_INT(mj_mount(), 3);
+    T_EQ_INT(s_dev[BASE + LB[0]][0], 0x5C);
+    /* untouched since the cut: replayed as before */
+    cut_with_header();
+    boot();
+    T_EQ_INT(mj_mount(), 1);
+    T_EQ_INT(state(), 1);
+}
+/* A replay that is itself cut has rewritten a prefix of the homes again: the next mount finishes it (the marker says
+ * the card already passed the check), at every cut and tear of the replay. */
+static void test_replay_cut_again(void) {
+    for (int tear = 0; tear <= 3; tear++)
+        for (long k = 0; k < 9; k++) {
+            cut_with_header();
+            boot(); s_writes = 0; s_cut = k; s_tear = tear;
+            (void)mj_mount();
+            boot();
+            T_CHECK(mj_mount() >= 0);
+            if (state() != 1) printf("  tear %d replay cut at %ld: state %d\n", tear, k, state());
+            T_EQ_INT(state(), 1);
+        }
+}
+
 int main(void) {
     T_RUN(test_foreign_volume);
     T_RUN(test_atomic_group);
     T_RUN(test_order);
     T_RUN(test_failed_replay_first);
+    T_RUN(test_changed_elsewhere);
+    T_RUN(test_replay_cut_again);
     T_DONE();
 }

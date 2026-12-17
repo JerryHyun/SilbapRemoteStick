@@ -100,6 +100,8 @@ static DSTATUS vol_initialize(BYTE pdrv) {
     if (r < 0) { ESP_LOGE(TAG, "metadata journal: replay failed; the volume is not mounted"); return STA_NOINIT; }
     if (r == 1) ESP_LOGW(TAG, "metadata journal: a group cut by power loss was written home");
     if (r == 2) ESP_LOGW(TAG, "metadata journal: left by a volume that was re-formatted since; discarded");
+    if (r == 3) ESP_LOGW(TAG, "metadata journal: the card was changed elsewhere after a power cut; journal discarded, "
+                              "check the card on a PC");
     return 0;
 }
 
@@ -333,7 +335,7 @@ static esp_err_t card_mount(void) {
     e = ff_diskio_get_drive(&pdrv);
     if (e != ESP_OK) { ESP_LOGE(TAG, "no free FatFs drive"); goto fail; }
     s_pdrv = pdrv;
-    if (s_vol.first_lba > MJ_LBA + MJ_CAP) {    /* the gap before the partition holds the metadata journal */
+    if (s_vol.first_lba >= MJ_LBA + MJ_SECTORS) {    /* the gap before the partition holds the metadata journal */
         mj_dev_t jd = { mj_dev_read, mj_dev_write, mj_dev_sync, NULL, s_vol.first_lba, MJ_LBA };
         mj_attach(&jd);
     } else {

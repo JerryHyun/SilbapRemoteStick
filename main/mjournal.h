@@ -25,11 +25,19 @@
  * Not covered: multi-sector writes (file data, and FatFs zeroing a new folder cluster before it links it; both are
  * written before anything points at them, so a tear there is a cut before the step), reordering of writes inside the
  * card across a completed sync, damage to sectors other than the one being written. The journal area is device
- * sectors MJ_LBA .. MJ_LBA + MJ_CAP in the 1 MiB gap before the FAT partition (card_layout.h: the partition starts at
- * LBA 2048 or later; card preparation zeroes the gap). A card moved to another computer between a cut and the next
- * mount on the stick, and changed there, can have a few metadata sectors rewritten by the replay; the window is the
- * milliseconds of one commit. A card re-formatted elsewhere in that window is recognised (the header carries the CRC of
- * the volume's boot sector) and its journal discarded.
+ * sectors MJ_LBA .. MJ_LBA + MJ_SECTORS - 1 in the 1 MiB gap before the FAT partition (card_layout.h: the partition
+ * starts at LBA 2048 or later; card preparation zeroes the gap).
+ *
+ * A card that leaves the stick with a valid header (a cut during steps 2-3) and is changed elsewhere (a PC, an older
+ * firmware) before its next mount on the stick must not get the stale group written over those changes: once a
+ * header is left, ANY later edit elsewhere is exposed, not only one made in the milliseconds of the commit (review-4
+ * M1). So the header carries the CRC-32 of each home sector as it was before the group (its pre-image), and the replay
+ * first checks that the homes look like a cut of this group: a prefix holding their images, at most one sector that
+ * is neither (the torn one), the rest holding their pre-images. Otherwise the journal is discarded (mj_mount 3) and
+ * the card stays as the other computer left it. A replay marker (the header's CRC, written before the first home
+ * write of a replay) lets a replay that is itself cut skip the check the next time. Not detected: a change elsewhere
+ * confined to the one sector the cut was writing (it looks torn); a card re-formatted elsewhere is recognised by the
+ * CRC of the volume's boot sector, which the header also carries.
  *
  * Pure C with device callbacks: the firmware binds it to the SD card (sdcard.c), the host tests to the RAM disk. All
  * calls under the SD lock (one caller at a time). */
@@ -38,6 +46,7 @@
 
 #define MJ_LBA  1024u   /* device sector of the header (card); the images follow it */
 #define MJ_CAP  24u     /* sectors per group: 12 KiB of RAM */
+#define MJ_SECTORS (MJ_CAP + 2u)   /* the area: header, MJ_CAP images, the replay marker */
 
 typedef struct {
     int (*read)(void *ctx, uint32_t lba, void *buf, uint32_t n);          /* device LBAs; 0 = ok */
@@ -57,6 +66,7 @@ int mj_read(uint32_t lba, void *buf, uint32_t n);
 int mj_write(uint32_t lba, const void *buf, uint32_t n);
 int mj_flush(void);                     /* commit the group (CTRL_SYNC, and before raw access by USB) */
 /* At mount: commit a group left in RAM, then replay a journal left on the device. 1 = a group was replayed, 0 =
- * nothing to replay, 2 = a journal of another volume (the card was re-formatted elsewhere) was discarded, -1 = the
- * device failed. */
+ * nothing to replay, 2 = a journal of another volume (the card was re-formatted elsewhere) was discarded, 3 = a
+ * journal whose home sectors were changed elsewhere since the cut was discarded (the card is left as that computer
+ * left it), -1 = the device failed. */
 int mj_mount(void);

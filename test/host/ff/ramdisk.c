@@ -44,17 +44,17 @@ rd_img_t *rd_clone(const rd_img_t *src) {
 }
 void rd_free(rd_img_t *m) { if (m) { free(m->s); free(m->h); free(m); } }
 /* The metadata journal (main/mjournal.c) sits in front of the image as it does in front of the card: its area is
- * the last MJ_CAP + 1 sectors, outside the FAT volume (GET_SECTOR_COUNT leaves them out). RD_NOJOURNAL=1 in the
+ * the last MJ_SECTORS sectors, outside the FAT volume (GET_SECTOR_COUNT leaves them out). RD_NOJOURNAL=1 in the
  * environment takes it away, to measure what it protects against. */
 static int dev_rd(void *ctx, uint32_t lba, void *b, uint32_t n);
 static int dev_wr(void *ctx, uint32_t lba, const void *b, uint32_t n);
 static int dev_sync(void *ctx) { (void)ctx; return s_dead ? -1 : 0; }
 static bool journal_on(void) { return !getenv("RD_NOJOURNAL"); }
-static uint64_t vol_sectors(const rd_img_t *m) { return journal_on() ? m->sectors - (MJ_CAP + 1) : m->sectors; }
+static uint64_t vol_sectors(const rd_img_t *m) { return journal_on() ? m->sectors - (MJ_SECTORS) : m->sectors; }
 void rd_use(rd_img_t *m) {
     s_img = m;
     if (m && journal_on()) {
-        mj_dev_t d = { dev_rd, dev_wr, dev_sync, NULL, 0, (uint32_t)(m->sectors - (MJ_CAP + 1)) };
+        mj_dev_t d = { dev_rd, dev_wr, dev_sync, NULL, 0, (uint32_t)(m->sectors - (MJ_SECTORS)) };
         mj_attach(&d);
     } else mj_detach();
 }
