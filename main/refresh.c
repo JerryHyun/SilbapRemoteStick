@@ -203,9 +203,9 @@ static void fs_broken(void) {
 /* ---- counting the volume ----
  * One depth-first walk from SD_MOUNT, with exactly the rules /api/list applies, so the header numbers and the
  * listing cannot disagree: "." and ".." are skipped, fs_hidden_name() names are skipped (the listing hides them
- * unless ?hidden=1, and the header always counts the visible ones), and anything starting with ".silbap" is
- * skipped (never exposed). That last rule is also what keeps the upload temp folder out of the count:
- * SILBAP_DIR is SD_MOUNT "/.silbap", so SILBAP_DIR "/tmp" is /sd/.silbap/tmp, and the prefix test runs at the root
+ * unless ?hidden=1, and the header always counts the visible ones), and anything starting with ".hooploop" (or the
+ * old ".silbap", which the firmware never deletes) is skipped (never exposed). That last rule is also what keeps the
+ * upload temp folder out of the count: SILBAP_DIR is SD_MOUNT "/.hooploop", so SILBAP_DIR "/tmp" is /sd/.hooploop/tmp, and the prefix test runs at the root
  * before that directory is ever opened. Verified, not assumed: the temp folder is a dot name under the root.
  *
  * The lock is taken once per entry (the readdir that finds it plus the stat that classifies it), per opendir and per
@@ -235,7 +235,7 @@ static int cnt_next(DIR *d, size_t len, char *name, size_t nsz, bool *isdir) {
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (!strncmp(e->d_name, ".silbap", 7)) continue;   /* never exposed; contains the upload tmp folder */
+        if (!strncmp(e->d_name, ".hooploop", 9) || !strncmp(e->d_name, ".silbap", 7)) continue;   /* stick folders, old and new */
         if (fs_hidden_name(e->d_name)) continue;
         size_t nl = strlen(e->d_name);
         if (nl >= nsz) continue;                           /* longer than any name the web accepts */

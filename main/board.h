@@ -10,7 +10,7 @@
 #define BOARD_BTN    0
 #define SD_MOUNT     "/sd"
 #define SD_SECTOR_SIZE 512u      /* the SD card's logical sector; the partition's too */
-#define SILBAP_DIR   SD_MOUNT "/.silbap"
+#define SILBAP_DIR   SD_MOUNT "/.hooploop"   /* the stick's hidden folder; an old .silbap folder is left alone */
 
 /* ---- ST7735 LCD (SPI2) ---- */
 #define BOARD_LCD_MOSI 3

@@ -71,7 +71,7 @@ All three transports carry the same frames.
 
 - The advertising packet carries the general-discoverable flags and the complete 128-bit service UUID.
 - The scan response carries:
-  - the complete local name `Stick XXXX`, where XXXX is the stick ID (section 6);
+  - the complete local name `HoopLoop Stick XXXX` (19 bytes; with the manufacturer data the scan response uses 28 of 31), where XXXX is the stick ID (section 6);
   - manufacturer data of 5 bytes: `FF FF` (company id 0xFFFF, the "no company" test id), protocol version (u8),
     flags (u8, bit0 = pairing window open), colour index (u8, 0..7).
 - The stick takes at most 2 connections and keeps advertising while it has fewer than 2.

@@ -11,7 +11,7 @@
 #include "store_fs.h"
 
 #ifndef FD_STICK_DIR
-#define FD_STICK_DIR ".silbap"          /* the stick's hidden folder on the card (main/fsops_esp.c SILBAP_DIR) */
+#define FD_STICK_DIR ".hooploop"         /* the stick's hidden folder on the card (main/fsops_esp.c SILBAP_DIR) */
 #endif
 
 char fd_root[256];

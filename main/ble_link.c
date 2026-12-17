@@ -37,7 +37,9 @@ static struct conn {
 } s_c[MAX_CONN];
 static uint16_t s_resp_handle;
 static uint8_t s_own_addr_type;
-static char s_name[16];
+/* "HoopLoop Stick A1B2": 19 bytes. Scan response = name AD (2 + 19) + manufacturer AD (2 + 5) = 28 of 31 bytes.
+ * The full product name "HoopLoop Remote Stick" would need 35 and does not fit. */
+static char s_name[24];
 
 static int gap_event(struct ble_gap_event *ev, void *arg);
 
@@ -317,7 +319,7 @@ void ble_link_start(void) {
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     char id[STICK_ID_LEN + 1];
     stick_id_get(id, NULL);
-    snprintf(s_name, sizeof s_name, "Stick %s", id);
+    snprintf(s_name, sizeof s_name, "HoopLoop Stick %s", id);
     ble_svc_gap_init();
     ble_svc_gatt_init();
     if (ble_gatts_count_cfg(s_svcs) != 0 || ble_gatts_add_svcs(s_svcs) != 0) {

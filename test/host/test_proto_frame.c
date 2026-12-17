@@ -63,7 +63,7 @@ static void test_paths(void) {
     T_CHECK(!pf_path_ok("", false));
     T_CHECK(!pf_path_ok("/a", false)); T_CHECK(!pf_path_ok("a/", false)); T_CHECK(!pf_path_ok("a//b", false));
     T_CHECK(!pf_path_ok("..", false)); T_CHECK(!pf_path_ok("a/../b", false)); T_CHECK(!pf_path_ok("./a", false));
-    T_CHECK(!pf_path_ok(".silbap/tmp", false)); T_CHECK(!pf_path_ok("a/.hidden", false));
+    T_CHECK(!pf_path_ok(".silbap/tmp", false)); T_CHECK(!pf_path_ok(".hooploop/tmp", false)); T_CHECK(!pf_path_ok("a/.hidden", false));
     T_CHECK(!pf_path_ok("a\\b", false)); T_CHECK(!pf_path_ok("a\tb", false));
     char p[66]; memset(p, 'a', 64); p[64] = 0; T_CHECK(pf_path_ok(p, false));
     p[64] = 'a'; p[65] = 0; T_CHECK(!pf_path_ok(p, false));
