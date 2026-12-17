@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "led.h"
 #include "refresh_policy.h"
@@ -20,6 +21,8 @@
 #include "webcore.h"
 
 static const char *TAG = "refresh";
+/* +1 after every exclusive section and every card (re)insert (refresh_generation). */
+static volatile uint32_t s_generation;
 
 /* The names the disk does not show as "content" (dot names, Windows/macOS clutter).
  * One rule for the web and the empty-card check; see fs_names.h. */
@@ -333,6 +336,7 @@ static bool sd_inserted(void) {
     s_fs_ok = true;
     s_serial = sdcard_volume_serial();
     s_last_count_ms = 0;                          /* a new volume: count it on the next tick, not after COUNT_MIN_MS */
+    s_generation++;                               /* another disk: a listing cursor from before means nothing */
     s_count_due = true;
     status_set(false, true);
     led_state(LED_GREEN);
@@ -360,6 +364,144 @@ static void replug(const char *why) {
     s_last_replug_ms = now_ms();
 }
 
+/* ---- exclusive sections: the disk-ownership gate (disk_gate.h, docs/app-link/design.md 7.1) ----
+ * A dongle-side change (web upload/delete/mkdir/rename/move today, the app later) owns the disk for its whole
+ * duration: the host is detached first, the change is made, and the host is re-attached once at the end. The
+ * detach and the re-attach are the replug above cut in two around the work: the same VBUS calls, the same hold,
+ * run on this task so nothing else ever drives VBUS. The writer's task asks (excl_call) and waits; this task decides
+ * with dg_decide() at the moment of the detach, so the quiet-window check and the detach cannot be split by a host
+ * write arriving in between ticks. While a section is open this task does nothing else (no remount, no replug, no
+ * count, no presence poll), so the writer's FatFs state is never dropped under it. */
+enum { EXCL_NONE = 0, EXCL_DETACH = 1, EXCL_ATTACH = 2 };
+static volatile int s_excl_req;               /* writer -> refresh task */
+static volatile int s_excl_res;               /* refresh task -> writer (dg_result_t) */
+static SemaphoreHandle_t s_excl_done;
+static bool s_excl_active;                    /* refresh task only */
+static uint32_t s_excl_since;                 /* refresh task only: when VBUS went off */
+static dg_writer_t s_writer;                  /* guarded by s_wmux */
+static portMUX_TYPE s_wmux = portMUX_INITIALIZER_UNLOCKED;
+
+uint32_t refresh_generation(void) { return s_generation; }
+
+static dg_result_t excl_detach(uint32_t now) {
+    dg_input_t in = {
+        .disk_ok = s_sd_ok && s_fs_ok,
+        .stick_busy = fs_inflight() != 0,     /* a WebDAV GET stream holds a FIL: a remount would break it */
+        .host_released = usb_msc_host_released(),
+        .last_host_write = usb_msc_last_write_ms(),
+    };
+    dg_result_t r = dg_decide(&in, now);
+    if (r != DG_GO) {
+        ESP_LOGI(TAG, "exclusive refused: %d (host wrote %u ms ago, released %d)", (int)r,
+                 in.last_host_write ? (unsigned)(now - in.last_host_write) : 0u, (int)in.host_released);
+        return r;
+    }
+    /* State first (a READ10 that slips in answers NOT READY), then the bus: the host sees an unplug. */
+    usb_msc_set_state(MSC_BUSY);
+    usb_msc_vbus(false);
+    s_excl_since = now_ms();
+    s_excl_active = true;
+    /* Re-read the FAT the host may have changed since the last coherency re-mount: the writer must allocate from
+     * the volume as it is now, not from FatFs's cached view. Taken under sdcard_lock, so an in-flight READ10 or
+     * WRITE10 has finished first. */
+    if (sdcard_remount() != ESP_OK) {
+        ESP_LOGW(TAG, "exclusive: re-mount failed; giving the disk back");
+        fs_broken();
+        uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
+        vTaskDelay(pdMS_TO_TICKS(hold));
+        usb_msc_set_state(MSC_READY);         /* the medium is still there; the host decides what to do with it */
+        usb_msc_vbus(true);
+        s_excl_active = false;
+        s_last_replug_ms = now_ms();
+        return DG_BUSY_STICK;
+    }
+    s_last_remount_ms = now;
+    ESP_LOGI(TAG, "exclusive: host detached for a dongle-side change");
+    return DG_GO;
+}
+
+/* Straight-line like replug(): whatever happened in the section, VBUS comes back on. FatFs has already written its
+ * FAT and directory sectors: every fsops step ends in close/unlink/rename/mkdir, each of which runs FatFs's sync_fs
+ * before returning, so the re-mount below drops a clean window. */
+static void excl_attach(void) {
+    esp_err_t e = sdcard_remount();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "exclusive: re-mount after the change failed: %s", esp_err_to_name(e));
+        if (sdcard_present()) fs_broken();
+    } else if (e == ESP_OK && !s_fs_ok) {
+        s_fs_ok = true;
+        status_set(false, s_sd_ok);
+    }
+    uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
+    uint32_t away = now_ms() - s_excl_since;
+    if (away < hold) vTaskDelay(pdMS_TO_TICKS(hold - away));   /* the host must see a real unplug */
+    usb_msc_set_state(s_sd_ok ? MSC_READY : MSC_NO_MEDIUM);
+    usb_msc_vbus(true);
+    s_excl_active = false;
+    uint32_t now = now_ms();
+    s_last_replug_ms = now;
+    s_last_remount_ms = now;
+    /* The host re-enumerates now and reads the new directory: everything up to here is shown to it, so no extra
+     * automatic replug for the change stamps the writer left behind. */
+    s_replug_seen_web_ms = s_web_activity_ms;
+    s_replug_seen_write_ms = usb_msc_last_write_ms();
+    s_count_due = true;
+    s_generation++;
+    ESP_LOGI(TAG, "exclusive: host attached again after %u ms", (unsigned)(now - s_excl_since));
+}
+
+/* Runs on the writer's task: hands one request to the refresh task and waits for its answer. */
+static dg_result_t excl_call(int req) {
+    if (!s_task || !s_excl_done) return DG_NO_DISK;
+    s_excl_req = req;
+    xTaskNotifyGive(s_task);
+    xSemaphoreTake(s_excl_done, portMAX_DELAY);   /* the refresh task always answers: at most a remount + 2 s */
+    return (dg_result_t)s_excl_res;
+}
+
+static uint32_t me(void) { return (uint32_t)(uintptr_t)xTaskGetCurrentTaskHandle(); }
+
+dg_result_t refresh_exclusive_begin(void) {
+    bool outer = false;
+    portENTER_CRITICAL(&s_wmux);
+    dg_result_t r = dg_writer_take(&s_writer, me(), &outer);
+    portEXIT_CRITICAL(&s_wmux);
+    if (r != DG_GO || !outer) return r;           /* refused, or a nested step of the same writer */
+    r = excl_call(EXCL_DETACH);
+    if (r != DG_GO) {
+        portENTER_CRITICAL(&s_wmux);
+        dg_writer_give(&s_writer, me());
+        portEXIT_CRITICAL(&s_wmux);
+    }
+    return r;
+}
+
+void refresh_exclusive_end(void) {
+    portENTER_CRITICAL(&s_wmux);
+    bool last = s_writer.owner == me() && s_writer.depth == 1;
+    portEXIT_CRITICAL(&s_wmux);
+    if (last) (void)excl_call(EXCL_ATTACH);
+    portENTER_CRITICAL(&s_wmux);
+    dg_writer_give(&s_writer, me());
+    portEXIT_CRITICAL(&s_wmux);
+}
+
+/* Refresh task only: serves a pending request. Returns true while a section is open (the tick does nothing else). */
+static bool excl_serve(uint32_t now) {
+    int req = s_excl_req;
+    if (req == EXCL_DETACH) {
+        s_excl_res = (int)excl_detach(now);
+        s_excl_req = EXCL_NONE;
+        xSemaphoreGive(s_excl_done);
+    } else if (req == EXCL_ATTACH) {
+        if (s_excl_active) excl_attach();
+        s_excl_res = (int)DG_GO;
+        s_excl_req = EXCL_NONE;
+        xSemaphoreGive(s_excl_done);
+    }
+    return s_excl_active;
+}
+
 static void refresh_task(void *arg) {
     (void)arg;
     uint32_t next_sd = now_ms();
@@ -381,6 +523,9 @@ static void refresh_task(void *arg) {
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(TICK_MS));
         uint32_t now = now_ms();
+
+        /* A writer owns the disk (exclusive section): serve its requests and touch nothing else. */
+        if (excl_serve(now)) continue;
 
         /* Coherency: FatFs caches the FAT and the directory window in the FATFS object, while the machine writes
          * the same volume as raw sectors over USB MSC. Once the bus is quiet, drop those caches by mounting the
@@ -556,5 +701,6 @@ void refresh_close_data_files(void) {
 
 void refresh_start(const settings_t *s) {
     s_set = s;                                   /* auto_refresh gates the automatic replug, read-only */
+    s_excl_done = xSemaphoreCreateBinary();      /* before the task: a writer may ask as soon as it runs */
     xTaskCreatePinnedToCore(refresh_task, "refresh", 8192, NULL, 4, &s_task, 0);
 }

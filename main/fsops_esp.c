@@ -17,6 +17,18 @@ static uint64_t free_bytes(void) {
     return e == ESP_OK ? fr : 0;
 }
 
+/* The disk gates answer in fsops terms. */
+static int claim(void) {
+    switch (refresh_exclusive_begin()) {
+    case DG_GO:          return FS_OK;
+    case DG_BUSY_HOST:   return FS_EBUSY_HOST;
+    case DG_BUSY_WRITER:
+    case DG_BUSY_STICK:  return FS_EBUSY;
+    default:             return FS_EIO;          /* DG_NO_DISK */
+    }
+}
+static void release(void) { refresh_exclusive_end(); }
+
 void fs_esp_init(void) {
     static const fs_hooks_t h = {
         .lock = sdcard_lock, .unlock = sdcard_unlock,
@@ -25,6 +37,8 @@ void fs_esp_init(void) {
         .activity = activity,
         .free_bytes = free_bytes,
         .now = timekeep_now,
+        .claim = claim,
+        .release = release,
     };
     fs_init(SD_MOUNT, SILBAP_DIR "/tmp", &h);
 }

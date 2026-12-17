@@ -9,6 +9,7 @@
 #include "tusb_console.h"
 #endif
 #include "usb_msc.h"
+#include "disk_gate.h"
 #include "netif.h"
 #include "sdcard.h"
 #include "esp_timer.h"
@@ -20,6 +21,9 @@ static card_vol_t s_vol;                          /* the host-visible window; s_
 static bool s_vol_set;
 static volatile uint32_t s_last_read_ms;
 static volatile uint32_t s_last_write_ms;
+/* What the host has said about letting go (eject, PREVENT/ALLOW) since it last enumerated: the disk gate counts an
+ * eject as "the host let go". Written from the TinyUSB task, read by the refresh task: two bools, no lock needed. */
+static dg_host_t s_host;
 static void vbus_set(bool on);
 
 esp_err_t usb_msc_start(void) {
@@ -65,6 +69,7 @@ void usb_msc_set_volume(const card_vol_t *v) {
 
 uint32_t usb_msc_last_read_ms(void) { return s_last_read_ms; }
 uint32_t usb_msc_last_write_ms(void) { return s_last_write_ms; }
+bool usb_msc_host_released(void) { return s_host.released; }
 /* Force the DWC2 controller's view of VBUS, the way robbellie/embroidery-stick does it
  * (main/app_main.c, usbd_vbus_enable): drive the three USB VBUS/session inputs from the GPIO matrix
  * constant sources instead of from a real VBUS pin. With no VBUS the controller drops off the bus
@@ -78,7 +83,10 @@ static void vbus_set(bool on) {
     esp_rom_gpio_connect_in_signal(on ? GPIO_MATRIX_CONST_ZERO_INPUT : GPIO_MATRIX_CONST_ONE_INPUT,
                                    USB_SRP_SESSEND_IN_IDX, 0);
 }
-void usb_msc_vbus(bool on) { vbus_set(on); }
+void usb_msc_vbus(bool on) {
+    if (on) dg_host_attach(&s_host);   /* the host enumerates afresh: an old eject no longer counts */
+    vbus_set(on);
+}
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vid[8], uint8_t pid[16], uint8_t rev[4]) {
     (void)lun; memcpy(vid, "Silbap  ", 8); memcpy(pid, "RemoteStick     ", 16); memcpy(rev, "1.0 ", 4);
 }
@@ -95,7 +103,12 @@ void tud_msc_capacity_cb(uint8_t lun, uint32_t *count, uint16_t *size) {
 /* The disk is writable on purpose: it is the machine's own 16 GiB FAT32 volume on the card, and a design saved
  * here has to survive the unplug. */
 bool tud_msc_is_writable_cb(uint8_t lun) { (void)lun; return true; }
-bool tud_msc_start_stop_cb(uint8_t lun, uint8_t pc, bool start, bool eject) { (void)lun; (void)pc; (void)start; (void)eject; return true; }
+/* Accepted as before; an eject (LoEj=1, Start=0) is also recorded for the disk gate as "the host let go". */
+bool tud_msc_start_stop_cb(uint8_t lun, uint8_t pc, bool start, bool eject) {
+    (void)lun; (void)pc;
+    dg_host_start_stop(&s_host, start, eject);
+    return true;
+}
 /* READ10/WRITE10 are straight sector moves on the card, shifted by the partition's first LBA: the MBR and the
  * archival partition are never exposed. Both take sdcard_lock so the web side, FatFs and the presence poll never
  * interleave a transfer with them; the callback is not re-entered while it runs. */
@@ -127,6 +140,7 @@ int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buf,
 }
 int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *buf, uint32_t n) {
     s_last_write_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    dg_host_write(&s_host);                       /* a write means the host holds the disk again */
     if (s_state != MSC_READY || !__atomic_load_n(&s_vol_set, __ATOMIC_ACQUIRE)) {
         tud_msc_set_sense(lun, SCSI_SENSE_NOT_READY, 0x04, 0x01); return -1;
     }
@@ -149,7 +163,10 @@ int32_t tud_msc_write10_cb(uint8_t lun, uint32_t lba, uint32_t offset, uint8_t *
     return (int32_t)n;
 }
 int32_t tud_msc_scsi_cb(uint8_t lun, uint8_t const cmd[16], void *buf, uint16_t n) {
-    if (cmd[0] == SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL) return 0;
+    if (cmd[0] == SCSI_CMD_PREVENT_ALLOW_MEDIUM_REMOVAL) {
+        dg_host_prevent_allow(&s_host, (cmd[4] & 0x01) != 0);   /* ALLOW after PREVENT = the host let go */
+        return 0;
+    }
     if (cmd[0] == 0x35 /* SYNCHRONIZE CACHE(10) */) return 0;
     if (cmd[0] == 0x5A /* MODE SENSE(10) */) {
         /* TinyUSB answers MODE SENSE(6) itself; (10) gets the same: an 8-byte header, no pages or block

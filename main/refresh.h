@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "settings.h"
+#include "disk_gate.h"
 typedef enum { REFRESH_CHANGED = 0, REFRESH_FORCED = 1 } refresh_kind_t;
 /* Starts the SD watcher task (core 0): presence poll, mount on insert, unmount + MSC state on removal, and the LED.
  * The disk itself is mounted by app_main before this call; there is no catalog and no rebuild any more, so this
@@ -34,3 +35,14 @@ void refresh_prepare_sd(void);
 /* Forgets the LED colour refresh last set, so its idle loop paints it again within a tick (after the web API
  * showed purple during an upload that ended without a refresh). */
 void refresh_led_reset(void);
+/* The disk-ownership gate (disk_gate.h, docs/app-link/design.md 7.1). begin: takes the writer token for the calling
+ * task and, for the outermost take, detaches the host (VBUS off, after dg_decide() said GO at that moment) and
+ * re-reads the FAT; returns DG_GO, or why not (nothing was changed then). Re-entrant for the same task. end: once
+ * per successful begin; the outermost end re-attaches the host (re-mount, the replug hold, VBUS on) and bumps the
+ * generation. Call from a task other than the refresh task, never under sdcard_lock. Blocks for the detach or
+ * the re-attach (a re-mount and at most the 500 ms hold). */
+dg_result_t refresh_exclusive_begin(void);
+void        refresh_exclusive_end(void);
+/* Changes after every exclusive section and every card (re)insert: a listing cursor from an older generation is
+ * stale. */
+uint32_t    refresh_generation(void);

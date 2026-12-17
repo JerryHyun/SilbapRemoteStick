@@ -12,6 +12,9 @@ void      usb_msc_set_state(msc_state_t s);   /* state only: the volume is set b
 void      usb_msc_set_volume(const card_vol_t *v);
 uint32_t  usb_msc_last_read_ms(void);         /* esp_timer ms of the last READ10 */
 uint32_t  usb_msc_last_write_ms(void);        /* esp_timer ms of the last WRITE10 */
+/* True when the host ejected the disk (START STOP UNIT LoEj=1 Start=0) or ALLOWed removal after PREVENTing it, and
+ * has not written or re-enumerated since: the disk gate treats it as "the host let go" (disk_gate.h). */
+bool      usb_msc_host_released(void);
 /* Drop/restore the controller's VBUS view so the host sees a real unplug and re-reads the directory
  * (see usb_msc.c). Releasing D+ alone, the old tud_disconnect() approach, is debounced away by some host
  * stacks and they never re-read. The caller must wait >= RP_REPLUG_MIN_MS between off and on. */
