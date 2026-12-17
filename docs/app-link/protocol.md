@@ -307,7 +307,7 @@ after its fields is `BAD_FRAME`.
    | name | str | the stored name |
    | original | str | the name the app asked for |
    | name changed | u8 | 1 when name ≠ original |
-   | reason | u8 | bits: 1 the name existed and " (n)" was added; 2 characters FAT cannot hold were replaced, trailing dots and spaces removed, or a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9` before the first dot, any case) given a leading `_`; 4 reserved (shortened; never set by this firmware) |
+   | reason | u8 | bits: 1 the name existed and " (n)" was added; 2 characters FAT cannot hold were replaced, trailing dots and spaces removed, or a Windows device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`, `COM¹²³`, `LPT¹²³` before the first dot, any case) given a leading `_`; 4 reserved (shortened; never set by this firmware) |
    | bytes | u32 | size on the card |
    | crc32 | u32 | CRC of the bytes read back |
 

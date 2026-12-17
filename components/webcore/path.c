@@ -73,7 +73,11 @@ static bool win_device(const char *s) {
     while (b > 0 && s[b - 1] == ' ') b--;
     static const char *three[] = { "con", "prn", "aux", "nul" };
     for (int i = 0; i < 4; i++) if (b == 3 && starts_ci(s, 3, three[i])) return true;
-    return b == 4 && (starts_ci(s, 4, "com") || starts_ci(s, 4, "lpt")) && s[3] >= '1' && s[3] <= '9';
+    if (b < 4 || !(starts_ci(s, 3, "com") || starts_ci(s, 3, "lpt"))) return false;
+    if (b == 4) return s[3] >= '1' && s[3] <= '9';
+    /* the superscript digits 1, 2, 3 (U+00B9, U+00B2, U+00B3): Windows reserves COM¹ and the like as well */
+    return b == 5 && (unsigned char)s[3] == 0xC2 &&
+           ((unsigned char)s[4] == 0xB9 || (unsigned char)s[4] == 0xB2 || (unsigned char)s[4] == 0xB3);
 }
 
 bool wc_sd_safe_name(const char *in, char *out, size_t out_sz) {

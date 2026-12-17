@@ -42,6 +42,10 @@ static void test_sd_safe_name(void) {
     T_CHECK(wc_sd_safe_name("Lpt9 .jef", o, sizeof o)); T_EQ_STR(o, "_Lpt9 .jef");
     T_CHECK(wc_sd_safe_name("CONSOLE.JEF", o, sizeof o)); T_EQ_STR(o, "CONSOLE.JEF");
     T_CHECK(wc_sd_safe_name("COM0.JEF", o, sizeof o)); T_EQ_STR(o, "COM0.JEF");
+    /* Windows reserves the superscript forms too: COM¹ COM² COM³ LPT¹ LPT² LPT³ */
+    T_CHECK(wc_sd_safe_name("COM\xc2\xb9.JEF", o, sizeof o)); T_EQ_STR(o, "_COM\xc2\xb9.JEF");
+    T_CHECK(wc_sd_safe_name("lpt\xc2\xb3", o, sizeof o)); T_EQ_STR(o, "_lpt\xc2\xb3");
+    T_CHECK(wc_sd_safe_name("COM\xc2\xb4.JEF", o, sizeof o)); T_EQ_STR(o, "COM\xc2\xb4.JEF");
     char big[400]; memset(big, 'a', 256); big[256] = 0;
     T_CHECK(!wc_sd_safe_name(big, o, sizeof o));
     T_CHECK(wc_sd_safe_name("장미.jef", o, sizeof o)); T_EQ_STR(o, "장미.jef");
