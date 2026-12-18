@@ -1,0 +1,16 @@
+{
+  "name": "HoopLoop Stick",
+  "version": "d4f3aa5",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_time": 0,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        { "path": "firmware/d4f3aa5/bootloader.bin", "offset": 0 },
+        { "path": "firmware/d4f3aa5/SilbapRemoteStick.bin", "offset": 131072 },
+        { "path": "firmware/d4f3aa5/partition-table.bin", "offset": 32768 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HoopLoop Stick</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1d1d1f; --mut:#6e6e73; --bg:#fff; --line:#d2d2d7; --acc:#0a64d6; --warn:#a15c00; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#f5f5f7; --mut:#a1a1a6; --bg:#1c1c1e; --line:#3a3a3c; --acc:#4da3ff; --warn:#ffb340; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.55 system-ui,-apple-system,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif; }
+  main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:1rem; }
+  h1 { font-size:1.35rem; margin:0; font-weight:600; }
+  .lang button { background:none; border:0; color:var(--mut); font:inherit; padding:.15rem .4rem; cursor:pointer; }
+  .lang button[aria-pressed="true"] { color:var(--fg); font-weight:600; }
+  .ver { color:var(--mut); margin:.25rem 0 1.75rem; font-size:.9rem; }
+  .need { color:var(--mut); font-size:.95rem; margin:0 0 1.5rem; }
+  ol { padding-left:1.4rem; margin:0 0 2rem; }
+  li { margin:.55rem 0; }
+  .install { margin:1.5rem 0; }
+  esp-web-install-button button { font:inherit; font-weight:600; background:var(--acc); color:#fff; border:0; border-radius:.6rem; padding:.7rem 1.4rem; cursor:pointer; }
+  esp-web-install-button { --esp-tools-button-color: var(--acc); }
+  #unsupported, #insecure { display:none; color:var(--warn); border:1px solid var(--warn); border-radius:.6rem; padding:.8rem 1rem; margin:1rem 0; }
+  details { border-top:1px solid var(--line); padding:.8rem 0; }
+  details:last-of-type { border-bottom:1px solid var(--line); }
+  summary { cursor:pointer; font-weight:600; }
+  details p { margin:.5rem 0 0; color:var(--mut); font-size:.95rem; }
+  footer { margin-top:2rem; color:var(--mut); font-size:.85rem; }
+  footer a { color:inherit; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1 data-i18n="title">HoopLoop Stick</h1>
+    <div class="lang" role="group" aria-label="Language">
+      <button type="button" data-lang="ko" aria-pressed="false">한국어</button>
+      <button type="button" data-lang="en" aria-pressed="false">English</button>
+    </div>
+  </header>
+  <p class="ver"><span data-i18n="firmware">Firmware</span> <span id="version">...</span></p>
+
+  <p class="need" data-i18n="need">You need: Chrome or Edge on Windows, macOS or Linux, and a USB cable that carries data (or plug the stick straight into the computer).</p>
+
+  <div id="unsupported" role="alert"></div>
+  <div id="insecure" role="alert"></div>
+
+  <ol>
+    <li data-i18n="s1">Hold the button on the stick while you plug it into USB. Keep holding for 2 seconds, then let go.</li>
+    <li data-i18n="s2">Press Install below, choose the new USB serial port in the list (Espressif or USB JTAG/serial), and press Connect.</li>
+    <li data-i18n="s3">Wait for "Installation complete". Then unplug the stick and plug it in again, this time without the button.</li>
+  </ol>
+
+  <div class="install">
+    <esp-web-install-button id="installer" manifest="manifest.json">
+      <button slot="activate" type="button" data-i18n="install">Install</button>
+      <span slot="unsupported"></span>
+      <span slot="not-allowed"></span>
+    </esp-web-install-button>
+  </div>
+
+  <details>
+    <summary data-i18n="erase_h">Erase option</summary>
+    <p data-i18n="erase_p">The installer offers "Erase device". Leave it off to keep the pairings, app keys and Wi-Fi settings stored on the stick. Switch it on for a clean start: all of those are removed and the stick must be paired again. Files on the memory card are never touched.</p>
+  </details>
+  <details>
+    <summary data-i18n="fail_h">If it does not work</summary>
+    <p data-i18n="fail_p1">No port in the list: the stick is not in install mode. Unplug it, hold the button, plug it in, keep holding for 2 seconds, and press Install again. Also try another cable (some only charge) and another USB port.</p>
+    <p data-i18n="fail_p2">"Failed to initialize": hold the button while pressing Install, or replug as above.</p>
+    <p data-i18n="fail_p3">Windows 7 or 8 may need a driver for the port. Windows 10 and 11, macOS and Linux need none.</p>
+    <p data-i18n="fail_p4">If the stick still shows its normal screen after the install, it was held in install mode: unplug it and plug it in without the button.</p>
+  </details>
+  <details>
+    <summary data-i18n="dlg_h">About the install window</summary>
+    <p data-i18n="dlg_p">The window that opens is in English. Install = start, Erase device = the option above, Next = continue, Close = done.</p>
+  </details>
+
+  <footer>
+    <span data-i18n="foot">The page installs the firmware directly from your browser to the stick. Nothing is uploaded and nothing is collected.</span>
+    <a href="vendor/LICENSE-esp-web-tools-Apache-2.0.txt">ESP Web Tools (Apache-2.0)</a>
+  </footer>
+</main>
+
+<script>
+const T = {
+  en: {
+    title: "HoopLoop Stick", firmware: "Firmware", install: "Install",
+    need: "You need: Chrome or Edge on Windows, macOS or Linux, and a USB cable that carries data (or plug the stick straight into the computer).",
+    s1: "Hold the button on the stick while you plug it into USB. Keep holding for 2 seconds, then let go.",
+    s2: "Press Install below, choose the new USB serial port in the list (Espressif or USB JTAG/serial), and press Connect.",
+    s3: "Wait for \"Installation complete\". Then unplug the stick and plug it in again, this time without the button.",
+    erase_h: "Erase option",
+    erase_p: "The installer offers \"Erase device\". Leave it off to keep the pairings, app keys and Wi-Fi settings stored on the stick. Switch it on for a clean start: all of those are removed and the stick must be paired again. Files on the memory card are never touched.",
+    fail_h: "If it does not work",
+    fail_p1: "No port in the list: the stick is not in install mode. Unplug it, hold the button, plug it in, keep holding for 2 seconds, and press Install again. Also try another cable (some only charge) and another USB port.",
+    fail_p2: "\"Failed to initialize\": hold the button while pressing Install, or replug as above.",
+    fail_p3: "Windows 7 or 8 may need a driver for the port. Windows 10 and 11, macOS and Linux need none.",
+    fail_p4: "If the stick still shows its normal screen after the install, it was held in install mode: unplug it and plug it in without the button.",
+    dlg_h: "About the install window",
+    dlg_p: "The window that opens is in English. Install = start, Erase device = the option above, Next = continue, Close = done.",
+    foot: "The page installs the firmware directly from your browser to the stick. Nothing is uploaded and nothing is collected.",
+    unsupported: "This browser cannot install. Open this page in Chrome or Edge on a Windows, macOS or Linux computer. Safari, Firefox, iPhone, iPad and Android do not work.",
+    insecure: "This page must be opened from https:// or from http://localhost. Opened from a file or another address, the browser blocks USB access."
+  },
+  ko: {
+    title: "HoopLoop 스틱", firmware: "펌웨어", install: "설치",
+    need: "필요한 것: Windows, macOS, Linux의 Chrome 또는 Edge, 데이터가 오가는 USB 케이블(또는 컴퓨터에 바로 꽂기).",
+    s1: "스틱의 버튼을 누른 채로 USB에 꽂아요. 2초 동안 누르고 있다가 놓아요.",
+    s2: "아래 설치를 누르고, 목록에서 새로 생긴 USB 직렬 포트(Espressif 또는 USB JTAG/serial)를 골라 연결을 눌러요.",
+    s3: "\"Installation complete\"가 나올 때까지 기다려요. 그다음 스틱을 뽑았다가 이번에는 버튼 없이 다시 꽂아요.",
+    erase_h: "지우기 옵션",
+    erase_p: "설치 창에 \"Erase device\"가 나와요. 끄면 스틱에 저장된 연결 정보, 앱 키, Wi-Fi 설정이 그대로 남아요. 켜면 모두 지워져서 처음부터 다시 연결해야 해요. 메모리 카드의 파일은 어느 쪽이든 건드리지 않아요.",
+    fail_h: "안 될 때",
+    fail_p1: "목록에 포트가 없으면 스틱이 설치 모드가 아니에요. 뽑고, 버튼을 누른 채로 꽂고, 2초 동안 누른 뒤 다시 설치를 눌러요. 케이블(충전만 되는 것이 있어요)과 USB 포트도 바꿔 보세요.",
+    fail_p2: "\"Failed to initialize\"가 나오면 설치를 누르는 동안 버튼을 누르고 있거나, 위처럼 다시 꽂아요.",
+    fail_p3: "Windows 7, 8은 포트 드라이버가 필요할 수 있어요. Windows 10, 11, macOS, Linux는 필요 없어요.",
+    fail_p4: "설치 뒤에도 스틱이 평소 화면을 보여 주지 않으면 설치 모드에 머문 거예요. 뽑았다가 버튼 없이 다시 꽂아요.",
+    dlg_h: "설치 창 안내",
+    dlg_p: "열리는 창은 영어예요. Install = 시작, Erase device = 위의 옵션, Next = 계속, Close = 끝.",
+    foot: "이 페이지는 브라우저에서 스틱으로 펌웨어를 바로 설치해요. 업로드하거나 수집하는 것은 없어요.",
+    unsupported: "이 브라우저로는 설치할 수 없어요. Windows, macOS, Linux 컴퓨터의 Chrome 또는 Edge에서 열어 주세요. Safari, Firefox, iPhone, iPad, Android에서는 안 돼요.",
+    insecure: "이 페이지는 https:// 또는 http://localhost 로 열어야 해요. 파일로 열거나 다른 주소로 열면 브라우저가 USB 접근을 막아요."
+  }
+};
+const $ = (s) => document.querySelector(s);
+function setLang(l) {
+  const d = T[l];
+  document.documentElement.lang = l;
+  document.querySelectorAll("[data-i18n]").forEach((e) => { e.textContent = d[e.dataset.i18n]; });
+  document.title = d.title;
+  document.querySelectorAll(".lang button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.lang === l)));
+  $("#unsupported").textContent = d.unsupported;
+  $("#insecure").textContent = d.insecure;
+  try { localStorage.setItem("stick-lang", l); } catch (e) {}
+}
+document.querySelectorAll(".lang button").forEach((b) => b.addEventListener("click", () => setLang(b.dataset.lang)));
+let saved = null;
+try { saved = localStorage.getItem("stick-lang"); } catch (e) {}
+setLang(saved || ((navigator.language || "en").toLowerCase().startsWith("ko") ? "ko" : "en"));
+
+fetch("manifest.json").then((r) => r.json()).then((m) => { $("#version").textContent = m.version; })
+  .catch(() => { $("#version").textContent = "?"; });
+
+if (!("serial" in navigator)) {
+  $("#unsupported").style.display = "block";
+  $("#installer").style.display = "none";
+} else if (!window.isSecureContext) {
+  $("#insecure").style.display = "block";
+}
+</script>
+<script type="module" src="vendor/esp-web-tools/install-button.js"></script>
+</body>
+</html>
