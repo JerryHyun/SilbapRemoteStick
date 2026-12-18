@@ -202,10 +202,14 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 - They cannot read the app key or the Wi-Fi password: both are set only over BLE (encrypted) or the USB cable,
   never over Wi-Fi (`WRONG_LINK`, below).
 - They cannot forge or change a frame (the HMAC tag), replay one (the per-direction counter, and a fresh session
-  key from both nonces for every connection), or open a session without a bond's key.
+  key from both nonces for every connection), or open a session without a bond's key. That includes `CARD_PREPARE`:
+  without the key they can neither send one, alter the profile, size or erase byte of one in flight, nor replay a
+  recorded one, in this session or a later one. They can only read it (and see that a format was asked), delay or
+  drop it, or reset the connection (the app then sees a failed format request).
 - They can stop the traffic (drop packets, reset the connection). The app then sees a dropped link.
-- Commands refused on Wi-Fi with `WRONG_LINK`: `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL` and
-  `CARD_PREPARE`. They need BLE or the USB cable.
+- Commands refused on Wi-Fi with `WRONG_LINK`: `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING` and `FORGET_ALL`. They
+  need BLE or the USB cable. `CARD_STATE` and `CARD_PREPARE` are allowed on an authenticated Wi-Fi session
+  (owner, 2026-12-18; the same code path as on BLE).
 - Why there is no encryption: an AEAD cipher (AES-GCM or ChaCha20-Poly1305) is small on the stick (mbedTLS is
   already linked), but the stdlib-only test client has no AES or ChaCha, and the host test harness would need
   mbedTLS built for the host. Encryption can come as a new protocol version without changing the handshake.
@@ -217,6 +221,11 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
   as mass storage + a CDC-ACM serial port (another USB product id, 0x4003 instead of 0x4002), and back to mass
   storage only when the window closes. The re-enumeration waits until the machine has not written for 3 s, so the
   serial port can show up a few seconds after the window opened, never before.
+- The cable only hands over the Wi-Fi details (owner, 2026-12-18). The commands allowed on it are exactly `HELLO`,
+  `INFO`, `APP_KEY_SET`, `WIFI_SET` and `WIFI_ENABLE`; every other command, card and file commands included, is
+  answered `WRONG_LINK`. Format and send go over Bluetooth or Wi-Fi. `INFO` carries the Wi-Fi state and the join
+  reason, so the app can read the result.
+- A stick with no bonds boots directly in the composite shape (no extra disconnect after boot).
 - Frames travel on the serial port as they are; the header's `len` delimits them.
 - The window closes for these reasons: a BLE bond completed, the setup finished (`APP_KEY_SET` was stored and the
   app closed the port), 5 minutes, a short press, a factory reset. Every command then answers `PAIRING_CLOSED` at
@@ -263,12 +272,12 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | 0x22 | SEND_COMMIT | bonded, card | xfer id (u8) | receipt (section 4.3) |
 | 0x23 | SEND_ABORT | bonded | xfer id (u8) | – |
 | 0x24 | TEST_FILE | bonded, card | folder (path or "") | as SEND_COMMIT, for `TEST.TXT` (36 bytes, `HoopLoop Stitch: this stick works.\r\n`; an older one of that size is replaced, any other `TEST.TXT` is kept and the test file is numbered `TEST (2).TXT`) |
-| 0x25 | SEND_CHUNK | bonded, card | xfer id (u8), offset (u32), bytes (at most 1019) | contiguous bytes (u32). For Wi-Fi and USB; BLE uses the Data characteristic |
+| 0x25 | SEND_CHUNK | bonded, card | xfer id (u8), offset (u32), bytes (at most 1019) | contiguous bytes (u32). For Wi-Fi; BLE uses the Data characteristic |
 | 0x30 | WIFI_SET | bonded, not Wi-Fi | SSID (str 1..32), password (str: empty for an open network, else 8..64) | – (never echoed anywhere) |
 | 0x31 | WIFI_ENABLE | bonded | on (u8) | Wi-Fi state (u8) |
 | 0x32 | APP_KEY_SET | bonded, not Wi-Fi | key (32 random bytes) | – (stored with this link's bond; on USB the one bond "USB", replaced by a new key) |
 | 0x40 | CARD_STATE | bonded | – | card state (u8), card bytes (u64), exposed bytes (u64), profile (u8) |
-| 0x41 | CARD_PREPARE | bonded, not Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE), erase (u8: 1 = the person confirmed that files may be erased) | card state (u8); `EXISTS` carries files (u32), folders (u32), flags (u8: bit0 or more, bit1 unknown contents) |
+| 0x41 | CARD_PREPARE | bonded, BLE or Wi-Fi | profile (u8: 0 FAT32 ≤4 GiB, 1 FAT16 ≤1945 MiB), confirm (u32: card size in MiB, `card bytes >> 20` from CARD_STATE), erase (u8: 1 = the person confirmed that files may be erased) | card state (u8); `EXISTS` carries files (u32), folders (u32), flags (u8: bit0 or more, bit1 unknown contents) |
 | 0x42 | READ_TEST | bonded | start (u8: 1 start, 0 ask) | result (u8: 0 waiting, 1 the machine read past the root folder, 2 not read within 60 s) |
 
 An unknown op is answered `UNSUPPORTED`, and so is a command this build lacks. A request body with bytes left over
@@ -406,7 +415,7 @@ refuses the whole batch with `BAD_PATH` and nothing is touched.
 | 4 | NOT_PAIRED | Needs an authenticated link |
 | 5 | PAIRING_CLOSED | IDENTIFY unbonded, or the USB channel, outside the window |
 | 6 | – | Retired (was LOCKED_OUT in version 1; there is no lockout). Never sent |
-| 7 | WRONG_LINK | This command is not allowed on this link (on Wi-Fi: section 3.2). Use BLE or the USB cable |
+| 7 | WRONG_LINK | This command is not allowed on this link (on Wi-Fi: section 3.2). Use BLE (or the USB cable for the commands it allows, section 3.3) |
 | 10 | BUSY_MACHINE | The machine wrote within 3 s and has not ejected. Offer a manual retry |
 | 11 | BUSY_OTHER_DEVICE | Another device is sending or changing files |
 | 12 | BUSY_STICK | The stick is busy (preparing, re-mounting) |
@@ -532,7 +541,7 @@ change; the app must show a generic "error NN, restart the stick" for a number i
 - SEND_COMMIT and TEST_FILE answer the receipt (folder, name, original, name changed, reason, bytes, crc32) instead
   of stored path, bytes, crc32, generation. The CRC is of the bytes read back from the card.
 - New codes 7 `WRONG_LINK` and 34 `READ_ONLY`; code 6 `LOCKED_OUT` is retired. No pairing lockout.
-- Wi-Fi refuses `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL`, `CARD_PREPARE`.
+- Wi-Fi refuses `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING`, `FORGET_ALL` (`CARD_PREPARE` was refused until 2026-12-18; now allowed). USB allows only `HELLO`, `INFO`, `APP_KEY_SET`, `WIFI_SET`, `WIFI_ENABLE`.
 - MOVE never overwrites (`EXISTS` per item).
 - BLE chunks and notifications are capped by the 512-byte attribute limit.
 - `VERSION` answers carry the stick's version; nonzero LIST flags (the LIST request's own field) are `BAD_FRAME`; unknown frame `flags` bits are ignored (section 2).

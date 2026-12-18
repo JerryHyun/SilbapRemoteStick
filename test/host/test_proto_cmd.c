@@ -310,12 +310,33 @@ static void test_delete_list_stat(void) {
 static void test_wifi_link_refusals(void) {
     reset();
     pc_link_t l; pc_link_init(&l, true, 0); l.kind = PC_LINK_WIFI;
-    static const uint8_t ops[] = { PC_APP_KEY_SET, PC_WIFI_SET, PC_CARD_PREPARE, PC_FORGET_ALL, PC_OPEN_PAIRING };
+    static const uint8_t ops[] = { PC_APP_KEY_SET, PC_WIFI_SET, PC_FORGET_ALL, PC_OPEN_PAIRING };
     for (size_t i = 0; i < sizeof ops; i++) { start(); T_EQ_INT(call(&l, ops[i], 0), PR_WRONG_LINK); }
     start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);                   /* everything else works on Wi-Fi */
     pc_link_t b; pc_link_init(&b, true, 0);                           /* BLE: the handler answers (UNSUPPORTED here) */
     start(); for (int i = 0; i < 32; i++) pf_put_u8(&W, 1);
     T_EQ_INT(call(&b, PC_APP_KEY_SET, 0), PR_UNSUPPORTED);
+}
+
+/* Owner, 2026-12-18: the cable hands over the Wi-Fi details only. Command x link, the changed rows: on USB every
+ * command but HELLO, INFO, APP_KEY_SET, WIFI_SET, WIFI_ENABLE is WRONG_LINK; CARD_STATE and CARD_PREPARE are not
+ * WRONG_LINK on Wi-Fi or BLE. */
+static bool win_open(void *c) { (void)c; return true; }
+static void test_link_matrix(void) {
+    reset();
+    S.window_open = win_open;
+    pc_link_t usb; pc_link_init(&usb, true, 0); usb.kind = PC_LINK_USB;
+    static const uint8_t no[] = { PC_CARD_STATE, PC_CARD_PREPARE, PC_READ_TEST, PC_LIST, PC_STAT, PC_DELETE, PC_MOVE,
+                                  PC_SEND_BEGIN, PC_SEND_STATUS, PC_SEND_COMMIT, PC_SEND_ABORT, PC_SEND_CHUNK,
+                                  PC_TEST_FILE, PC_IDENTIFY, PC_RENAME, PC_OPEN_PAIRING, PC_FORGET_ME, PC_FORGET_ALL };
+    for (size_t i = 0; i < sizeof no; i++) { start(); T_EQ_INT(call(&usb, no[i], 0), PR_WRONG_LINK); }
+    static const uint8_t yes[] = { PC_HELLO, PC_APP_KEY_SET, PC_WIFI_SET, PC_WIFI_ENABLE };
+    for (size_t i = 0; i < sizeof yes; i++) { start(); T_CHECK(call(&usb, yes[i], 0) != PR_WRONG_LINK); }
+    start(); T_EQ_INT(call(&usb, PC_INFO, 0), PR_OK);
+    pc_link_t w; pc_link_init(&w, true, 0); w.kind = PC_LINK_WIFI;
+    static const uint8_t wy[] = { PC_CARD_STATE, PC_CARD_PREPARE };
+    for (size_t i = 0; i < sizeof wy; i++) { start(); T_CHECK(call(&w, wy[i], 0) != PR_WRONG_LINK); }
+    S.window_open = NULL;
 }
 
 /* Review I9: an ATT value is at most 512 bytes, so a Data write (5-byte header + bytes) is capped at 507 data bytes
@@ -392,6 +413,6 @@ static void test_tolerance(void) {
 int main(void) {
     T_RUN(test_hello_and_auth); T_RUN(test_send); T_RUN(test_send_refusals); T_RUN(test_internal_disk); T_RUN(test_send_endings); T_RUN(test_prepare_refused_during_own_send);
     T_RUN(test_data_channel); T_RUN(test_data_channel_error_reason); T_RUN(test_delete_list_stat);
-    T_RUN(test_wifi_link_refusals); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames); T_RUN(test_tolerance);
+    T_RUN(test_wifi_link_refusals); T_RUN(test_link_matrix); T_RUN(test_ble_chunk_cap); T_RUN(test_version_and_list_frames); T_RUN(test_tolerance);
     T_DONE();
 }

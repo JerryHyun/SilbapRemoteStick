@@ -217,7 +217,7 @@ static void s_usb_app_key(void) {
     int found = 0; uint8_t p[7], key[32];
     for (int i = 0; i < PAIR_MAX_BONDS; i++) if (alc_app_key_at(i, p, key) && p[0] == BT_USB_TYPE && key[31] == 31) found++;
     T_EQ_INT(found, 1);
-    start(); T_EQ_INT(cmd(AL_LINK_USB, PC_FORGET_ME), PR_NOT_FOUND);
+    start(); T_EQ_INT(cmd(AL_LINK_USB, PC_FORGET_ME), PR_WRONG_LINK);
     fd_now += PAIR_WINDOW_MS; alc_tick();
     start(); T_EQ_INT(cmd(AL_LINK_USB, PC_INFO), PR_PAIRING_CLOSED);
 }
@@ -635,11 +635,19 @@ static void s_shape_waits_and_probe(void) {
     uint32_t pk; T_CHECK(alc_passkey_start(&pk)); alc_window_close(); T_CHECK(alc_window_is_open());
 }
 
+/* A stick with no bonds boots straight into the composite shape (usb_msc_start(applink_boot_window())): the first tick
+ * sees window and shape agree and never replugs. With bonds it boots MSC only and also stays. */
+static void s_shape_boot(void) {
+    boot(0); T_CHECK(alc_window_is_open());
+    T_EQ_INT(rp_shape(alc_window_is_open(), true, true), RP_WAIT);
+    boot(1); T_CHECK(!alc_window_is_open());
+    T_EQ_INT(rp_shape(alc_window_is_open(), false, true), RP_WAIT);
+}
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
     T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_bond_save_on_change); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
     T_RUN(s_forget_me_deauths_wifi); T_RUN(s_eviction_deauths_wifi); T_RUN(s_usb_key_replaced_deauths_wifi);
-    T_RUN(s_shape_paths); T_RUN(s_shape_waits_and_probe);
+    T_RUN(s_shape_paths); T_RUN(s_shape_waits_and_probe); T_RUN(s_shape_boot);
     T_DONE();
 }

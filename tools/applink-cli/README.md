@@ -9,7 +9,9 @@ Command-line test client for the HoopLoop Remote Stick's app link, protocol vers
 - Wi-Fi: `--host stick-xxxx.local --key-file KEY` (TCP 7301, handshake and 16-byte HMAC tag per frame).
   Frames are authenticated but **not encrypted**. Use it on a home network only.
 - USB setup channel: `--serial /dev/cu.usbmodemXXXX` (macOS) or `/dev/ttyACM0` (Linux). Opened raw with
-  `os`/`termios`, no pyserial. Needs the pairing window open on the stick.
+  `os`/`termios`, no pyserial. Needs the pairing window open on the stick. The cable carries only `hello` (HELLO +
+  INFO), `key-set` and the Wi-Fi setup; every other command answers WRONG_LINK there (owner, 2026-12-18). Files
+  go over Wi-Fi (`--host`) or the loopback.
 - Loopback: `--loopback build/host/applink_host --root DIR`. Spawns the host binary and speaks plain frames on
   its stdin/stdout. Used by the tests.
 

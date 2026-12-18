@@ -4,7 +4,7 @@
 #include "esp_err.h"
 #include "partition_card.h"
 typedef enum { MSC_NO_MEDIUM, MSC_BUSY, MSC_READY } msc_state_t;
-esp_err_t usb_msc_start(void);
+esp_err_t usb_msc_start(bool cdc);   /* cdc: boot straight into the composite shape (a stick with no bonds: its window is open) */
 void      usb_msc_set_state(msc_state_t s);   /* state only: the volume is set by usb_msc_set_volume */
 /* The sector window the host sees, copied out of v (valid until the next sdcard_unmount). NULL, or a volume with
  * zero sectors, means there is nothing to serve: the callbacks answer NOT READY. Call it after a successful

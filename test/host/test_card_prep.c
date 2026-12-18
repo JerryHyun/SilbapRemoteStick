@@ -365,6 +365,7 @@ static int frame(pc_store_t *s, pc_link_t *l, int body_len, const uint8_t *body,
     T_EQ_INT(pf_decode(resp, m, R, NULL), PR_OK);
     return R->status;
 }
+static bool win_yes(void *c) { (void)c; return true; }
 static void test_protocol(void) {
     rd_img_t *img = stick_card(0, 256ull * MIB);
     card_now(img);
@@ -385,7 +386,14 @@ static void test_protocol(void) {
     T_EQ_INT(g_writes, 0);
     b[5] = 1;
     pc_link_t w; pc_link_init(&w, true, 0); w.kind = PC_LINK_WIFI;
-    T_EQ_INT(frame(&s, &w, 6, b, &R), PR_WRONG_LINK);              /* never over Wi-Fi, erase or not */
+    /* Over Wi-Fi (owner, 2026-12-18) it is the same function as over BLE: same EXISTS body, same gate, same writes. */
+    b[5] = 0; T_EQ_INT(frame(&s, &w, 6, b, &R), PR_EXISTS);
+    T_EQ_INT(R.len, 9); T_EQ_INT(R.body[0], 3); T_EQ_INT(R.body[4], 2);
+    b[5] = 1;
+    T_EQ_INT(g_writes, 0);
+    pc_link_t u; pc_link_init(&u, true, 0); u.kind = PC_LINK_USB;
+    s.window_open = win_yes;                                       /* the setup window is open: still not the cable's job */
+    T_EQ_INT(frame(&s, &u, 6, b, &R), PR_WRONG_LINK);              /* never over the cable, erase or not */
     T_EQ_INT(g_writes, 0);
     g_gate = DG_BUSY_HOST;
     T_EQ_INT(frame(&s, &l, 6, b, &R), PR_BUSY_MACHINE);

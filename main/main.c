@@ -46,7 +46,7 @@ void app_main(void) {
         sdcard_lock(); refresh_prepare_sd(); sdcard_unlock();
         usb_msc_set_volume(sdcard_volume());
     }
-    if (usb_msc_start() != ESP_OK) {
+    if (usb_msc_start(applink_boot_window()) != ESP_OK) {
         /* No disk can be presented, but the UI lives on: the error picture, and the button task so the stick can still
          * be reset by hand (a plain `return` here used to leave a dark LCD and a red LED with nothing running). */
         ESP_LOGE(TAG, "USB start failed");

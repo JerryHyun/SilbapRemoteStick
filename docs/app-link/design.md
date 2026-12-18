@@ -253,7 +253,7 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 | 4 | NOT_PAIRED | Command needs a bonded/authenticated link |
 | 5 | PAIRING_CLOSED | IDENTIFY/pairing outside the window |
 | 6 | – | Retired in version 2 (was LOCKED_OUT; no lockout) |
-| 7 | WRONG_LINK | Not allowed on this link (key, Wi-Fi password, pairing, forget-all and card preparation on Wi-Fi) |
+| 7 | WRONG_LINK | Not allowed on this link (key, Wi-Fi password, pairing and forget-all on Wi-Fi; everything but HELLO, INFO, APP_KEY_SET, WIFI_SET, WIFI_ENABLE on the USB cable) |
 | 10 | BUSY_MACHINE | The machine wrote within the quiet window (3 s) and has not ejected. App shows a manual "다시" (never automatic) |
 | 11 | BUSY_OTHER_DEVICE | Another device holds the writer lock; body carries its platform word |
 | 12 | BUSY_STICK | The stick itself is busy (card preparation, remount, replug) |
@@ -574,10 +574,12 @@ primitive and each platform's convention), like every other confirmation in the 
 - **Second dialog**, only after the first erase action: says this cannot be undone. Same buttons, erase action
   destructive. Only after its OK does the app send CARD_PREPARE again, with erase = 1 and the same profile and
   size. Cancelling at either dialog sends nothing and the card is untouched.
+- **Where it is offered:** the format entry is offered on Bluetooth and on Wi-Fi, never over the USB cable (owner,
+  2026-12-18; the cable only hands over the Wi-Fi details). Same two dialogs and same commands on both links.
 - **No Undo, anywhere.** The app offers none after the format.
 - **After OK:** show progress while the stick works (the machine loses the disk meanwhile), then the READ_TEST flow.
   Errors: `BUSY_MACHINE` (manual retry), `BUSY_OTHER_DEVICE`, `BUSY_STICK`, `CARD_ERROR` (the card may now need
-  preparing again; offer it again), `WRONG_LINK` (use Bluetooth or the cable), `BAD_FRAME` (the size shown was out
+  preparing again; offer it again), `WRONG_LINK` (the cable never formats: use Bluetooth or Wi-Fi), `BAD_FRAME` (the size shown was out
   of date: refresh CARD_STATE and ask again from the first dialog).
 - The stick's button never formats and never touches the card's files; factory reset keeps files and format.
 
@@ -817,14 +819,12 @@ machine accepts beyond these: not documented: ask). Before step 1, write down th
 each card, and keep a copy of each design on the PC.
 
 **What sends files.** Steps 3, 4, 5, 8, 9 and 10 need something that sends a design to the stick: the HoopLoop Stitch
-app (whether it already has the stick link: not documented in this repo: ask), or the repo's CLI,
-`tools/applink-cli/applink_cli.py`, over the USB cable. The CLI path needs the USB-setup build (below), the stick
-plugged into the PC (not the machine), and the setup window open (a stick with no bonds starts in it; otherwise hold the
-button for 2 s). Examples (the port name is the PC's: macOS `/dev/cu.usbmodemXXXX`, Linux `/dev/ttyACM0`):
-`python3 tools/applink-cli/applink_cli.py --serial PORT hello`,
-`... --serial PORT send ROSE.JEF --on-conflict replace`, `... --serial PORT check EMB/Embf/ROSE.JEF --size N`.
-The CLI has no card preparation, no Wi-Fi setup, no Bluetooth and no log: it covers only the cable path. Steps 7, 11
-and 12 therefore need the app; if the app cannot do them yet, leave them out.
+app over Bluetooth or Wi-Fi (whether it already has the stick link: not documented in this repo: ask). The USB cable
+does not carry files or the card commands any more (owner, 2026-12-18): it only hands over the Wi-Fi details
+(`HELLO`, `INFO`, `APP_KEY_SET`, `WIFI_SET`, `WIFI_ENABLE`; everything else answers `WRONG_LINK`), so the repo's CLI
+`tools/applink-cli/applink_cli.py --serial PORT` can do `hello` and the setup commands only. Step 7 (format) is done from
+the app over Bluetooth, and once over Wi-Fi. Steps 7, 11 and 12 need the app; if the app cannot do them yet, leave them
+out.
 
 **Builds.** Default: `idf.py build` (steps 1 to 10 on the machine). The CLI uses the same build: press the button 2 s (or boot a stick with no bonds) and the serial port appears, until the window closes. Dev: the same with `sdkconfig.defaults.dev` and `build-dev` (a serial
 log port, step 11 only; it cannot carry the CLI). Do not put the dev build in the MC100E (its serial port is always
@@ -881,7 +881,7 @@ Put a card in the stick before each step; use the default build unless a step sa
 2. **Machine listing.** Do: plug the stick into the MC100E and open its USB list. Pass: EMB/Embf and all designs are
    listed; no `.hooploop` and no `~HL` file. Fail: a design missing, an extra `.hooploop` or `~HL` file, or the machine
    cannot read the disk.
-3. **20 sends** (10 over Wi-Fi and 10 over BLE with the app, or 20 over the CLI cable path): new, replace, and the same
+3. **20 sends** (10 over Wi-Fi and 10 over BLE with the app): new, replace, and the same
    name again. Time one 300 KB send with a phone and write it down (no limit is documented). Pass: the LCD shows the
    card with an arrow and a percent, then a check; every design opens on the machine; a replaced design shows the new
    stitches; the same name gives the numbered copy. Fail: a cross in a ring, a design that does not open, or the wrong
@@ -955,7 +955,7 @@ report; the wire changes are in `protocol.md` section 9.
 | Receiving | The name is made FAT-safe before the EXISTS check; `EMB/Embf` is created on demand inside the detach; the file is closed, read back and CRC-checked before the rename; the receipt says folder, stored name, asked name, whether and why it changed, size, CRC; only new bytes keep a transfer alive |
 | Pairing | No lockout; a fresh code per attempt; LRU eviction only after success; SC only, MITM required; the stick starts encryption for known peers |
 | Links | Link events carry a generation so a late event from an old connection cannot touch a new one; FORGET_ME runs after its response is sent; BLE chunks respect the 512-byte attribute limit; unencrypted frames over 96 bytes are dropped |
-| Wi-Fi | Key, Wi-Fi password, pairing, forget-all and card preparation are refused (`WRONG_LINK`); 2 s send timeout; smaller buffers; frames are authenticated, not encrypted (`protocol.md` 3.2 says what that exposes and why there is no AEAD) |
+| Wi-Fi | Key, Wi-Fi password, pairing and forget-all are refused (`WRONG_LINK`); card preparation is allowed on an authenticated session (tag, counter, session key); 2 s send timeout; smaller buffers; frames are authenticated, not encrypted (`protocol.md` 3.2 says what that exposes and why there is no AEAD) |
 | Card errors | A write-protected card answers `READ_ONLY`; DELETE and MOVE give a code per item; MOVE never overwrites |
 | READ_TEST | Counts only reads past the root's first cluster, 3 s after the start |
 | Settings | The old web build's NVS keys (a plain-text Wi-Fi password among them) are erased at boot |

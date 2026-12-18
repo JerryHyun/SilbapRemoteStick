@@ -63,7 +63,7 @@ static tinyusb_config_t s_cfg;                    /* strings and flags, kept for
 static bool s_cdc_on;                             /* the shape the host was last shown */
 static bool s_want_cdc;                           /* the shape the next VBUS-off cycle brings back */
 
-esp_err_t usb_msc_start(void) {
+esp_err_t usb_msc_start(bool cdc) {
     /* Same string table as esp_tinyusb's default (usb_descriptors.c), with the serial = base MAC in hex.
      * The pointers are copied at install time but the strings must outlive the call: static. */
     static char serial[13];
@@ -78,6 +78,7 @@ esp_err_t usb_msc_start(void) {
     strs[STR_CDC] = CONFIG_TINYUSB_DESC_CDC_STRING;
     s_cfg.string_descriptor = strs;
     s_cfg.string_descriptor_count = STR_CDC + 1;
+    s_want_cdc = cdc;
 #if CONFIG_SILBAP_DEV_CDC
     s_want_cdc = true;                                    /* the development console needs its CDC port always */
 #endif
@@ -94,6 +95,7 @@ esp_err_t usb_msc_start(void) {
     e = esp_tusb_init_console(TINYUSB_CDC_ACM_0);
 #else
     e = usb_setup_init();                                 /* inert until a composite shape is enumerated */
+    usb_setup_shape(s_cdc_on);
 #endif
     return e;
 }

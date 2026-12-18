@@ -34,6 +34,7 @@ bool applink_data(int link, const uint8_t *data, size_t n);
 void     applink_window_open(void);                 /* BOOT 2 s, OPEN_PAIRING, FORGET_ALL, first boot */
 void     applink_window_close(void);                /* short press, USB setup done, factory reset */
 bool     applink_window_is_open(void);
+bool     applink_boot_window(void);                 /* before applink_start: no bonds stored, so the window opens at boot (D7) */
 bool     applink_passkey_start(uint32_t *passkey);  /* a central starts pairing: false = refuse it */
 void     applink_passkey_result(bool ok, const uint8_t peer[7], const char *platform);   /* ok: authenticated + bonded */
 /* NimBLE's bond store overflowed while persisting a pairing that passed its passkey: evict the LRU BLE bond.

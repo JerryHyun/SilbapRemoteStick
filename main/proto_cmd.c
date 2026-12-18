@@ -363,11 +363,16 @@ size_t pc_handle(const pc_store_t *s, pc_link_t *l, const uint8_t *req, size_t n
     if (rc == PR_OK && f.op != PC_HELLO && !l->authed && !(f.op == PC_IDENTIFY && window))
         rc = f.op == PC_IDENTIFY ? PR_PAIRING_CLOSED : PR_NOT_PAIRED;
     if (rc == PR_OK && l->kind == PC_LINK_USB && !window) rc = PR_PAIRING_CLOSED;   /* the cable channel: window only */
-    /* Wi-Fi frames are authenticated, not encrypted: a new app key or Wi-Fi password would cross the LAN in clear, and
-     * the commands that wipe or hand out the stick need the physical or encrypted link (review C1, protocol.md 3.2). */
+    /* The cable only hands over the Wi-Fi details (owner, 2026-12-18): what setup needs to finish and to read the join
+     * state. Card commands and every file command go over Bluetooth or Wi-Fi. */
+    if (rc == PR_OK && l->kind == PC_LINK_USB && f.op != PC_HELLO && f.op != PC_INFO && f.op != PC_APP_KEY_SET &&
+        f.op != PC_WIFI_SET && f.op != PC_WIFI_ENABLE)
+        rc = PR_WRONG_LINK;
+    /* Wi-Fi frames are authenticated (per-frame HMAC tag, counters, per-session key: wifi_session.h), not encrypted: a
+     * new app key or Wi-Fi password would cross the LAN in clear, so those need the physical or encrypted link
+     * (review C1, protocol.md 3.2). CARD_PREPARE is allowed: a forged or replayed frame cannot pass the tag. */
     if (rc == PR_OK && l->kind == PC_LINK_WIFI &&
-        (f.op == PC_APP_KEY_SET || f.op == PC_WIFI_SET || f.op == PC_CARD_PREPARE || f.op == PC_FORGET_ALL ||
-         f.op == PC_OPEN_PAIRING))
+        (f.op == PC_APP_KEY_SET || f.op == PC_WIFI_SET || f.op == PC_FORGET_ALL || f.op == PC_OPEN_PAIRING))
         rc = PR_WRONG_LINK;
     bool file_op = f.op == PC_LIST || f.op == PC_STAT || f.op == PC_DELETE || f.op == PC_MOVE ||
                    f.op == PC_SEND_BEGIN || f.op == PC_SEND_CHUNK || f.op == PC_SEND_COMMIT || f.op == PC_TEST_FILE;

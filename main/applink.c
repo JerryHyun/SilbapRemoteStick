@@ -99,7 +99,22 @@ static const alc_env_t ENV = {
 /* ---- window and bonds, shared with the BLE glue ---- */
 void applink_window_open(void) { alc_window_open(); ESP_LOGI(TAG, "pairing window open (5 min)"); }
 void applink_window_close(void) { alc_window_close(); ESP_LOGI(TAG, "pairing window closed"); }
-bool applink_window_is_open(void) { return alc_window_is_open(); }
+static volatile bool s_core_up;                  /* alc_init has run */
+static bool s_boot_open;                         /* applink_boot_window()'s answer, for refresh.c before alc_init */
+bool applink_boot_window(void) {
+    static bond_table_t t;
+    nvs_handle_t h;
+    size_t sz = sizeof t;
+    bt_init(&t);
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_blob(h, "bonds", &t, &sz) != ESP_OK || sz != sizeof t) bt_init(&t);
+        nvs_close(h);
+    }
+    s_boot_open = bt_count(&t) == 0;             /* the same rule as alc_init */
+    return s_boot_open;
+}
+/* refresh_start() runs before applink_start(): until then the core does not exist and the boot answer stands. */
+bool applink_window_is_open(void) { return s_core_up ? alc_window_is_open() : s_boot_open; }
 bool applink_passkey_start(uint32_t *passkey) { return alc_passkey_start(passkey); }
 void applink_passkey_result(bool ok, const uint8_t peer[7], const char *platform) {
     alc_passkey_result(ok, peer, platform);
@@ -266,6 +281,7 @@ void applink_start(void) {
     s_store.stick_id = s_id;
     s_store.colour = s_colour;
     alc_init(&ENV, &s_store, &bonds, name);
+    s_core_up = true;
     applink_dev_services(&s_store);              /* Wi-Fi, card preparation: filled by their modules */
     s_store.card_state = applink_dev_card_state();
     ESP_LOGI(TAG, "stick %s, colour %u, %d bonds", s_id, (unsigned)s_colour, alc_bond_count());
