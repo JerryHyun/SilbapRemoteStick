@@ -140,17 +140,20 @@ static void vbus_set(bool on) {
                                    USB_SRP_SESSEND_IN_IDX, 0);
 }
 void usb_msc_vbus(bool on) {
-    if (on) dg_host_attach(&s_host);   /* the host enumerates afresh: an old eject no longer counts */
-    vbus_set(on);
-    /* The bus is down: the one moment the descriptors may change (the host reads them again on the next enumeration).
-     * The USB link follows the shape, so no session outlives the CDC interface it ran on. */
-    if (!on && s_want_cdc != s_cdc_on) {
-        s_cfg.device_descriptor = s_want_cdc ? &DEV_COMBO : &DEV_MSC;
-        s_cfg.configuration_descriptor = s_want_cdc ? CFG_COMBO : CFG_MSC;
-        if (tinyusb_set_descriptors(&s_cfg) == ESP_OK) s_cdc_on = s_want_cdc;
-        else ESP_LOGE("usb_msc", "descriptor switch failed: the shape stays");
-        usb_setup_shape(s_cdc_on);
+    if (on) {
+        dg_host_attach(&s_host);   /* the host enumerates afresh: an old eject no longer counts */
+        /* Just before the bus comes back, after the hold: no control request of the old enumeration is still in
+         * flight, so none can read the descriptors while they are rewritten. The USB link follows the shape, so no
+         * session outlives the CDC interface it ran on. */
+        if (s_want_cdc != s_cdc_on) {
+            s_cfg.device_descriptor = s_want_cdc ? &DEV_COMBO : &DEV_MSC;
+            s_cfg.configuration_descriptor = s_want_cdc ? CFG_COMBO : CFG_MSC;
+            if (tinyusb_set_descriptors(&s_cfg) == ESP_OK) s_cdc_on = s_want_cdc;
+            else ESP_LOGE("usb_msc", "descriptor switch failed: the shape stays");
+        }
     }
+    usb_setup_shape(s_cdc_on);     /* any bus cycle: a half-received frame is gone, leaving the composite ends the link */
+    vbus_set(on);
 }
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vid[8], uint8_t pid[16], uint8_t rev[4]) {
     (void)lun; memcpy(vid, "Silbap  ", 8); memcpy(pid, "RemoteStick     ", 16); memcpy(rev, "1.0 ", 4);

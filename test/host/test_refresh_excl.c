@@ -49,14 +49,15 @@ void usb_msc_set_state(msc_state_t s) { L(s == MSC_READY ? "st:READY" : s == MSC
 void usb_msc_set_volume(const card_vol_t *v) { L(v ? "vol" : "vol:null"); }
 void usb_msc_media_changed(void) { L("media_changed"); }
 /* D7: the shape follows the pairing window; not logged (the sequences below are about the bus) */
-static bool g_window, g_want_cdc;
+static bool g_window, g_want_cdc, g_cdc;
 bool applink_window_is_open(void) { return g_window; }
 bool usb_msc_set_shape(bool cdc) { g_want_cdc = cdc; return cdc; }
-bool usb_msc_cdc_on(void) { return false; }
+bool usb_msc_cdc_on(void) { return g_cdc; }
 void usb_msc_vbus(bool on) {
     L(on ? "vbus1" : "vbus0");
     if (on) g_vbus_on_at = g_now_ms; else g_vbus_off_at = g_now_ms;
     g_vbus_on_state = on;
+    if (on) g_cdc = g_want_cdc;                        /* the descriptor swap, just before the bus comes back */
 }
 esp_err_t sdcard_mount(void) { L("mount"); return g_mount_ok ? ESP_OK : ESP_FAIL; }
 void sdcard_unmount(void) { L("unmount"); }
@@ -111,6 +112,7 @@ static void reset(void) {
     log_clear();
     g_now_ms = 100000; g_vbus_off_at = g_vbus_on_at = 0; g_vbus_on_state = true;
     g_last_write = g_last_read = g_read_burst = g_inflight = 0;
+    g_window = g_want_cdc = g_cdc = false;
     g_released = false; g_present = true; g_mount_ok = true; g_vol_null = false; g_serial = SERIAL_A;
     g_remount_n = g_remount_i = 0; g_starved = 0;
     g_cur = &g_writer_a;
@@ -217,6 +219,31 @@ static void test_shape_rides_the_detach(void) {
     T_EQ_INT(refresh_exclusive_begin(), DG_GO);
     T_CHECK(!g_want_cdc);                              /* window closed: MSC only */
     refresh_exclusive_end();
+}
+/* The per-tick shape switch (refresh.c shape_tick): window open -> composite is scheduled and applied under the gate;
+ * window closed -> MSC only; gate closed -> nothing until it opens; no mismatch -> nothing; and the one replug also
+ * serves a pending forced refresh. */
+static void test_shape_tick(void) {
+    reset();
+    shape_tick(g_now_ms);
+    LOG_IS(""); T_CHECK(!g_cdc);                       /* no mismatch: no disconnect */
+    g_window = true; g_last_write = g_now_ms - 500;    /* the machine wrote 0.5 s ago: the gate says wait */
+    shape_tick(g_now_ms);
+    LOG_IS(""); T_CHECK(!g_cdc);
+    g_now_ms += 3000;                                  /* quiet for 3 s: the gate opens */
+    shape_tick(g_now_ms);
+    LOG_IS("vbus0 delay:500 vbus1"); T_CHECK(g_cdc);    /* one disconnect, composite back */
+    log_clear();
+    shape_tick(g_now_ms);
+    LOG_IS("");                                        /* applied: nothing more */
+    g_window = false; g_last_read = g_read_burst = g_now_ms - 100; log_clear();    /* closing while the host reads: wait */
+    shape_tick(g_now_ms);
+    LOG_IS(""); T_CHECK(g_cdc);
+    g_now_ms += 1500;
+    s_forced_req_ms = g_now_ms;                        /* a short press: forced refresh pending as well */
+    shape_tick(g_now_ms);
+    T_CHECK(!g_cdc); T_EQ_INT(s_forced_req_ms, 0);     /* MSC only again, and the forced request is served by it */
+    T_EQ_INT(strstr(g_log, "vbus0") != NULL, 1);
 }
 static void test_nested(void) {
     reset();
@@ -452,6 +479,7 @@ static void test_prep_counts_the_card(void) {
 int main(void) {
     T_RUN(test_prep_counts_the_card);
     T_RUN(test_shape_rides_the_detach);
+    T_RUN(test_shape_tick);
     T_RUN(test_begin_host_busy);
     T_RUN(test_begin_end_quiet);
     T_RUN(test_nested);

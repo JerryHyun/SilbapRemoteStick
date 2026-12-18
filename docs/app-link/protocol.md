@@ -208,7 +208,7 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
   drop it, or reset the connection (the app then sees a failed format request).
 - They can stop the traffic (drop packets, reset the connection). The app then sees a dropped link.
 - Commands refused on Wi-Fi with `WRONG_LINK`: `APP_KEY_SET`, `WIFI_SET`, `OPEN_PAIRING` and `FORGET_ALL`. They
-  need BLE or the USB cable. `CARD_STATE` and `CARD_PREPARE` are allowed on an authenticated Wi-Fi session
+  need BLE (`APP_KEY_SET` and `WIFI_SET` also work on the USB cable). `CARD_STATE` and `CARD_PREPARE` are allowed on an authenticated Wi-Fi session
   (owner, 2026-12-18; the same code path as on BLE).
 - Why there is no encryption: an AEAD cipher (AES-GCM or ChaCha20-Poly1305) is small on the stick (mbedTLS is
   already linked), but the stdlib-only test client has no AES or ChaCha, and the host test harness would need
@@ -226,6 +226,12 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
   answered `WRONG_LINK`. Format and send go over Bluetooth or Wi-Fi. `INFO` carries the Wi-Fi state and the join
   reason, so the app can read the result.
 - A stick with no bonds boots directly in the composite shape (no extra disconnect after boot).
+- The serial port can drop and come back inside the window. Any other replug (a send from the phone, a card swap,
+  the machine-write refresh, a short press) takes the stick off the bus for at least 500 ms and it enumerates as
+  composite again. The stick keeps the USB session (it sees no DTR change), so after the port returns the app reopens
+  it and carries on with the next command; a reply that was in flight is lost, so ask again (HELLO is safe at any
+  time). A half-received frame is dropped at every such cycle. Only closing the window, or DTR dropping, ends the
+  session.
 - Frames travel on the serial port as they are; the header's `len` delimits them.
 - The window closes for these reasons: a BLE bond completed, the setup finished (`APP_KEY_SET` was stored and the
   app closed the port), 5 minutes, a short press, a factory reset. Every command then answers `PAIRING_CLOSED` at
@@ -257,12 +263,12 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | op | Name | Auth | Request body | Response body |
 |---|---|---|---|---|
 | 0x01 | HELLO | open | min version (u8), max version (u8), app caps (u32), platform word (str ≤32, e.g. "iPad"; never a person's name). No common version: `VERSION` with the stick's version (u8) | version (u8), stick caps (u32, bit0 = this document), firmware version (str), stick ID (str, 4), colour (u8), name (str ≤16), window open (u8) |
-| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online), Wi-Fi reason (u8, trailing: why the last join failed: 0 none or unknown, 1 wrong password, 2 network not found, 3 other; 0 while online) |
+| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online), Wi-Fi reason (u8, trailing: why the last join failed: 0 none or unknown, 1 wrong password or the network's security does not fit, 2 network not found, 3 other; 0 while online) |
 | 0x03 | IDENTIFY | window | – | – (3 s: LCD alternating every 0.5 s between the stick's colour with its ID and the ID on black, LED blinking 2 Hz in the colour) |
 | 0x04 | RENAME | bonded | name (str ≤16) | – |
-| 0x05 | OPEN_PAIRING | bonded, not Wi-Fi | – | seconds left (u16) |
+| 0x05 | OPEN_PAIRING | bonded, BLE only | – | seconds left (u16) |
 | 0x06 | FORGET_ME | bonded | – | – (this device's bond is deleted after the response is sent; every other open session of that bond, such as Wi-Fi, stops being authenticated then, and so does one whose bond a new pairing evicts) |
-| 0x07 | FORGET_ALL | bonded, not Wi-Fi | – | – (all bonds deleted, window opened; files and name kept) |
+| 0x07 | FORGET_ALL | bonded, BLE only | – | – (all bonds deleted, window opened; files and name kept) |
 | 0x10 | LIST | bonded, card | folder (path or ""), cursor (8 bytes, zeros = start), flags (u8, 0) | generation (u32), entries in folder (u32), next cursor (8 bytes, zeros = end), count (u8 ≤16), count × {name (str), size (u32), kind (u8: 0 file, 1 folder)}. Flags other than 0, or a bad cursor length: `BAD_FRAME` |
 | 0x11 | STAT | bonded, card | path | exists (u8), size (u32), generation (u32). Read only: never detaches the disk |
 | 0x12 | DELETE | bonded, card | count (u8, 1..32), count × path | generation (u32), free bytes (u64), count × result (u8, section 4.5) |

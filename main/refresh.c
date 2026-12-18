@@ -395,6 +395,17 @@ static dg_input_t gate_input(bool disk_ok) {
     };
 }
 
+/* Pairing window opened or closed: the CDC setup channel comes or goes with one replug, when the gate agrees (no card
+ * needed: the machine may see no medium and still need the shape). That replug also serves a pending forced refresh
+ * (a short press closes the window and asks for one): one disconnect, not two. */
+static void shape_tick(uint32_t now) {
+    dg_input_t gi = gate_input(true);
+    bool want = usb_msc_set_shape(applink_window_is_open());
+    if (rp_shape(want, usb_msc_cdc_on(), dg_decide(&gi, now) == DG_GO) != RP_RUN) return;
+    __atomic_store_n(&s_forced_req_ms, 0, __ATOMIC_RELEASE);
+    replug(want ? "window open" : "window closed");
+}
+
 static dg_result_t excl_detach(uint32_t now, bool prep) {
     dg_input_t in = gate_input(prep ? s_sd_ok : s_sd_ok && s_fs_ok);
     dg_result_t r = dg_decide(&in, now);
@@ -559,11 +570,7 @@ static void refresh_task(void *arg) {
 
         /* Pairing window opened or closed: the CDC setup channel comes or goes with one replug, when the gate agrees
          * (no card needed: the machine may see no medium and still need the shape). */
-        {
-            dg_input_t gi = gate_input(true);
-            bool want = usb_msc_set_shape(applink_window_is_open());
-            if (rp_shape(want, usb_msc_cdc_on(), dg_decide(&gi, now) == DG_GO) == RP_RUN) replug(want ? "window open" : "window closed");
-        }
+        shape_tick(now);
 
         /* Coherency: FatFs caches the FAT and the directory window in the FATFS object, while the machine writes
          * the same volume as raw sectors over USB MSC. Once the bus is quiet, drop those caches by mounting the

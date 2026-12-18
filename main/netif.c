@@ -67,7 +67,8 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
         esp_timer_stop(s_dhcp);
         switch (((wifi_event_sta_disconnected_t *)data)->reason) {
         case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT:
-        case WIFI_REASON_MIC_FAILURE: s_fail_reason = 1; break;
+        case WIFI_REASON_MIC_FAILURE: case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY:
+        case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD: s_fail_reason = 1; break;   /* the network is there, the security does not fit */
         case WIFI_REASON_NO_AP_FOUND: s_fail_reason = 2; break;
         default: s_fail_reason = 3; break;
         }
@@ -171,6 +172,7 @@ uint8_t net_app_enable(bool on) {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, "wifi_on", on); nvs_commit(h); nvs_close(h); }
     s_on = on;
+    s_fail_reason = 0;                           /* a new run: the old reason is not shown until the next failure */
     wifi_run(on);
     return (uint8_t)net_state();
 }

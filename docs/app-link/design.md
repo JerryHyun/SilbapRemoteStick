@@ -290,7 +290,7 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
   under its name.
 - Card writes: chunks go straight to a temp file on the card while the disk is detached (section 5.8). Writes are
   gathered into 16 KiB blocks (as `fsops` does today) so a slow card is not hit per BLE packet.
-- USB setup channel and Wi-Fi: the same frames with a length prefix on a byte stream (CDC-ACM; TCP). File data
+- USB setup channel and Wi-Fi: the same frames on a byte stream (CDC-ACM; TCP; the header's `len` delimits them). File data
   uses SEND_CHUNK as a frame op (0x25, body = xfer id + offset + bytes, up to 1019 bytes) because those transports
   have no separate characteristic. Same acks. As built, frames go on the stream as they are (no length prefix).
 
@@ -304,8 +304,8 @@ than the profile), 7 FS_BROKEN. Everything except OK maps to `CARD_NEEDS_PREP` o
 | Transport | When | Carries | Authentication |
 |---|---|---|---|
 | BLE GATT | Always on (advertising), stage 4 | Command, response (notify), data characteristics in one 128-bit service; an open INFO-style read is HELLO only | LE Secure Connections, passkey shown on the LCD, IO capability DisplayOnly (MITM protection). Command/data characteristics require an encrypted, authenticated link |
-| USB setup channel | Only during the "연결 받기" window, stage 6 | CDC-ACM interface beside MSC (driverless on Windows 10+, macOS, Linux), frames with a length prefix | The window itself (physical access: the button or a stick with no bonds). Pairing over USB stores an app key (APP_KEY_SET) instead of a BLE bond |
-| Wi-Fi | Off by default; only after WIFI_ENABLE from a bonded device, stage 6 | TCP on the local network, frames with a length prefix, mDNS name `stick-<id>` | Session handshake with a paired device's app key: app sends device id + nonce, stick sends nonce, both prove the key with HMAC-SHA-256; frames then carry a truncated HMAC (or AES-CCM if the review prefers). Connections from non-local addresses are refused |
+| USB setup channel | Only during the "연결 받기" window, stage 6 | CDC-ACM interface beside MSC (driverless on Windows 10+, macOS, Linux), plain frames (the header's `len` delimits them) | The window itself (physical access: the button or a stick with no bonds). Pairing over USB stores an app key (APP_KEY_SET) instead of a BLE bond |
+| Wi-Fi | Off by default; only after WIFI_ENABLE from a bonded device, stage 6 | TCP on the local network, plain frames (the header's `len` delimits them) plus a 16-byte tag, mDNS name `stick-<id>` | Session handshake with a paired device's app key: app sends device id + nonce, stick sends nonce, both prove the key with HMAC-SHA-256; frames then carry a truncated HMAC (or AES-CCM if the review prefers). Connections from non-local addresses are refused |
 
 The Wi-Fi transport exists so a desktop without Bluetooth can send fast after a one-time USB setup; on phones BLE
 is enough.
