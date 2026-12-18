@@ -1,0 +1,28 @@
+# Publishes flasher/ to GitHub Pages. Does nothing until Pages is switched on (see flasher/README.md).
+name: Pages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["flasher/**"]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: flasher
+      - id: deployment
+        uses: actions/deploy-pages@v4
