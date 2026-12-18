@@ -218,11 +218,13 @@ static proto_result_t svc_wifi_set(void *c, const char *ssid, const char *pw) {
 }
 static uint8_t svc_wifi_enable(void *c, bool on) { (void)c; return net_app_enable(on); }
 static uint8_t svc_wifi_state(void *c) { (void)c; return (uint8_t)net_state(); }
+static uint8_t svc_wifi_reason(void *c) { (void)c; return net_fail_reason(); }
 
 void wifi_link_services(pc_store_t *s) {
     s->wifi_set = svc_wifi_set;
     s->wifi_enable = svc_wifi_enable;
     s->wifi_state = svc_wifi_state;
+    s->wifi_reason = svc_wifi_reason;
 }
 
 void wifi_link_start(void) {

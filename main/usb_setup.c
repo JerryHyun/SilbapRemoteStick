@@ -1,11 +1,9 @@
-/* USB setup channel (design D6, 5.7): the app protocol over a CDC-ACM interface beside mass storage, for a PC
- * without Bluetooth. Built only with CONFIG_SILBAP_USB_SETUP (default off): a composite MSC + CDC device has not
- * been tried on the embroidery machines, and the proven MSC-only device is the default until it has. When built,
- * the interface is always enumerated, but the protocol answers only while the pairing window is open
- * (pc_link_t.kind == PC_LINK_USB; physical access is the authentication). Frames travel as they are (the header carries the
- * length); no extra framing. */
+/* USB setup channel (design D6, 5.7, D7): the app protocol over a CDC-ACM interface beside mass storage, for a PC
+ * without Bluetooth. The interface exists on the bus only while the pairing window is open (usb_msc.c switches the
+ * descriptor set at a replug); at rest the device is mass storage only and these callbacks never fire. The protocol
+ * answers only while the window is open (pc_link_t.kind == PC_LINK_USB; physical access is the authentication).
+ * Frames travel as they are (the header carries the length); no extra framing. */
 #include "usb_setup.h"
-#if CONFIG_SILBAP_USB_SETUP
 #include <string.h>
 #include "applink.h"
 #include "freertos/FreeRTOS.h"
@@ -15,6 +13,7 @@
 static uint8_t s_buf[PF_HDR + PF_MAX_BODY];
 static size_t s_have;
 static bool s_up;
+static bool s_shape;                 /* the composite shape is enumerated */
 static uint32_t s_gen;
 
 static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
@@ -31,6 +30,7 @@ static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
 
 static void on_rx(int itf, cdcacm_event_t *ev) {
     (void)ev;
+    if (!s_shape) return;
     uint8_t tmp[64];
     size_t n = 0;
     if (tinyusb_cdcacm_read(itf, tmp, sizeof tmp, &n) != ESP_OK || !n) return;
@@ -52,9 +52,15 @@ static void on_line(int itf, cdcacm_event_t *ev) {
     if (!ev->line_state_changed_data.dtr && s_up) { applink_down(AL_LINK_USB); s_up = false; s_have = 0; }
 }
 
+/* The shape changed (VBUS is down): leaving the composite ends the session, whatever the host did with DTR. */
+void usb_setup_shape(bool cdc) {
+    s_shape = cdc;
+    if (!cdc && s_up) { applink_down(AL_LINK_USB); s_up = false; }
+    s_have = 0;
+}
+
 esp_err_t usb_setup_init(void) {
     const tinyusb_config_cdcacm_t acm = { .usb_dev = TINYUSB_USBDEV_0, .cdc_port = TINYUSB_CDC_ACM_0,
                                           .callback_rx = on_rx, .callback_line_state_changed = on_line };
     return tusb_cdc_acm_init(&acm);
 }
-#endif

@@ -61,6 +61,7 @@ static void button_task(void *arg) {
                 lcd_ui_button(false, 0);
                 switch (bp_on_release((unsigned)(now - t_down))) {
                 case BP_REFRESH:
+                    applink_window_close();                      /* D7: a short press ends "connect" (the CDC channel goes) */
                     if (lcd_ui_short_press() == LS_ACT_REFRESH) refresh_request(REFRESH_FORCED);
                     break;
                 case BP_FACTORY_RESET: factory_reset(); break;   /* never returns */

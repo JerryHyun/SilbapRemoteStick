@@ -42,3 +42,5 @@ rp_attach_t rp_attach(bool remount_ok, bool card_present) {
     if (remount_ok) return RP_ATTACH_READY;
     return card_present ? RP_ATTACH_BROKEN : RP_ATTACH_GONE;
 }
+
+rp_decision_t rp_shape(bool want_cdc, bool cdc_on, bool gate_go) { return want_cdc != cdc_on && gate_go ? RP_RUN : RP_WAIT; }

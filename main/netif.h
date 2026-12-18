@@ -9,6 +9,7 @@ typedef enum { NET_OFF, NET_CONNECTING, NET_ONLINE } net_state_t;
  * "_hooploop._tcp". Never blocks on the network; failures are logged and leave the USB disk untouched. */
 void        net_start(settings_t *s, bool forced_setup);
 net_state_t net_state(void);
+uint8_t     net_fail_reason(void);               /* the last join failure: 0 none, 1 wrong password, 2 network not found, 3 other */
 void        net_ip(char *out, size_t sz);        /* STA IP, "" when not online */
 int         net_rssi(void);                      /* dBm of the STA link, 0 when not connected */
 const char *net_hostname(void);                  /* mDNS name, "stick-<id>" */

@@ -49,3 +49,10 @@ rp_decision_t rp_boot_verify(uint32_t now, uint32_t boot, uint32_t last_read);
  * medium, never a READY disk whose reads fail. */
 typedef enum { RP_ATTACH_READY, RP_ATTACH_BROKEN, RP_ATTACH_GONE } rp_attach_t;
 rp_attach_t rp_attach(bool remount_ok, bool card_present);
+
+/* The device shape follows the pairing window (design D7): the CDC setup channel is on the bus exactly while the
+ * window is open. A mismatch is put right with one replug, and only when the disk gate says the host is not using
+ * the disk (the same dg_decide() as a send's detach), so a machine that is writing is never cut off: the window
+ * itself (BLE) is open at once, the re-enumeration waits for the gate. No cap on top of the gate's own bounds
+ * (3 s after the last write, 1 s after a read, polling hosts released after 10 s). */
+rp_decision_t rp_shape(bool want_cdc, bool cdc_on, bool gate_go);

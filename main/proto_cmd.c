@@ -60,6 +60,7 @@ static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *
     pf_put_u8(w, other_writer(l) ? 1 : 0);
     pf_put_str(w, "");
     pf_put_u8(w, s->wifi_state ? s->wifi_state(s->ctx) : 0);
+    pf_put_u8(w, s->wifi_reason ? s->wifi_reason(s->ctx) : 0);
     return PR_OK;
 }
 

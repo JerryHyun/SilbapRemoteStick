@@ -39,6 +39,10 @@ static void drop_later(const uint8_t a[7]) {               /* lk() held */
 
 /* ---- window and bonds ---- */
 void alc_window_open(void) { lk(); pw_open(&s_win, now()); ul(); }
+/* A short press, the end of a USB setup session, a factory reset: the window closes (D7), and with it the CDC setup
+ * channel (refresh.c replugs). A passkey in progress is not cut off: its own result or its 60 s closes the window. */
+void alc_window_close(void) { lk(); if (s_win.st == PW_OPEN) pw_close(&s_win, now()); ul(); }
+static bool s_usb_keyed;                                 /* this USB session has stored the app key: its end closes the window */
 bool alc_window_is_open(void) { lk(); bool o = pw_is_open(&s_win); ul(); return o; }
 
 bool alc_passkey_start(uint32_t *passkey) {
@@ -100,7 +104,7 @@ bool alc_app_key_at(int i, uint8_t peer[7], uint8_t key[32]) {
     return ok;
 }
 
-void alc_forget_everything(void) { lk(); bt_clear(&s_bonds); ul(); }
+void alc_forget_everything(void) { lk(); bt_clear(&s_bonds); pw_close(&s_win, now()); ul(); }
 const bond_table_t *alc_bonds(void) { return &s_bonds; }
 
 /* ---- device services the protocol reaches ---- */
@@ -157,6 +161,7 @@ static proto_result_t svc_app_key(void *c, void *peer, const uint8_t key[32]) {
         E->fill_random(usb_addr + 1, 6);
         bt_add(&s_bonds, usb_addr, "USB", &ev, &did);
         peer = usb_addr;
+        s_usb_keyed = true;
     }
     int i = bt_find(&s_bonds, peer);
     if (i >= 0) { memcpy(s_bonds.b[i].app_key, key, 32); s_bonds.b[i].has_key = true; }
@@ -178,6 +183,7 @@ void alc_init(const alc_env_t *env, pc_store_t *store, const bond_table_t *bonds
     memset(s_links, 0, sizeof s_links);
     s_identify = false;
     s_ended = false;
+    s_usb_keyed = false;
     pc_reset();
     store->name = s_name;
     store->window_open = svc_window_open;
@@ -234,12 +240,19 @@ void alc_up(int k, uint32_t gen, al_send_fn send, uint16_t mtu_payload, bool aut
     }
 }
 
+static void usb_session_ended(void) {
+    if (!s_usb_keyed) return;                            /* setup that stored no key is not "finished": the window stays */
+    s_usb_keyed = false;
+    alc_window_close();
+}
+
 void alc_down(int k, uint32_t gen) {
     if (!live_gen(k, gen)) return;
     uint8_t w = open_xfer(k);
     pc_link_end(S, &s_links[k].l);                       /* an open transfer is aborted: temp deleted, disk given back */
     ended(k, w, false);
     s_links[k].up = false;
+    if (k == AL_LINK_USB) usb_session_ended();
 }
 
 void alc_auth(int k, uint32_t gen, bool authed, const uint8_t peer[7], uint16_t mtu_payload) {
@@ -337,6 +350,7 @@ void alc_lost(int k) {
     pc_link_end(S, &s_links[k].l);
     ended(k, w, false);
     s_links[k].up = false;
+    if (k == AL_LINK_USB) usb_session_ended();
     if (E->close_link) E->close_link(k, g);
 }
 

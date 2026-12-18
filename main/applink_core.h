@@ -59,6 +59,7 @@ void alc_view(alc_view_t *v);
 
 /* ---- pairing window and bonds (any task; locked inside) ---- */
 void alc_window_open(void);
+void alc_window_close(void);          /* an OPEN window closes (not a passkey in progress) */
 bool alc_window_is_open(void);
 /* A central starts passkey pairing: false = refuse (window closed, or another attempt runs). A fresh passkey for
  * every attempt. Nothing persistent changes. */

@@ -10,6 +10,7 @@
 #include "applink_core.h"
 #include "fake_disk.h"
 #include "xfer.h"
+#include "refresh_policy.h"
 
 /* ---- environment ---- */
 static uint32_t rng = 12345;
@@ -566,10 +567,79 @@ static void s_usb_key_replaced_deauths_wifi(void) {
     start(); T_CHECK(cmd(AL_LINK_WIFI, PC_INFO) != PR_OK);
 }
 
+/* ---- D7: the device shape follows the pairing window ----
+ * The refresh task's rule (refresh.c): every tick, want = window open; rp_shape() with the disk gate's verdict says
+ * whether to replug now; a replug brings the wanted shape back, and leaving the composite ends the USB link
+ * (usb_setup_shape). This is that loop without FreeRTOS. */
+static bool cdc_on;
+static void shape_tick(bool gate_go) {
+    bool want = alc_window_is_open();
+    if (rp_shape(want, cdc_on, gate_go) != RP_RUN) return;
+    cdc_on = want;
+    if (!cdc_on && alc_link(AL_LINK_USB)) alc_down(AL_LINK_USB, gen[AL_LINK_USB]);
+}
+static void settle(void) { for (int i = 0; i < 3; i++) shape_tick(true); }
+static void usb_session_keyed(void) {                            /* the app: key set, then the port closes */
+    up(AL_LINK_USB, true, NULL, 0);
+    start(); for (int i = 0; i < 32; i++) pf_put_u8(&W, (uint8_t)i);
+    T_EQ_INT(cmd(AL_LINK_USB, PC_APP_KEY_SET), PR_OK);
+}
+enum { OPEN_BOOT, OPEN_BUTTON, OPEN_CMD, N_OPEN };
+enum { CLOSE_BOND, CLOSE_USB_DONE, CLOSE_TIMEOUT, CLOSE_SHORT, CLOSE_FACTORY, N_CLOSE };
+static void open_by(int how) {
+    if (how == OPEN_BOOT) { boot(0); return; }                    /* no bonds: the window opens at boot */
+    boot(1);
+    T_CHECK(!alc_window_is_open());
+    if (how == OPEN_BUTTON) alc_window_open();                    /* 2 s press */
+    else { up(0, true, NULL, 182); start(); T_EQ_INT(cmd(0, PC_OPEN_PAIRING), PR_OK); }
+}
+static void s_shape_paths(void) {
+    for (int o = 0; o < N_OPEN; o++) for (int c = 0; c < N_CLOSE; c++) {
+        cdc_on = false;                                           /* at rest: mass storage only */
+        open_by(o);
+        T_CHECK(alc_window_is_open());
+        shape_tick(true);
+        T_CHECK(cdc_on);                                          /* opening put the CDC channel on the bus */
+        switch (c) {
+        case CLOSE_BOND: { uint8_t a[7]; addr(a, 5); ble_pair(1, a); break; }
+        case CLOSE_USB_DONE: usb_session_keyed(); T_CHECK(alc_window_is_open()); alc_down(AL_LINK_USB, gen[AL_LINK_USB]); break;
+        case CLOSE_TIMEOUT: fd_now += PAIR_WINDOW_MS; alc_tick(); break;
+        case CLOSE_SHORT: alc_window_close(); break;
+        case CLOSE_FACTORY: alc_forget_everything(); break;
+        }
+        T_CHECK(!alc_window_is_open());
+        if (c == CLOSE_USB_DONE) T_CHECK(!alc_link(AL_LINK_USB));
+        up(AL_LINK_USB, true, NULL, 0);                           /* a session still standing when the window closes */
+        shape_tick(false);                                        /* the machine is writing: the shape waits */
+        T_CHECK(cdc_on);
+        start(); T_EQ_INT(cmd(AL_LINK_USB, PC_INFO), PR_PAIRING_CLOSED);   /* the protocol is already shut meanwhile */
+        settle();
+        T_CHECK(!cdc_on);                                         /* no path leaves CDC enumerated after close */
+        T_CHECK(!alc_link(AL_LINK_USB));                          /* and the USB link went with it */
+    }
+}
+/* Opening waits for the gate and takes it at the first quiet tick; a window that opens and closes inside the wait
+ * never re-enumerates; a USB setup that ended without a key (a probe) leaves the window open. */
+static void s_shape_waits_and_probe(void) {
+    cdc_on = false;
+    boot(1); alc_window_open();
+    for (int i = 0; i < 100; i++) shape_tick(false);
+    T_CHECK(!cdc_on); T_CHECK(alc_window_is_open());              /* BLE pairing is open at once, the bus waits */
+    alc_window_close();
+    shape_tick(true);
+    T_CHECK(!cdc_on);                                             /* nothing to switch: no replug at all */
+    alc_window_open(); settle(); T_CHECK(cdc_on);
+    up(AL_LINK_USB, true, NULL, 0); alc_down(AL_LINK_USB, gen[AL_LINK_USB]);
+    T_CHECK(alc_window_is_open());                                /* no key stored: not "finished" */
+    /* a passkey in progress is never cut off by a short press */
+    uint32_t pk; T_CHECK(alc_passkey_start(&pk)); alc_window_close(); T_CHECK(alc_window_is_open());
+}
+
 int main(void) {
     T_RUN(s_pairing_success); T_RUN(s_pairing_failure_untouched); T_RUN(s_ninth_bond); T_RUN(s_stale_generation);
     T_RUN(s_usb_app_key); T_RUN(s_usb_bond_kept); T_RUN(s_response_not_crossed); T_RUN(s_ble_slots_not_held); T_RUN(s_restart_ends_sends); T_RUN(s_lost_event_ends_link); T_RUN(s_forget_all_deauths); T_RUN(s_send_outcomes); T_RUN(s_bond_save_on_change); T_RUN(s_send); T_RUN(s_send_busy); T_RUN(s_link_loss); T_RUN(s_list_paging);
     T_RUN(s_batch_delete); T_RUN(s_move_conflict); T_RUN(s_wifi_refusals); T_RUN(s_forget_me_after_response);
     T_RUN(s_forget_me_deauths_wifi); T_RUN(s_eviction_deauths_wifi); T_RUN(s_usb_key_replaced_deauths_wifi);
+    T_RUN(s_shape_paths); T_RUN(s_shape_waits_and_probe);
     T_DONE();
 }

@@ -82,7 +82,7 @@ target_link_libraries(test_session webcore)
 add_test(NAME test_session COMMAND test_session)
 # applink_core end to end through a fake transport (scripted sessions), and the same stack served on stdin/stdout for
 # tools/applink-cli's loopback mode.
-set(APPLINK_STACK ../../main/applink_core.c ../../main/proto_cmd.c ../../main/xfer.c ../../main/listing.c ../../main/proto_frame.c ../../main/store_fs.c ../../main/fsops.c ../../main/fcommit.c fsio_posix.c ../../main/fs_names.c ../../main/disk_gate.c ../../main/pairing.c fake_disk.c)
+set(APPLINK_STACK ../../main/applink_core.c ../../main/proto_cmd.c ../../main/xfer.c ../../main/listing.c ../../main/proto_frame.c ../../main/store_fs.c ../../main/fsops.c ../../main/fcommit.c fsio_posix.c ../../main/fs_names.c ../../main/disk_gate.c ../../main/pairing.c ../../main/refresh_policy.c fake_disk.c)
 add_executable(test_applink test_applink.c ${APPLINK_STACK})
 target_include_directories(test_applink PRIVATE ../../main)
 target_link_libraries(test_applink webcore)

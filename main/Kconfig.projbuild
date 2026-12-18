@@ -2,13 +2,6 @@ menu "SilbapRemoteStick"
 config SILBAP_DEV_CDC
     bool "Development build: add a CDC serial console next to MSC"
     default n
-config SILBAP_USB_SETUP
-    bool "App link: USB setup channel (CDC-ACM beside mass storage), untested on machines"
-    depends on TINYUSB_CDC_ENABLED && !SILBAP_DEV_CDC
-    default n
-    help
-        The app protocol over a USB serial interface for a PC without Bluetooth (design D6). Off by default:
-        a composite MSC + CDC device has not been tried on the embroidery machines. Needs TINYUSB_CDC_ENABLED.
 choice SILBAP_SD_FREQ
     prompt "SD bus clock"
     default SILBAP_SD_FREQ_DEFAULT

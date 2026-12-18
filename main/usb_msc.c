@@ -31,6 +31,38 @@ static dg_media_t s_media;                    /* a medium change still to report
 static dg_reads_t s_reads;                    /* review-2 I2: reads count in the gate */
 static void vbus_set(bool on);
 
+/* The two shapes of the device (design D7). At rest: mass storage only, the descriptor set the machines have always
+ * seen (PID 0x4002, bcdDevice 0x0100). While the pairing window is open: the same mass storage interface (same number,
+ * same endpoints) plus a CDC-ACM pair for the USB setup channel, with a PID and bcdDevice of its own so Windows
+ * never matches the composite shape against the driver set cached for the other (esp_tinyusb's own warning in
+ * usb_descriptors.c). Interface 0 and EP1 are the MSC in both; the CDC pair comes after it. */
+#define PID_MSC    0x4002
+#define PID_COMBO  0x4003
+#define STR_MSC    4
+#define STR_CDC    5
+#define MSC_LEN    (TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN)
+#define COMBO_LEN  (MSC_LEN + TUD_CDC_DESC_LEN)
+#define DEV_DESC(cls, sub, proto, pid, bcd) { .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, \
+    .bcdUSB = 0x0200, .bDeviceClass = cls, .bDeviceSubClass = sub, .bDeviceProtocol = proto, \
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .idVendor = USB_ESPRESSIF_VID, .idProduct = pid, .bcdDevice = bcd, \
+    .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3, .bNumConfigurations = 1 }
+static const tusb_desc_device_t DEV_MSC = DEV_DESC(0x00, 0x00, 0x00, PID_MSC, 0x0100);
+static const tusb_desc_device_t DEV_COMBO = DEV_DESC(TUSB_CLASS_MISC, MISC_SUBCLASS_COMMON, MISC_PROTOCOL_IAD, PID_COMBO, 0x0101);
+static const uint8_t CFG_MSC[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, MSC_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+    TUD_MSC_DESCRIPTOR(0, STR_MSC, 0x01, 0x81, 64),
+};
+static const uint8_t CFG_COMBO[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 3, 0, COMBO_LEN, TUSB_DESC_CONFIG_ATT_REMOTE_WAKEUP, 100),
+    TUD_MSC_DESCRIPTOR(0, STR_MSC, 0x01, 0x81, 64),
+    TUD_CDC_DESCRIPTOR(1, STR_CDC, 0x82, 8, 0x03, 0x83, 64),
+};
+/* esp_tinyusb keeps one static descriptor table; this rewrites it. Not in a public header (include_private). */
+esp_err_t tinyusb_set_descriptors(const tinyusb_config_t *config);
+static tinyusb_config_t s_cfg;                    /* strings and flags, kept for the rewrite */
+static bool s_cdc_on;                             /* the shape the host was last shown */
+static bool s_want_cdc;                           /* the shape the next VBUS-off cycle brings back */
+
 esp_err_t usb_msc_start(void) {
     /* Same string table as esp_tinyusb's default (usb_descriptors.c), with the serial = base MAC in hex.
      * The pointers are copied at install time but the strings must outlive the call: static. */
@@ -38,31 +70,43 @@ esp_err_t usb_msc_start(void) {
     static const char *strs[8];
     static const char langid[2] = { 0x09, 0x04 };
     net_mac_hex(serial);
-    int n = 0;
-    strs[n++] = langid;                                   /* 0: language English (0x0409) */
-    strs[n++] = CONFIG_TINYUSB_DESC_MANUFACTURER_STRING;  /* 1 */
-    strs[n++] = CONFIG_TINYUSB_DESC_PRODUCT_STRING;       /* 2 */
-    strs[n++] = serial;                                   /* 3 */
-#if CONFIG_TINYUSB_CDC_ENABLED
-    strs[n++] = CONFIG_TINYUSB_DESC_CDC_STRING;           /* CDC interface */
+    strs[0] = langid;                                     /* 0: language English (0x0409) */
+    strs[1] = CONFIG_TINYUSB_DESC_MANUFACTURER_STRING;
+    strs[2] = CONFIG_TINYUSB_DESC_PRODUCT_STRING;
+    strs[3] = serial;
+    strs[STR_MSC] = CONFIG_TINYUSB_DESC_MSC_STRING;
+    strs[STR_CDC] = CONFIG_TINYUSB_DESC_CDC_STRING;
+    s_cfg.string_descriptor = strs;
+    s_cfg.string_descriptor_count = STR_CDC + 1;
+#if CONFIG_SILBAP_DEV_CDC
+    s_want_cdc = true;                                    /* the development console needs its CDC port always */
 #endif
-    strs[n++] = CONFIG_TINYUSB_DESC_MSC_STRING;           /* MSC interface */
-    strs[n] = NULL;
-    tinyusb_config_t cfg = { 0 };         /* device/config descriptors come from Kconfig defaults */
-    cfg.string_descriptor = strs;
-    cfg.string_descriptor_count = n;
-    esp_err_t e = tinyusb_driver_install(&cfg);
+    s_cfg.device_descriptor = s_want_cdc ? &DEV_COMBO : &DEV_MSC;
+    s_cfg.configuration_descriptor = s_want_cdc ? CFG_COMBO : CFG_MSC;
+    esp_err_t e = tinyusb_driver_install(&s_cfg);
     if (e != ESP_OK) return e;
+    s_cdc_on = s_want_cdc;
     vbus_set(true);
 #if CONFIG_SILBAP_DEV_CDC
     const tinyusb_config_cdcacm_t acm = { .usb_dev = TINYUSB_USBDEV_0, .cdc_port = TINYUSB_CDC_ACM_0 };
     e = tusb_cdc_acm_init(&acm);
     if (e != ESP_OK) return e;
     e = esp_tusb_init_console(TINYUSB_CDC_ACM_0);
-#elif CONFIG_SILBAP_USB_SETUP
-    e = usb_setup_init();
+#else
+    e = usb_setup_init();                                 /* inert until a composite shape is enumerated */
 #endif
     return e;
+}
+
+bool usb_msc_cdc_on(void) { return s_cdc_on; }
+/* The shape the next VBUS-off cycle brings back (refresh.c asks before every cycle, so each replug carries it). */
+bool usb_msc_set_shape(bool cdc) {
+#if !CONFIG_SILBAP_DEV_CDC
+    s_want_cdc = cdc;
+#else
+    (void)cdc;
+#endif
+    return s_want_cdc;                                /* what will be shown (the development build is always CDC) */
 }
 
 void usb_msc_set_state(msc_state_t s) { s_state = s; }
@@ -96,6 +140,15 @@ static void vbus_set(bool on) {
 void usb_msc_vbus(bool on) {
     if (on) dg_host_attach(&s_host);   /* the host enumerates afresh: an old eject no longer counts */
     vbus_set(on);
+    /* The bus is down: the one moment the descriptors may change (the host reads them again on the next enumeration).
+     * The USB link follows the shape, so no session outlives the CDC interface it ran on. */
+    if (!on && s_want_cdc != s_cdc_on) {
+        s_cfg.device_descriptor = s_want_cdc ? &DEV_COMBO : &DEV_MSC;
+        s_cfg.configuration_descriptor = s_want_cdc ? CFG_COMBO : CFG_MSC;
+        if (tinyusb_set_descriptors(&s_cfg) == ESP_OK) s_cdc_on = s_want_cdc;
+        else ESP_LOGE("usb_msc", "descriptor switch failed: the shape stays");
+        usb_setup_shape(s_cdc_on);
+    }
 }
 void tud_msc_inquiry_cb(uint8_t lun, uint8_t vid[8], uint8_t pid[16], uint8_t rev[4]) {
     (void)lun; memcpy(vid, "Silbap  ", 8); memcpy(pid, "RemoteStick     ", 16); memcpy(rev, "1.0 ", 4);

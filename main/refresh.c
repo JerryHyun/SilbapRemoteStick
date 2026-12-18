@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "board.h"
+#include "applink.h"
 #include "card_prep.h"
 #include "fsio.h"
 #include "fsops.h"
@@ -345,10 +346,17 @@ static bool sd_inserted(void) {
  * is only being told to look again, so READ10 answers exactly as before once the gap ends.
  * Modelled on robbellie/embroidery-stick's do_usb_refresh(); 50 ms was debounced away by the machine's host stack,
  * RP_REPLUG_HOLD_MS (500 ms) was not. */
+/* Every cycle takes the bus down through here: the device shape (mass storage only, or with the CDC setup channel
+ * while the pairing window is open) is chosen while the bus is down, so any replug carries the right one. */
+static void bus_off(void) {
+    usb_msc_set_shape(applink_window_is_open());
+    usb_msc_vbus(false);
+}
+
 static void replug(const char *why) {
     uint32_t hold = rp_replug_hold_ms(RP_REPLUG_HOLD_MS);
     ESP_LOGI(TAG, "replug (%s): VBUS off for %u ms so the host re-reads the directory", why, (unsigned)hold);
-    usb_msc_vbus(false);
+    bus_off();
     vTaskDelay(pdMS_TO_TICKS(hold));
     usb_msc_vbus(true);
     s_last_replug_ms = now_ms();
@@ -376,15 +384,19 @@ uint32_t refresh_generation(void) { return s_generation; }
 /* prep: card preparation. The machine sees a disk whenever a card is in the slot, mounted or broken (FS_BROKEN keeps
  * MSC READY), so the detach must happen whatever the volume's state (review I3); a failed re-mount is expected and
  * not a refusal, since the card is about to be rewritten. */
-static dg_result_t excl_detach(uint32_t now, bool prep) {
-    dg_input_t in = {
-        .disk_ok = prep ? s_sd_ok : s_sd_ok && s_fs_ok,
+static dg_input_t gate_input(bool disk_ok) {
+    return (dg_input_t){
+        .disk_ok = disk_ok,
         .stick_busy = fs_inflight() != 0,     /* a WebDAV GET stream holds a FIL: a remount would break it */
         .host_released = usb_msc_host_released(),
         .last_host_write = usb_msc_last_write_ms(),
         .last_host_read = usb_msc_last_read_ms(),        /* review-2 I2: never detach under a READ10 burst */
         .read_burst_start = usb_msc_read_burst_start_ms(),
     };
+}
+
+static dg_result_t excl_detach(uint32_t now, bool prep) {
+    dg_input_t in = gate_input(prep ? s_sd_ok : s_sd_ok && s_fs_ok);
     dg_result_t r = dg_decide(&in, now);
     if (r != DG_GO) {
         ESP_LOGI(TAG, "exclusive refused: %d (host wrote %u ms ago, released %d)", (int)r,
@@ -393,7 +405,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
     }
     /* State first (a READ10 that slips in answers NOT READY), then the bus: the host sees an unplug. */
     usb_msc_set_state(MSC_BUSY);
-    usb_msc_vbus(false);
+    bus_off();
     s_excl_since = now_ms();
     s_excl_active = true;
     lcd_ui_set_busy(prep ? LS_BUSY_PREP : LS_BUSY_DISK);   /* the disk is away from the machine: the LCD says so */
@@ -544,6 +556,14 @@ static void refresh_task(void *arg) {
 
         /* A writer owns the disk (exclusive section): serve its requests and touch nothing else. */
         if (excl_serve(now)) continue;
+
+        /* Pairing window opened or closed: the CDC setup channel comes or goes with one replug, when the gate agrees
+         * (no card needed: the machine may see no medium and still need the shape). */
+        {
+            dg_input_t gi = gate_input(true);
+            bool want = usb_msc_set_shape(applink_window_is_open());
+            if (rp_shape(want, usb_msc_cdc_on(), dg_decide(&gi, now) == DG_GO) == RP_RUN) replug(want ? "window open" : "window closed");
+        }
 
         /* Coherency: FatFs caches the FAT and the directory window in the FATFS object, while the machine writes
          * the same volume as raw sectors over USB MSC. Once the bus is quiet, drop those caches by mounting the

@@ -146,7 +146,17 @@ static void test_attach_after_section(void) {
     T_EQ_INT(rp_attach(false, false), RP_ATTACH_GONE);
 }
 
+static void test_shape(void) {
+    T_EQ_INT(rp_shape(true, false, true), RP_RUN);      /* window open, MSC only, gate go: switch */
+    T_EQ_INT(rp_shape(true, false, false), RP_WAIT);    /* the host is writing: wait */
+    T_EQ_INT(rp_shape(false, true, true), RP_RUN);      /* window closed, CDC still on the bus: switch back */
+    T_EQ_INT(rp_shape(false, true, false), RP_WAIT);
+    T_EQ_INT(rp_shape(true, true, true), RP_WAIT);      /* already right: never a replug */
+    T_EQ_INT(rp_shape(false, false, true), RP_WAIT);
+}
+
 int main(void) {
+    T_RUN(test_shape);
     T_RUN(test_attach_after_section);
     T_RUN(test_debounce); T_RUN(test_idle_wait); T_RUN(test_forced_bypass); T_RUN(test_forced_courtesy_wait);
     T_RUN(test_forced_future_stamps);

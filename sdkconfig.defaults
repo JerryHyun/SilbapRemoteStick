@@ -8,7 +8,8 @@ CONFIG_FATFS_MAX_LFN=255
 CONFIG_FATFS_API_ENCODING_UTF_8=y
 CONFIG_FATFS_USE_LABEL=y
 CONFIG_TINYUSB_MSC_ENABLED=y
-CONFIG_TINYUSB_CDC_ENABLED=n
+# CDC is compiled in for the USB setup channel; it is on the bus only while the pairing window is open (usb_msc.c)
+CONFIG_TINYUSB_CDC_ENABLED=y
 CONFIG_TINYUSB_MSC_BUFSIZE=8192
 # READ10/WRITE10 run the card I/O on TinyUSB's task: tools/stack_gate.py puts its deepest chain at ~3.5 KiB with the
 # context frame, 86 % of the default 4 KiB (review-3 M1); 6 KiB keeps it under the gate's 60 %.

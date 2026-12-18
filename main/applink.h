@@ -32,6 +32,7 @@ bool applink_data(int link, const uint8_t *data, size_t n);
 
 /* The pairing window and bonds, shared with the BLE glue (locked inside). */
 void     applink_window_open(void);                 /* BOOT 2 s, OPEN_PAIRING, FORGET_ALL, first boot */
+void     applink_window_close(void);                /* short press, USB setup done, factory reset */
 bool     applink_window_is_open(void);
 bool     applink_passkey_start(uint32_t *passkey);  /* a central starts pairing: false = refuse it */
 void     applink_passkey_result(bool ok, const uint8_t peer[7], const char *platform);   /* ok: authenticated + bonded */

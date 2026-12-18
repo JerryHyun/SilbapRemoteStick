@@ -22,6 +22,10 @@ bool      usb_msc_host_released(void);
  * (see usb_msc.c). Releasing D+ alone, the old tud_disconnect() approach, is debounced away by some host
  * stacks and they never re-read. The caller must wait >= RP_REPLUG_MIN_MS between off and on. */
 void      usb_msc_vbus(bool on);
+/* The device has two shapes (usb_msc.c): mass storage only, and mass storage + the CDC setup channel. The shape
+ * is chosen where the bus is down: set the one wanted, then the next VBUS-off cycle brings it back. */
+bool      usb_msc_set_shape(bool cdc);        /* returns the shape that will really be shown */
+bool      usb_msc_cdc_on(void);               /* the shape the host was last shown */
 /* A different medium is being served (card swapped, or the slot was empty): the next host command gets UNIT
  * ATTENTION 06/28/00 once (disk_gate.h dg_media_gate). */
 void      usb_msc_media_changed(void);

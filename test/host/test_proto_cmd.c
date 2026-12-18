@@ -79,6 +79,7 @@ static uint16_t seqno;
 static void start(void) { pf_wr_init(&W, req + PF_HDR, PF_MAX_BODY); }
 static pf_frame_t R;
 static pf_rd_t RD;
+static uint8_t reason_two(void *c) { (void)c; return 2; }
 static int call(pc_link_t *l, uint8_t op, uint32_t now) {
     size_t n = pf_encode_hdr(req, sizeof req, op, ++seqno, 0, 0, (uint16_t)W.at);
     size_t m = pc_handle(&S, l, req, n, now, resp, sizeof resp);
@@ -104,6 +105,10 @@ static void test_hello_and_auth(void) {
     pc_link_init(&l, true, 0);
     start(); T_EQ_INT(call(&l, 0x55, 0), PR_UNSUPPORTED);
     start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    S.wifi_reason = reason_two;                                      /* INFO ends with the Wi-Fi join reason (protocol.md) */
+    start(); T_EQ_INT(call(&l, PC_INFO, 0), PR_OK);
+    T_EQ_INT(R.len, 1 + 1 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 1); T_EQ_INT(R.body[R.len - 1], 2);
+    S.wifi_reason = NULL;
     uint8_t garbage[3] = { 9, 9, 9 };
     size_t m = pc_handle(&S, &l, garbage, sizeof garbage, 0, resp, sizeof resp);
     T_CHECK(m == PF_HDR); T_EQ_INT(resp[4], PR_BAD_FRAME);

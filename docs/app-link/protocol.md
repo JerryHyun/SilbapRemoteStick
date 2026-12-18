@@ -211,12 +211,16 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
   mbedTLS built for the host. Encryption can come as a new protocol version without changing the handshake.
 - A peer that stops reading gets its connection closed after 2 s of blocked sending.
 
-### 3.3 USB setup channel (not in the default build)
+### 3.3 USB setup channel (only while the pairing window is open)
 
-- Built only with `CONFIG_SILBAP_USB_SETUP` (`sdkconfig.defaults.usbsetup`). The default firmware is mass
-  storage only.
-- When built, the stick also shows a CDC-ACM serial port. Frames travel on it as they are; the header's `len`
-  delimits them.
+- One firmware build. At rest the stick is mass storage only. While the pairing window is open it re-enumerates
+  as mass storage + a CDC-ACM serial port (another USB product id, 0x4003 instead of 0x4002), and back to mass
+  storage only when the window closes. The re-enumeration waits until the machine has not written for 3 s, so the
+  serial port can show up a few seconds after the window opened, never before.
+- Frames travel on the serial port as they are; the header's `len` delimits them.
+- The window closes for these reasons: a BLE bond completed, the setup finished (`APP_KEY_SET` was stored and the
+  app closed the port), 5 minutes, a short press, a factory reset. Every command then answers `PAIRING_CLOSED` at
+  once, and the port disappears at the next re-enumeration (the link ends with it).
 - File data uses SEND_CHUNK.
 - Every command is answered `PAIRING_CLOSED` unless the pairing window is open. Inside the window the link counts
   as authenticated: physical access is the proof.
@@ -244,7 +248,7 @@ session key S = HMAC-SHA-256(K, "session" || nc || ns)
 | op | Name | Auth | Request body | Response body |
 |---|---|---|---|---|
 | 0x01 | HELLO | open | min version (u8), max version (u8), app caps (u32), platform word (str ≤32, e.g. "iPad"; never a person's name). No common version: `VERSION` with the stick's version (u8) | version (u8), stick caps (u32, bit0 = this document), firmware version (str), stick ID (str, 4), colour (u8), name (str ≤16), window open (u8) |
-| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online) |
+| 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 1 = another device is sending), busy platform (str, empty), Wi-Fi state (u8: 0 off, 1 connecting, 2 online), Wi-Fi reason (u8, trailing: why the last join failed: 0 none or unknown, 1 wrong password, 2 network not found, 3 other; 0 while online) |
 | 0x03 | IDENTIFY | window | – | – (3 s: LCD alternating every 0.5 s between the stick's colour with its ID and the ID on black, LED blinking 2 Hz in the colour) |
 | 0x04 | RENAME | bonded | name (str ≤16) | – |
 | 0x05 | OPEN_PAIRING | bonded, not Wi-Fi | – | seconds left (u16) |

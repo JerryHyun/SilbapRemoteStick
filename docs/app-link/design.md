@@ -44,7 +44,7 @@ setup access point.
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
 | D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
-| D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only; a stick with no bonds starts in this state). 15 s shows "release to reset" and the factory reset runs when the button is RELEASED in [15 s, 20 s) (release at 20 s or later cancels; section 9). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
+| D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only, and back to mass storage only when the window closes; a stick with no bonds starts in this state. Owner, 2026-12-18: at rest the stick is mass storage and nothing else, always). 15 s shows "release to reset" and the factory reset runs when the button is RELEASED in [15 s, 20 s) (release at 20 s or later cancels; section 9). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
 | D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
 | D9 | Placement is decided by the app per format: Janome JEF goes to exactly `EMB/Embf/`, everything else to the root. The folder is pre-created. "Sent" only on the stick's receipt. No auto re-upload; a read-only "다시 확인" receipt query. A test transfer at first connection. File list (paged, 16 entries, opaque cursor, disk generation number), delete (one, or a batch of up to 32 paths with one detach/re-attach) and move between folders, for all files whoever put them there. |
 | D10 | One owner of the disk: a wireless write/delete detaches from USB, writes, re-attaches, using the existing refresh/replug code. If the host wrote within the quiet window the stick refuses with BUSY and the app offers a manual retry. The host's eject (START STOP UNIT, PREVENT/ALLOW MEDIUM REMOVAL) counts as "host let go". |
@@ -107,7 +107,7 @@ web upload behind it too, so the old path becomes safe before the new one is bui
   slot), reserved `font` 3 MiB (unread), coredump 64 KiB, about 4.8 MiB free after 0xB30000. Changing the table
   needs one cable reflash that wipes the settings; by D11 no stage plans one (stage 4 checks whether the bonds fit
   the 24 KiB NVS, section 6.2).
-- USB: MSC only (`CONFIG_TINYUSB_CDC_ENABLED=n` in `sdkconfig.defaults`); a dev build may add a CDC console.
+- USB: one firmware build. At rest MSC only (PID 0x4002); CDC is compiled in (`CONFIG_TINYUSB_CDC_ENABLED=y`) but is on the bus only while the pairing window is open (MSC + CDC, PID 0x4003, section 6.3). A dev build may add a CDC console that is always there.
 - PSRAM: none is configured in `sdkconfig.defaults`; whether the board has it is not checked here. The design does
   not rely on PSRAM.
 
@@ -129,7 +129,7 @@ quiet-window, floor and in-flight rules are not changed.
 
 | File | Change | Stage |
 |---|---|---|
-| `main/usb_msc.c` | Record host eject (START STOP UNIT LoEj=1/Start=0) and PREVENT/ALLOW state; expose `usb_msc_host_released()`; a composite descriptor (MSC + CDC) for the setup window | 2, 6 |
+| `main/usb_msc.c` | Record host eject (START STOP UNIT LoEj=1/Start=0) and PREVENT/ALLOW state; expose `usb_msc_host_released()`; two descriptor sets (MSC only; MSC + CDC for the setup window), switched while VBUS is down (`usb_msc_vbus(false)`) | 2, 6 |
 | `main/refresh.c` | `refresh_exclusive_begin/end()` (above); disk generation counter bumped on every exclusive section and on card change (done); also on remount-after-host-write (stage 3, with `listing`) | 2, 3 |
 | `main/fsops.c` and callers | Every mutation goes through `fs_claim()`/`fs_release()` = the gate (done): refused with 409 `err.busy_machine` / `err.busy_disk` (web), 503 + Retry-After (WebDAV) | 2 |
 | `main/button_policy.*`, `main/button.c` | 2 s = "연결 받기" (window); 5 s web-password clear removed when the web goes | 4, 7 |
@@ -446,7 +446,26 @@ checks each task's deepest storage chain on the real build (limit 60 %), `stack_
   stays open; there is no lockout (owner, 2026-12-17). A ninth device's pairing evicts the least recently used BLE
   bond only when its keys are stored (NimBLE's store-full callback, `ble_link.c` `store_status`).
 - Closed: new bonds are refused; existing bonds reconnect silently. The USB setup channel is removed (re-enumerate
-  as MSC only), after the current setup session ends.
+  as MSC only). The window closes when: a BLE bond completed; the USB setup finished (APP_KEY_SET stored on the USB
+  link, then the app closes the port = DTR drops; a setup that stored no key does not close it); 5 minutes passed; a
+  short press; a factory reset. A passkey in progress is not cut off by the short press or the USB end.
+- Device shape (owner, 2026-12-18). Two descriptor sets, both with the same MSC interface (number 0, EP1):
+  MSC only (VID 0x303A, PID 0x4002, bcdDevice 0x0100, class 0, the set the machines have always seen) and MSC + CDC
+  (PID 0x4003, bcdDevice 0x0101, IAD class). The PID differs on purpose: esp_tinyusb's own comment warns that a
+  changed interface set under one PID can break Windows (the driver set is cached per VID/PID). TinyUSB opens class
+  drivers per interface of the configuration descriptor at SET_CONFIGURATION, so CDC compiled in but absent from the
+  MSC-only descriptor is never opened and its callbacks never fire (`usb_setup.c` also ignores them unless the
+  composite shape is enumerated). Switching descriptors is `tinyusb_set_descriptors()` (esp_tinyusb, rewrites its static
+  table) called from `usb_msc_vbus(false)`, i.e. while the bus is down; the full uninstall/install is not used
+  (`tusb_teardown` is a stub in this IDF). The switch is the existing replug and nothing else: `refresh.c` takes the
+  bus down through `bus_off()` (shape chosen from the window state), waits `RP_REPLUG_HOLD_MS`, `usb_msc_vbus(true)`
+  (new enumeration, host-release flags cleared). A mismatch between window and shape is put right by one such replug
+  from the refresh task, when `dg_decide()` (the send-time detach rule) says GO: never within 3 s of a host write,
+  never within 1 s of a read (a polling host stops counting after 10 s), never while a web stream is open. If the
+  machine is writing when the button is pressed: the window (BLE pairing, LCD) opens at once, the USB setup channel
+  appears when the write has been quiet for 3 s; there is no forced cut, so the wait is bounded by the machine's own
+  write. The same gate delays the switch back after the window closes (CDC then still on the bus, answering
+  `PAIRING_CLOSED`). Leaving the composite shape ends the USB link.
 
 ### 6.4 Factory reset
 
@@ -504,8 +523,8 @@ after every remount that followed a host write; `DISK_CHANGED` is notified.
 | OPEN | 5 min elapsed | CLOSED | idle |
 | any | factory reset | (restart) | release prompt |
 
-The USB setup channel follows OPEN/PASSKEY = enumerated, CLOSED = not enumerated (with the session rule in
-6.3).
+The USB setup channel follows OPEN/PASSKEY = enumerated, CLOSED = not enumerated (the shape rules in 6.3); the
+protocol answers `PAIRING_CLOSED` on it from the moment the window closes, before the re-enumeration.
 
 ### 7.3 Send (stick side, per transfer)
 
@@ -665,18 +684,17 @@ Sizes are firmware days for one engineer, host tests included; the app side is s
 | 3 protocol core | Done: frame, xfer, listing, proto_cmd, store over fsops, stick ID; LCD receiving screen in `applink.c`. The temporary `POST /api/app` web route was dropped with the web (stage 7) | yes | yes (`test_proto_*`, 11 scripted journeys in `test_session`) | no | everything over a real link |
 | 4 BLE | Done: NimBLE GATT, LCD passkey, bonds LRU 8, 2 connections, one sender, 2 s button window, IDENTIFY, Pair characteristic for iOS | yes | pairing/bond logic yes (`pairing.c`); GATT no | no | all of it |
 | 5 card preparation | Done: `card_layout` (tested against `mkcard.py`), `card_prep` (raw writes, size confirmation, re-mount), FAT16 0x0E accepted, READ_TEST | yes | layout yes; device glue no | no | real cards, power cut mid-prepare |
-| 6 Wi-Fi + USB setup | Done: Wi-Fi app carrier (STA only, off by default, key handshake, LAN only, mDNS). USB setup channel built behind `CONFIG_SILBAP_USB_SETUP` (default off: MSC only), compiles with 0 warnings | yes (both variants) | no (transport glue) | no | all of it; composite USB on machines first |
+| 6 Wi-Fi + USB setup | Done: Wi-Fi app carrier (STA only, off by default, key handshake, LAN only, mDNS). USB setup channel in the one build, on the bus only while the window is open (D7, 2026-12-18), compiles with 0 warnings | yes | no (transport glue) | no | all of it; composite USB on machines first |
 | 7 remove web, WebDAV, setup AP | Done: app 1,505,920 B against 1,807,312 B with the web (stage 5 head), about 300 KB less even with the Wi-Fi link added; 13 web-only host tests removed with their code | yes | 22/22 | no | every app path again |
 | 8 internal no-card disk | Removed and unsupported (review-5 Q3): it had no metadata journal, so a cut inside a rename could leave a name on freed clusters. The protocol's INFO disk kind 2 is never sent | no | – | no | – |
 
-Variants: default `idf.py build`; USB setup `-D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup"`
-(use a separate `-B` folder and `-D SDKCONFIG=<folder>/sdkconfig` for it). The wire spec is `protocol.md`.
+One firmware build: `idf.py build` (the `usbsetup` variant is gone, 2026-12-18). The wire spec is `protocol.md`.
 
 Differences from the plan below, decided while building: READ_TEST counts a host read past the root folder's first
 cluster at least 3 s after the start (version 2; it counted any read before, which the re-attach itself caused); stream transports carry plain frames (the header's `len` delimits them, no extra length prefix) and
-SEND_CHUNK carries at most 1019 bytes; the USB setup channel's CDC interface is always present when built in (the
-protocol answers only inside the window) instead of being added and removed with the window, because re-enumerating
-in front of the machine is the bigger risk; TEST.TXT is 36 bytes.
+SEND_CHUNK carries at most 1019 bytes; TEST.TXT is 36 bytes. (An earlier deviation kept the CDC interface always present, to avoid re-enumerating in front of
+the machine; the owner overruled it on 2026-12-18 and D7 is back as designed: the stick already re-plugs after every
+send, and the window replug uses the same path.)
 
 ### Stage 1: settings in NVS only (done on `app-link`)
 
@@ -730,7 +748,7 @@ mid-prepare and prepare again; the machine reads both profiles; the read test sa
 
 ### Stage 6: USB setup channel and Wi-Fi app transport
 
-Content: composite MSC + CDC descriptor only during the window, frames over CDC, Improv-style Wi-Fi provisioning,
+Content: composite MSC + CDC descriptor only during the window (re-enumerated in and out, D7), frames over CDC, Improv-style Wi-Fi provisioning,
 APP_KEY_SET, TCP transport with the key handshake, Wi-Fi off by default. Size: 4 days. Risks: composite device on
 old machines (the window opens at first boot with no bonds, i.e. possibly while in the machine), Windows/macOS
 driverless CDC enumeration with MSC. Owner checklist: Windows laptop without Bluetooth: open the window, the app
@@ -755,8 +773,7 @@ tests.
    estimate.
 2. BLE + Wi-Fi coexistence on one radio (and with the setup AP while the web still exists); throughput and power
    draw on a weak machine port.
-3. Whether the MC100E (and older machines) accept a composite MSC + CDC device, and whether re-enumeration into and
-   out of the window upsets them.
+3. Whether the machine tolerates a composite MSC + CDC device for the minutes the window is open.
 4. Windows 10/11 and macOS driverless binding of CDC-ACM beside MSC on this TinyUSB descriptor; Linux ModemManager
    probing the port.
 5. Whether a software reset re-samples GPIO0 on the ESP32-S3 (made irrelevant by stage 1, still worth one check).
@@ -768,8 +785,7 @@ tests.
    the length of a BLE reception (seconds) instead of a 500 ms replug.
 10. The 30-symbol ID alphabet's legibility at the LCD size; the 8 colours on the ST7735 panel.
 11. Everything in the card preparation stage that depends on the card (counterfeit capacity, SDXC handling).
-12. The firmware runs: all stages build with ESP-IDF v5.5.2 without warnings (default, USB setup and internal-disk
-    variants), but nothing was flashed.
+12. The firmware runs: all stages build with ESP-IDF v5.5.2 without warnings (the one build), but nothing was flashed.
 13. Whether TinyUSB/the host tolerates our VBUS-off while a WRITE10 is queued: the gate's 3 s quiet window makes it
     unlikely but does not exclude it.
 14. Version 2 additions that only a device can show: the store-full eviction path for a ninth bond
@@ -810,11 +826,9 @@ button for 2 s). Examples (the port name is the PC's: macOS `/dev/cu.usbmodemXXX
 The CLI has no card preparation, no Wi-Fi setup, no Bluetooth and no log: it covers only the cable path. Steps 7, 11
 and 12 therefore need the app; if the app cannot do them yet, leave them out.
 
-**Builds.** Default: `idf.py build` (steps 1 to 10 on the machine). USB setup (for the CLI): `idf.py -B build-usbsetup
--D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.usbsetup" -D SDKCONFIG=build-usbsetup/sdkconfig build`
-(adds a serial port; not tried on the machine). Dev: the same with `sdkconfig.defaults.dev` and `build-dev` (a serial
-log port, step 11 only; it cannot carry the CLI). Do not put the USB-setup or dev build in the MC100E: a disk plus a
-serial port in one device has not been tried on it.
+**Builds.** Default: `idf.py build` (steps 1 to 10 on the machine). The CLI uses the same build: press the button 2 s (or boot a stick with no bonds) and the serial port appears, until the window closes. Dev: the same with `sdkconfig.defaults.dev` and `build-dev` (a serial
+log port, step 11 only; it cannot carry the CLI). Do not put the dev build in the MC100E (its serial port is always
+there); the default build shows a serial port only while the window is open, and step 13 is the test of that.
 
 **What is a pass and what is a failure.** The LCD has no words, so each step names a picture (section 9.3). A step
 fails when, afterwards, any of these is true: a design is missing or does not open (on the machine, or copied to the
@@ -918,6 +932,14 @@ Put a card in the stick before each step; use the default build unless a step sa
 12. **A stranger on Wi-Fi** (needs the app with Wi-Fi set up). Do: on a PC on the same network run `nc stick-ID.local 7301`
     (ID in lower case, as in `tools/applink-cli/README.md`) and leave it open; then connect the app. Pass: the app
     connects within 2 s. Fail: it takes longer or does not connect.
+13. **The machine after the window** (D7, 2026-12-18). Do: with the stick in the MC100E, press the button 2 s; after a few
+    seconds the machine sees the stick re-enumerate, now with a serial port. Close the window with a short press;
+    repeat and let the 5 minutes run out; once more press 2 s while the machine is writing a design. Then open the USB
+    list on the machine. Pass: after the window closed the machine reads the card again and shows EMB/Embf and every
+    design; while it was open the machine did not hang or restart; a write in progress finished intact and the
+    re-enumeration came 3 s after it. Fail: the machine cannot read the card after the window, a design is broken, the
+    machine hangs or restarts (then open-risk item 3 holds). On a Windows PC the same: the port appears without a driver
+    while the window is open, disappears when it closes, the disk stays openable.
 
 If a step cannot be done because the app lacks the function, write "not done: app" and go on. A step that was not done
 is not a pass.

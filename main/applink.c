@@ -98,6 +98,7 @@ static const alc_env_t ENV = {
 
 /* ---- window and bonds, shared with the BLE glue ---- */
 void applink_window_open(void) { alc_window_open(); ESP_LOGI(TAG, "pairing window open (5 min)"); }
+void applink_window_close(void) { alc_window_close(); ESP_LOGI(TAG, "pairing window closed"); }
 bool applink_window_is_open(void) { return alc_window_is_open(); }
 bool applink_passkey_start(uint32_t *passkey) { return alc_passkey_start(passkey); }
 void applink_passkey_result(bool ok, const uint8_t peer[7], const char *platform) {

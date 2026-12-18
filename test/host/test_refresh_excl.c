@@ -48,6 +48,11 @@ bool     usb_msc_host_released(void) { return g_released; }
 void usb_msc_set_state(msc_state_t s) { L(s == MSC_READY ? "st:READY" : s == MSC_BUSY ? "st:BUSY" : "st:NO_MEDIUM"); }
 void usb_msc_set_volume(const card_vol_t *v) { L(v ? "vol" : "vol:null"); }
 void usb_msc_media_changed(void) { L("media_changed"); }
+/* D7: the shape follows the pairing window; not logged (the sequences below are about the bus) */
+static bool g_window, g_want_cdc;
+bool applink_window_is_open(void) { return g_window; }
+bool usb_msc_set_shape(bool cdc) { g_want_cdc = cdc; return cdc; }
+bool usb_msc_cdc_on(void) { return false; }
 void usb_msc_vbus(bool on) {
     L(on ? "vbus1" : "vbus0");
     if (on) g_vbus_on_at = g_now_ms; else g_vbus_off_at = g_now_ms;
@@ -200,6 +205,19 @@ static void test_begin_end_quiet(void) {
 }
 
 /* (3) nested begin by the same writer: one detach, one attach */
+/* D7: a send-time detach is also a window-shape cycle: the shape is chosen from the window each time the bus goes down. */
+static void test_shape_rides_the_detach(void) {
+    reset();
+    g_window = true; g_want_cdc = false;
+    g_last_write = g_now_ms - 5000;
+    T_EQ_INT(refresh_exclusive_begin(), DG_GO);
+    T_CHECK(g_want_cdc);                               /* window open: the bus came back as MSC + CDC */
+    refresh_exclusive_end();
+    g_window = false;
+    T_EQ_INT(refresh_exclusive_begin(), DG_GO);
+    T_CHECK(!g_want_cdc);                              /* window closed: MSC only */
+    refresh_exclusive_end();
+}
 static void test_nested(void) {
     reset();
     T_EQ_INT(refresh_exclusive_begin(), DG_GO);
@@ -433,6 +451,7 @@ static void test_prep_counts_the_card(void) {
 
 int main(void) {
     T_RUN(test_prep_counts_the_card);
+    T_RUN(test_shape_rides_the_detach);
     T_RUN(test_begin_host_busy);
     T_RUN(test_begin_end_quiet);
     T_RUN(test_nested);
