@@ -48,7 +48,7 @@
 
   <ol>
     <li data-i18n="s1">Hold the button on the stick while you plug it into USB. Keep holding for 2 seconds, then let go.</li>
-    <li data-i18n="s2">Press Install below, choose the new USB serial port in the list (Espressif or USB JTAG/serial), and press Connect.</li>
+    <li data-i18n="s2">Press Install below, choose the stick in the list (USB JTAG/serial; usually the only entry), and press Connect.</li>
     <li data-i18n="s3">Wait for "Installation complete". Then unplug the stick and plug it in again, this time without the button.</li>
   </ol>
 
@@ -88,7 +88,7 @@ const T = {
     title: "HoopLoop Stick", firmware: "Firmware", install: "Install",
     need: "You need: Chrome or Edge on Windows, macOS or Linux, and a USB cable that carries data (or plug the stick straight into the computer).",
     s1: "Hold the button on the stick while you plug it into USB. Keep holding for 2 seconds, then let go.",
-    s2: "Press Install below, choose the new USB serial port in the list (Espressif or USB JTAG/serial), and press Connect.",
+    s2: "Press Install below, choose the stick in the list (USB JTAG/serial; usually the only entry), and press Connect.",
     s3: "Wait for \"Installation complete\". Then unplug the stick and plug it in again, this time without the button.",
     erase_h: "Erase option",
     erase_p: "The installer offers \"Erase device\". Leave it off to keep the pairings, app keys and Wi-Fi settings stored on the stick. Switch it on for a clean start: all of those are removed and the stick must be paired again. Files on the memory card are never touched.",
@@ -107,7 +107,7 @@ const T = {
     title: "HoopLoop 스틱", firmware: "펌웨어", install: "설치",
     need: "필요한 것: Windows, macOS, Linux의 Chrome 또는 Edge, 데이터가 오가는 USB 케이블(또는 컴퓨터에 바로 꽂기).",
     s1: "스틱의 버튼을 누른 채로 USB에 꽂아요. 2초 동안 누르고 있다가 놓아요.",
-    s2: "아래 설치를 누르고, 목록에서 새로 생긴 USB 직렬 포트(Espressif 또는 USB JTAG/serial)를 골라 연결을 눌러요.",
+    s2: "아래 설치를 누르고, 목록에 나오는 스틱(USB JTAG/serial, 보통 하나만 나와요)을 골라 연결을 눌러요.",
     s3: "\"Installation complete\"가 나올 때까지 기다려요. 그다음 스틱을 뽑았다가 이번에는 버튼 없이 다시 꽂아요.",
     erase_h: "지우기 옵션",
     erase_p: "설치 창에 \"Erase device\"가 나와요. 끄면 스틱에 저장된 연결 정보, 앱 키, Wi-Fi 설정이 그대로 남아요. 켜면 모두 지워져서 처음부터 다시 연결해야 해요. 메모리 카드의 파일은 어느 쪽이든 건드리지 않아요.",
@@ -141,6 +141,14 @@ setLang(saved || ((navigator.language || "en").toLowerCase().startsWith("ko") ? 
 
 fetch("manifest.json").then((r) => r.json()).then((m) => { $("#version").textContent = m.version; })
   .catch(() => { $("#version").textContent = "?"; });
+
+// The browser lists every serial port of the computer (Bluetooth earbuds, debug consoles). Ask only for USB ports a stick can be:
+// Espressif own USB (the stick), and the usual USB-serial bridge chips of dev boards. Ports without a USB vendor are left out.
+if ("serial" in navigator) {
+  const ask = navigator.serial.requestPort.bind(navigator.serial);
+  const STICK_USB = [0x303a, 0x10c4, 0x1a86, 0x0403].map((usbVendorId) => ({ usbVendorId }));
+  navigator.serial.requestPort = (o = {}) => ask({ ...o, filters: o.filters && o.filters.length ? o.filters : STICK_USB });
+}
 
 if (!("serial" in navigator)) {
   $("#unsupported").style.display = "block";
