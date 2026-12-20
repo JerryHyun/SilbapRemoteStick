@@ -9,7 +9,6 @@ static lcd_in_t base_in(void) {
     lcd_in_t in;
     memset(&in, 0, sizeof in);
     strcpy(in.id, "R2W9");
-    in.stick_rgb = 0x00A9C0;
     return in;
 }
 
@@ -21,11 +20,11 @@ static void test_idle_shows_the_id(void) {
     lcd_scene_t s = sel(&st, &in, 1000);
     T_EQ_INT(s.id, SC_IDLE);                         /* the ID, never "Connecting" */
     T_EQ_STR(s.stick, "R2W9");
-    T_EQ_INT(s.stick_rgb, 0x00A9C0);
+    T_EQ_INT(s.status & LS_ST_APP, 0);
     in.apps = 1;
     s = sel(&st, &in, 1100);
     T_EQ_INT(s.id, SC_IDLE_APP);
-    T_CHECK(s.app_badge);
+    T_CHECK(s.status & LS_ST_APP);
     in.wifi = LS_WIFI_ONLINE;                        /* Wi-Fi up changes nothing: no address, no http:// line */
     T_EQ_INT(sel(&st, &in, 1200).id, SC_IDLE_APP);
 }
@@ -324,10 +323,10 @@ static void test_led_follows_the_scene(void) {
     T_EQ_INT(led_for(&st, &in, 1000), 0xFF0000);         /* no card: red, solid */
     T_EQ_INT(led_for(&st, &in, 1700), 0xFF0000);
     in.card = LS_CARD_OK;
-    in.identify = true;                                  /* 2 Hz in the stick's own colour */
-    T_EQ_INT(led_for(&st, &in, 1000), 0x00A9C0);
+    in.identify = true;                                  /* 2 Hz in blue: one colour for every stick */
+    T_EQ_INT(led_for(&st, &in, 1000), 0x0000FF);
     T_EQ_INT(led_for(&st, &in, 1250), 0);
-    T_EQ_INT(led_for(&st, &in, 1500), 0x00A9C0);
+    T_EQ_INT(led_for(&st, &in, 1500), 0x0000FF);
     in.identify = false;
     in.pair = LS_PAIR_CODE; in.passkey = 1; in.code_secs = 10;
     T_EQ_INT(led_for(&st, &in, 1000), 0x0000FF);         /* code: blue solid */
@@ -365,14 +364,178 @@ static void test_led_notice_blinks(void) {
 static void test_led_total(void) {
     for (int id = 0; id < SC_COUNT; id++) {
         lcd_scene_t s; memset(&s, 0, sizeof s);
-        s.id = (uint8_t)id; s.stick_rgb = 0x123456;
+        s.id = (uint8_t)id;
         int lit = 0;
         for (uint32_t t = 0; t < 4000; t += 50) { s.age_ms = t; if (ls_led(&s, t)) lit = 1; }
         T_CHECK(lit);
     }
 }
 
+/* ---- screen set round 2: the texts and the status face ---- */
+
+static void test_fmt_free(void) {
+    char b[16];
+    ls_fmt_free(12400000000ull, b, sizeof b); T_EQ_STR(b, "12 GB");
+    ls_fmt_free(10000000000ull, b, sizeof b); T_EQ_STR(b, "10 GB");
+    ls_fmt_free(9999999999ull, b, sizeof b);  T_EQ_STR(b, "9.9 GB");      /* down, never up */
+    ls_fmt_free(3460000000ull, b, sizeof b);  T_EQ_STR(b, "3.4 GB");
+    ls_fmt_free(1000000000ull, b, sizeof b);  T_EQ_STR(b, "1.0 GB");
+    ls_fmt_free(999999999ull, b, sizeof b);   T_EQ_STR(b, "999 MB");
+    ls_fmt_free(850400000ull, b, sizeof b);   T_EQ_STR(b, "850 MB");
+    ls_fmt_free(1000000ull, b, sizeof b);     T_EQ_STR(b, "1 MB");
+    ls_fmt_free(999999ull, b, sizeof b);      T_EQ_STR(b, "0 MB");
+    ls_fmt_free(0, b, sizeof b);              T_EQ_STR(b, "0 MB");
+    ls_fmt_free(2000000000000ull, b, sizeof b); T_EQ_STR(b, "2000 GB");
+}
+
+static void test_fmt_capacity(void) {
+    char b[16];
+    ls_fmt_capacity(255869321216ull, b, sizeof b); T_EQ_STR(b, "256 GB");   /* a "256 GB" card */
+    ls_fmt_capacity(31914983424ull, b, sizeof b);  T_EQ_STR(b, "32 GB");
+    ls_fmt_capacity(3965190144ull, b, sizeof b);   T_EQ_STR(b, "4.0 GB");
+    ls_fmt_capacity(2032664576ull, b, sizeof b);   T_EQ_STR(b, "2.0 GB");
+    ls_fmt_capacity(127926272ull, b, sizeof b);    T_EQ_STR(b, "128 MB");
+}
+
+static void test_fmt_progress(void) {
+    char b[24];
+    ls_fmt_progress(640000, 1000000 - 1, b, sizeof b); T_EQ_STR(b, "640 / 1000 KB");
+    ls_fmt_progress(0, 1, b, sizeof b);              T_EQ_STR(b, "0 / 1 KB");
+    ls_fmt_progress(1999, 2001, b, sizeof b);        T_EQ_STR(b, "1 / 3 KB");
+    ls_fmt_progress(640000, 2400000, b, sizeof b);   T_EQ_STR(b, "0.6 / 2.4 MB");
+    ls_fmt_progress(2400000, 2400000, b, sizeof b);  T_EQ_STR(b, "2.4 / 2.4 MB");
+    ls_fmt_progress(6000000, 24000000, b, sizeof b); T_EQ_STR(b, "6 / 24 MB");
+    ls_fmt_progress(0, 0, b, sizeof b);              T_EQ_STR(b, "");      /* size unknown: no line */
+}
+
+static void test_fmt_name(void) {
+    char b[LS_TEXT_CAP];
+    bool ext;
+    ls_fmt_name("EMB/Embf/rose.pes", b, sizeof b, &ext);     T_EQ_STR(b, "rose.pes"); T_CHECK(!ext);
+    ls_fmt_name("rose-2.jef", b, sizeof b, &ext);            T_EQ_STR(b, "rose-2.jef"); T_CHECK(!ext);
+    ls_fmt_name("EMB/\xEC\x9E\xA5\xEB\xAF\xB8.pes", b, sizeof b, &ext);   /* Hangul name: the extension only */
+    T_EQ_STR(b, ".pes"); T_CHECK(ext);
+    ls_fmt_name("my_rose.pes", b, sizeof b, &ext);           T_EQ_STR(b, ".pes"); T_CHECK(ext);   /* '_' not held */
+    ls_fmt_name("a_very_long_name_that_will_never_fit_here.dst", b, sizeof b, &ext);
+    T_EQ_STR(b, ".dst"); T_CHECK(ext);
+    ls_fmt_name("\xEC\x9E\xA5", b, sizeof b, &ext);          T_EQ_STR(b, ""); T_CHECK(!ext);  /* nothing drawable */
+    ls_fmt_name("", b, sizeof b, &ext);                      T_EQ_STR(b, "");
+    ls_fmt_name("x.\xEC\x9E\xA5", b, sizeof b, &ext);        T_EQ_STR(b, "");
+}
+
+static void test_bars(void) {
+    T_EQ_INT(ls_bars(0), 0);
+    T_EQ_INT(ls_bars(-40), 4); T_EQ_INT(ls_bars(-55), 4);
+    T_EQ_INT(ls_bars(-56), 3); T_EQ_INT(ls_bars(-65), 3);
+    T_EQ_INT(ls_bars(-70), 2); T_EQ_INT(ls_bars(-85), 1);
+    T_EQ_INT(ls_bars(-90), 0);
+}
+
+static void test_idle_face(void) {
+    lcd_state_t st; ls_init(&st, 0);
+    lcd_in_t in = base_in();
+    lcd_scene_t s = sel(&st, &in, 1000);
+    T_EQ_INT(s.id, SC_IDLE);
+    T_EQ_INT(s.status, 0);                               /* no app paired: the hint line, no phone icon */
+    T_EQ_STR(s.files, "");                               /* not counted yet: no number rather than 0 */
+    T_EQ_STR(s.free_, "");
+    in.bonds = 2;
+    in.files_known = true; in.files = 38;
+    in.free_known = true; in.free_bytes = 12400000000ull;
+    s = sel(&st, &in, 1100);
+    T_EQ_INT(s.status, LS_ST_BONDED);
+    T_EQ_STR(s.files, "38");
+    T_EQ_STR(s.free_, "12 GB");
+    in.files_more = true;
+    T_EQ_STR(sel(&st, &in, 1150).files, "38+");
+    in.apps = 1;
+    in.wifi = LS_WIFI_ONLINE; in.rssi = -60;
+    s = sel(&st, &in, 1200);
+    T_EQ_INT(s.id, SC_IDLE_APP);
+    T_EQ_INT(s.status, LS_ST_BONDED | LS_ST_APP | LS_ST_WIFI);
+    T_EQ_INT(s.bars, 3);
+    in.wifi = LS_WIFI_CONNECTING;
+    T_EQ_INT(sel(&st, &in, 1300).id, SC_WIFI_CONNECTING);
+}
+
+static void test_pair_line_is_the_window(void) {
+    lcd_state_t st; ls_init(&st, 0);
+    lcd_in_t in = base_in();
+    in.pair = LS_PAIR_OPEN;
+    in.pair_secs = 300;
+    lcd_scene_t s = sel(&st, &in, 1000);
+    T_EQ_INT(s.id, SC_PAIR_OPEN); T_EQ_INT(s.ring, 1000); T_EQ_INT(s.value, 300);
+    in.pair_secs = 150; T_EQ_INT(sel(&st, &in, 1100).ring, 500);
+    in.pair_secs = 3;   T_EQ_INT(sel(&st, &in, 1200).ring, 10);
+    in.pair_secs = 999; T_EQ_INT(sel(&st, &in, 1300).ring, 1000);
+}
+
+static void test_receiving_texts(void) {
+    lcd_state_t st; ls_init(&st, 0);
+    lcd_in_t in = base_in();
+    in.receiving = true; in.percent = 64;
+    strcpy(in.rx_name, "EMB/rose.pes");
+    in.rx_have = 640000; in.rx_size = 999999;
+    lcd_scene_t s = sel(&st, &in, 1000);
+    T_EQ_INT(s.id, SC_RECEIVING);
+    T_EQ_STR(s.top, "rose.pes"); T_EQ_INT(s.flags & LS_F_DOC, 0);
+    T_EQ_STR(s.sub, "640 / 1000 KB");
+    strcpy(in.rx_name, "\xEC\x9E\xA5\xEB\xAF\xB8.pes");
+    s = sel(&st, &in, 1100);
+    T_EQ_STR(s.top, ".pes"); T_CHECK(s.flags & LS_F_DOC);
+    in.rx_name[0] = 0; in.rx_size = 0;
+    s = sel(&st, &in, 1200);
+    T_EQ_STR(s.top, ""); T_EQ_STR(s.sub, "");            /* nothing known: percent and line only */
+}
+
+static void test_wifi_joined_notice(void) {
+    lcd_state_t st; ls_init(&st, 0);
+    lcd_in_t in = base_in();
+    in.bonds = 1;
+    strcpy(in.ssid, "HomeNet");
+    in.wifi = LS_WIFI_ONLINE;                            /* online from the first pass (boot): no notice */
+    T_EQ_INT(sel(&st, &in, 1000).id, SC_IDLE);
+    in.wifi = LS_WIFI_CONNECTING;
+    lcd_scene_t s = sel(&st, &in, 2000);
+    T_EQ_INT(s.id, SC_WIFI_CONNECTING); T_EQ_STR(s.top, "HomeNet");
+    in.wifi = LS_WIFI_ONLINE; in.rssi = -50;
+    s = sel(&st, &in, 3000);
+    T_EQ_INT(s.id, SC_WIFI_JOINED); T_EQ_STR(s.top, "HomeNet"); T_EQ_INT(s.bars, 4);
+    T_EQ_INT(sel(&st, &in, 3000 + LS_WIFI_JOINED_MS - 1).id, SC_WIFI_JOINED);
+    T_EQ_INT(sel(&st, &in, 3000 + LS_WIFI_JOINED_MS).id, SC_IDLE);
+    strcpy(in.ssid, "Caf\xC3\xA9");                      /* not drawable: no name line, never a '?' */
+    in.wifi = LS_WIFI_CONNECTING;
+    T_EQ_STR(sel(&st, &in, 9000).top, "");
+}
+
+static void test_card_texts(void) {
+    lcd_state_t st; ls_init(&st, 0);
+    lcd_in_t in = base_in();
+    in.card = LS_CARD_UNREADABLE; in.card_kind = CARD_EXFAT_OR_NTFS; in.card_bytes = 255869321216ull;
+    lcd_scene_t s = sel(&st, &in, 1000);
+    T_EQ_INT(s.id, SC_CARD_UNREADABLE); T_EQ_STR(s.top, "exFAT/NTFS"); T_EQ_STR(s.sub, "256 GB");
+    in.card_kind = CARD_FS_BROKEN; in.card_bytes = 0;
+    s = sel(&st, &in, 1100);
+    T_EQ_STR(s.top, ""); T_EQ_STR(s.sub, "");
+    in.busy = LS_BUSY_PREP; in.prep_profile = CARD_PROFILE_DEFAULT;
+    T_EQ_STR(sel(&st, &in, 1200).top, "FAT32");
+    in.prep_profile = CARD_PROFILE_OLD;
+    T_EQ_STR(sel(&st, &in, 1300).top, "FAT16");
+    in.prep_profile = -1;
+    T_EQ_STR(sel(&st, &in, 1400).top, "");
+}
+
 int main(void) {
+    T_RUN(test_fmt_free);
+    T_RUN(test_fmt_capacity);
+    T_RUN(test_fmt_progress);
+    T_RUN(test_fmt_name);
+    T_RUN(test_bars);
+    T_RUN(test_idle_face);
+    T_RUN(test_pair_line_is_the_window);
+    T_RUN(test_receiving_texts);
+    T_RUN(test_wifi_joined_notice);
+    T_RUN(test_card_texts);
     T_RUN(test_idle_shows_the_id);
     T_RUN(test_boot_until_first_sample);
     T_RUN(test_priority_order);

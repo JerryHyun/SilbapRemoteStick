@@ -98,13 +98,11 @@ typedef struct {
     int card_state;               /* the raw card's class, read only while the card is missing */
     uint32_t class_ms;
     char id[STICK_ID_LEN + 1];    /* read once: stick_id_get() hashes the MAC on its first call */
-    uint32_t stick_rgb;
 } sample_t;
 
 static void gather(lcd_in_t *in, sample_t *sm, uint32_t now) {
     memset(in, 0, sizeof *in);
     memcpy(in->id, sm->id, sizeof in->id);
-    in->stick_rgb = sm->stick_rgb;
 
     lcd_link_t link;
     bool ready, down;
@@ -170,9 +168,7 @@ static void lcd_ui_task(void *arg) {
     (void)arg;
     sample_t sm;
     memset(&sm, 0, sizeof sm);
-    uint8_t col = 0;
-    stick_id_get(sm.id, &col);
-    sm.stick_rgb = stick_colour_rgb[col % STICK_COLOURS];
+    stick_id_get(sm.id, NULL);                  /* the ID only: the LCD draws it in one colour on every stick */
     lcd_scene_t shown;
     memset(&shown, 0, sizeof shown);
     bool have_shown = false;

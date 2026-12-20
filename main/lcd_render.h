@@ -31,5 +31,5 @@ uint16_t lcd_rgb565(uint32_t rgb);
  * boxes of the digits as drawn) and the 60 s bar.  The renderer draws from these very boxes; test_lcd_render.c
  * checks that the padlock stays clear of the digits. */
 typedef struct { int x, y, w, h; } lcd_box_t;
-typedef struct { lcd_box_t lock, grp[2], bar; } lcd_code_layout_t;
+typedef struct { lcd_box_t lock, name, grp[2], bar; } lcd_code_layout_t;   /* name: the top line beside the lock */
 void lcd_code_layout(const lcd_scene_t *s, lcd_code_layout_t *out);

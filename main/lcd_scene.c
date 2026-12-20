@@ -1,15 +1,76 @@
 /* Scene selection, priorities, durations, LED patterns and dimming: pure. See lcd_scene.h. */
 #include "lcd_scene.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "button_policy.h"
 #include "card_layout.h"
+#include "font_lookup.h"
 
 #define RGB_YELLOW 0xFFA000u
 #define RGB_GREEN  0x00FF00u
 #define RGB_BLUE   0x0000FFu
 #define RGB_RED    0xFF0000u
+
+/* ---- the texts ---- */
+
+/* Every byte of s is a glyph of the font (so ASCII only, and none of the marks the font lacks). */
+static bool font_drawable(const char *s) {
+    for (; *s; s++)
+        if ((unsigned char)*s >= 0x80 || !font_has((unsigned char)*s)) return false;
+    return true;
+}
+
+#define DEC_GB 1000000000ull
+#define DEC_MB 1000000ull
+
+void ls_fmt_free(uint64_t b, char *out, size_t cap) {
+    if (b >= 10 * DEC_GB)  snprintf(out, cap, "%llu GB", (unsigned long long)(b / DEC_GB));
+    else if (b >= DEC_GB)  snprintf(out, cap, "%llu.%llu GB", (unsigned long long)(b / DEC_GB),
+                                    (unsigned long long)(b % DEC_GB / (DEC_GB / 10)));
+    else                   snprintf(out, cap, "%llu MB", (unsigned long long)(b / DEC_MB));
+}
+
+void ls_fmt_capacity(uint64_t b, char *out, size_t cap) {
+    if (b >= 10 * DEC_GB - DEC_GB / 2)  snprintf(out, cap, "%llu GB", (unsigned long long)((b + DEC_GB / 2) / DEC_GB));
+    else if (b >= DEC_GB - DEC_GB / 20) {
+        unsigned long long t = (b + DEC_GB / 20) / (DEC_GB / 10);          /* tenths, rounded */
+        snprintf(out, cap, "%llu.%llu GB", t / 10, t % 10);
+    } else                              snprintf(out, cap, "%llu MB", (unsigned long long)((b + DEC_MB / 2) / DEC_MB));
+}
+
+void ls_fmt_progress(uint32_t have, uint32_t size, char *out, size_t cap) {
+    if (!size) { if (cap) out[0] = 0; return; }
+    if (have > size) have = size;
+    if (size < DEC_MB) {
+        snprintf(out, cap, "%u / %u KB", (unsigned)(have / 1000u), (unsigned)((size + 999u) / 1000u));
+    } else if (size < 10 * DEC_MB) {
+        unsigned h = have / 100000u, z = (unsigned)(((uint64_t)size + 99999u) / 100000u);   /* tenths of a MB */
+        snprintf(out, cap, "%u.%u / %u.%u MB", h / 10, h % 10, z / 10, z % 10);
+    } else {
+        snprintf(out, cap, "%u / %u MB", (unsigned)(have / DEC_MB), (unsigned)(((uint64_t)size + DEC_MB - 1) / DEC_MB));
+    }
+}
+
+void ls_fmt_name(const char *in, char *out, size_t cap, bool *ext_only) {
+    *ext_only = false;
+    if (!cap) return;
+    out[0] = 0;
+    const char *base = strrchr(in, '/');
+    base = base ? base + 1 : in;
+    if (*base && strlen(base) < cap && font_drawable(base)) { strcpy(out, base); return; }
+    const char *dot = strrchr(base, '.');
+    if (dot && dot[1] && strlen(dot) < cap && strlen(dot) <= 6 && font_drawable(dot)) {
+        strcpy(out, dot);
+        *ext_only = true;
+    }
+}
+
+uint8_t ls_bars(int rssi) {
+    if (rssi == 0) return 0;
+    return rssi >= -55 ? 4 : rssi >= -65 ? 3 : rssi >= -75 ? 2 : rssi >= -85 ? 1 : 0;
+}
 
 void ls_init(lcd_state_t *st, uint8_t rot) {
     memset(st, 0, sizeof *st);
@@ -26,6 +87,7 @@ static uint32_t notice_ms(uint8_t ev) {
     case LE_CONNECTED:   return LS_CONNECTED_MS;
     case LE_REFRESH:     return LS_REFRESH_MS;
     case LE_WIFI_FAILED: return LS_WIFI_FAILED_MS;
+    case LE_WIFI_JOINED: return LS_WIFI_JOINED_MS;
     default:             return 0;
     }
 }
@@ -65,6 +127,7 @@ static uint8_t base_scene(lcd_state_t *st, const lcd_in_t *in, uint32_t now, boo
     if (in->pair == LS_PAIR_OPEN) return SC_PAIR_OPEN;
     if (in->wifi == LS_WIFI_CONNECTING) return SC_WIFI_CONNECTING;
     if (ev == LE_WIFI_FAILED) { *from_notice = true; return SC_WIFI_FAILED; }
+    if (ev == LE_WIFI_JOINED) { *from_notice = true; return SC_WIFI_JOINED; }
     if (in->card == LS_CARD_NONE) return SC_NO_CARD;
     if (in->card == LS_CARD_UNREADABLE) return SC_CARD_UNREADABLE;
     if (in->card == LS_CARD_READONLY) return SC_CARD_READONLY;
@@ -76,7 +139,10 @@ lcd_scene_t ls_select(lcd_state_t *st, const lcd_in_t *in, uint32_t now) {
     memset(&s, 0, sizeof s);
     s.rot = st->rot;
     memcpy(s.stick, in->id, sizeof s.stick - 1);
-    s.stick_rgb = in->stick_rgb;
+
+    /* Wi-Fi joined: the only notice this module raises itself, from the level it already gets. */
+    if (st->last_wifi == LS_WIFI_CONNECTING && in->wifi == LS_WIFI_ONLINE) ls_event(st, LE_WIFI_JOINED, now);
+    st->last_wifi = in->wifi;
 
     /* New work starts: an old done / failed notice must not linger over it. */
     if ((in->receiving || in->busy != LS_BUSY_NONE) && (st->notice == LE_DONE || st->notice == LE_FAILED)) {
@@ -123,19 +189,46 @@ lcd_scene_t ls_select(lcd_state_t *st, const lcd_in_t *in, uint32_t now) {
         break;
     case SC_PAIR_OPEN:
         s.value = in->pair_secs;
+        s.ring = (uint16_t)((in->pair_secs > LS_PAIR_WINDOW_S ? LS_PAIR_WINDOW_S : in->pair_secs) * 1000u / LS_PAIR_WINDOW_S);
         s.anim = (uint8_t)((now / 400u) % 3u);
         break;
-    case SC_RECEIVING:
+    case SC_RECEIVING: {
         s.value = in->percent > 100 ? 100 : in->percent;
         s.ring = (uint16_t)(s.value * 10u);
+        bool ext = false;
+        ls_fmt_name(in->rx_name, s.top, sizeof s.top, &ext);
+        if (ext) s.flags |= LS_F_DOC;
+        ls_fmt_progress(in->rx_have, in->rx_size, s.sub, sizeof s.sub);
         break;
+    }
     case SC_ERROR:
         s.value = in->fw_error;
         break;
-    case SC_IDLE_APP:
-        s.app_badge = true;
+    case SC_IDLE: case SC_IDLE_APP:
+        s.status = (uint8_t)((in->bonds ? LS_ST_BONDED : 0) | (in->apps ? LS_ST_APP : 0) |
+                             (in->wifi == LS_WIFI_ONLINE ? LS_ST_WIFI : 0));
+        s.bars = in->wifi == LS_WIFI_ONLINE ? ls_bars(in->rssi) : 0;
+        if (in->files_known) snprintf(s.files, sizeof s.files, "%u%s", (unsigned)(in->files > 99999u ? 99999u : in->files),
+                                      in->files_more ? "+" : "");
+        if (in->free_known) ls_fmt_free(in->free_bytes, s.free_, sizeof s.free_);
         break;
-    case SC_BOOT: case SC_BUSY_DISK: case SC_PREPARING: case SC_WIFI_CONNECTING:
+    case SC_WIFI_CONNECTING: case SC_WIFI_JOINED: {
+        size_t n = strnlen(in->ssid, sizeof in->ssid);
+        if (n < sizeof in->ssid && n < sizeof s.top && font_drawable(in->ssid)) memcpy(s.top, in->ssid, n + 1);
+        s.bars = ls_bars(in->rssi);
+        if (id == SC_WIFI_CONNECTING) s.anim = (uint8_t)((now / 400u) % 3u);
+        break;
+    }
+    case SC_CARD_UNREADABLE:
+        if (in->card_kind == CARD_EXFAT_OR_NTFS) snprintf(s.top, sizeof s.top, "exFAT/NTFS");
+        if (in->card_bytes) ls_fmt_capacity(in->card_bytes, s.sub, sizeof s.sub);
+        break;
+    case SC_PREPARING:
+        if (in->prep_profile == CARD_PROFILE_DEFAULT) snprintf(s.top, sizeof s.top, "FAT32");
+        else if (in->prep_profile == CARD_PROFILE_OLD) snprintf(s.top, sizeof s.top, "FAT16");
+        s.anim = (uint8_t)((now / 400u) % 3u);
+        break;
+    case SC_BOOT: case SC_BUSY_DISK:
         s.anim = (uint8_t)((now / 400u) % 3u);
         break;
     case SC_IDENTIFY:
@@ -215,7 +308,8 @@ uint32_t ls_led(const lcd_scene_t *s, uint32_t now) {
     case SC_CARD_UNREADABLE: case SC_CARD_READONLY: return blink(now, 1000u) ? RGB_YELLOW : 0;
     case SC_WIFI_CONNECTING:  return blink(now, 1000u) ? RGB_BLUE : 0;
     case SC_WIFI_FAILED:      return pulses(s->age_ms, 2) ? RGB_RED : 0;
-    case SC_IDENTIFY:         return blink(now, 500u) ? s->stick_rgb : 0;     /* 2 Hz, the stick's own colour */
+    case SC_IDENTIFY:         return blink(now, 500u) ? RGB_BLUE : 0;         /* 2 Hz, blue: one colour for every stick */
+    case SC_WIFI_JOINED:      return pulses(s->age_ms, 2) ? RGB_GREEN : 0;
     case SC_REFRESH:          return s->age_ms < 300u ? 0 : RGB_GREEN;        /* off once, then back on */
     case SC_HOLD_PAIR:        return RGB_BLUE;
     case SC_HOLD_RESET:       return blink(now, 500u) ? RGB_RED : 0;

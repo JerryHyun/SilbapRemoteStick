@@ -69,7 +69,7 @@ int main(int argc, char **argv) {
         for (int rot = 0; rot < 4; rot++) {
             lcd_state_t st; ls_init(&st, (uint8_t)rot);
             lcd_in_t in; memset(&in, 0, sizeof in);
-            strcpy(in.id, "R2W9"); in.stick_rgb = 0x00B0C8;
+            strcpy(in.id, "R2W9");
             SPECS[i].setup(&st, &in, SPECS[i].now);
             lcd_scene_t s = ls_select(&st, &in, SPECS[i].now);
             lcd_render_band(&s, SPECS[i].now, px, 0, LCD_PANEL_H);
