@@ -1,15 +1,15 @@
 {
   "name": "HoopLoop Stick",
-  "version": "7caea66",
+  "version": "7b7ffaf",
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 0,
   "builds": [
     {
       "chipFamily": "ESP32-S3",
       "parts": [
-        { "path": "firmware/7caea66/bootloader.bin", "offset": 0 },
-        { "path": "firmware/7caea66/SilbapRemoteStick.bin", "offset": 131072 },
-        { "path": "firmware/7caea66/partition-table.bin", "offset": 32768 }
+        { "path": "firmware/7b7ffaf/bootloader.bin", "offset": 0 },
+        { "path": "firmware/7b7ffaf/SilbapRemoteStick.bin", "offset": 131072 },
+        { "path": "firmware/7b7ffaf/partition-table.bin", "offset": 32768 }
       ]
     }
   ]
