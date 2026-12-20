@@ -32,11 +32,16 @@ rp_decision_t rp_change(uint32_t now, uint32_t last_request, uint32_t last_read,
  *   Forced (button, POST /api/refresh): rp_change's forced rule, so the debounce still applies and the bus is
  *   preferred idle, but RP_FORCED_MAX_WAIT_MS after the request runs regardless of reads. Ignores the floor and
  *   auto_refresh: the user asked.
- *   Automatic (web mutation, machine write): only with auto_refresh, and only after the debounce and RP_IDLE_MS
+ *   Automatic (web mutation; never the host's own write): only with auto_refresh, and only after the debounce and RP_IDLE_MS
  *   without a READ10, and never within RP_REPLUG_FLOOR_MS of the previous replug.
  * last_replug: 0 = never. */
 rp_decision_t rp_replug(uint32_t now, uint32_t last_request, uint32_t last_read, bool forced, bool auto_refresh,
                         uint32_t last_replug);
+/* What asks for a replug: the forced request, else the web change not yet covered by a cycle, else 0 (nothing). The
+ * host's own writes are not an input on purpose: the host already knows what it wrote, and a desktop OS writes to
+ * every volume it mounts, so replugging for them would loop (mount, write, replug, mount, ...) forever. Stamps of 0
+ * mean "never". */
+uint32_t rp_replug_request(uint32_t forced_ms, uint32_t web_ms, uint32_t web_seen_ms);
 #define RP_BACKOFF_MIN_MS      30000u   /* after the first failed rebuild */
 #define RP_BACKOFF_MAX_MS     600000u   /* doubling stops at 10 min */
 /* Wait before the next rebuild after fails consecutive failed ones: 0, then 30 s doubling up to 10 min. */

@@ -25,6 +25,10 @@ rp_decision_t rp_replug(uint32_t now, uint32_t last_request, uint32_t last_read,
     if (last_replug != 0 && since(now, last_replug) < RP_REPLUG_FLOOR_MS) return RP_WAIT;
     return rp_change(now, last_request, last_read, false, auto_refresh);
 }
+uint32_t rp_replug_request(uint32_t forced_ms, uint32_t web_ms, uint32_t web_seen_ms) {
+    if (forced_ms) return forced_ms;
+    return web_ms && web_ms != web_seen_ms ? web_ms : 0;
+}
 uint32_t rp_backoff_ms(uint32_t fails) {
     if (!fails) return 0;
     uint32_t ms = RP_BACKOFF_MIN_MS;

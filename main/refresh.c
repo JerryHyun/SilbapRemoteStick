@@ -98,12 +98,11 @@ static uint32_t s_count_seen_write;           /* usb_msc_last_write_ms() taken w
 static const settings_t *s_set;                /* auto_refresh decides whether changes re-enumerate the host */
 /* Re-enumeration (VBUS off/on): the host caches the directory, so it only re-reads it after a genuine unplug.
  * s_forced_req_ms: the last REFRESH_FORCED request (button, POST /api/refresh), 0 = none pending.
- * s_replug_seen_*: the change stamps already covered by a cycle, so one upload or a burst of them coalesces into
- * one cycle instead of one per chunk. s_last_replug_ms: the floor between automatic cycles, like s_last_remount_ms. */
+ * s_replug_seen_web_ms: the web change stamp already covered by a cycle, so one upload or a burst of them coalesces
+ * into one cycle instead of one per chunk. The host's own writes are deliberately not tracked here (rp_replug_request). s_last_replug_ms: the floor between automatic cycles, like s_last_remount_ms. */
 static volatile uint32_t s_forced_req_ms;
 static uint32_t s_last_replug_ms;             /* refresh task only */
 static uint32_t s_replug_seen_web_ms;
-static uint32_t s_replug_seen_write_ms;
 static uint32_t s_wait_log_ms;                /* refresh task only: rate-limits the "still waiting" debug line */
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -335,7 +334,6 @@ static bool sd_inserted(void) {
      * request carried over from the card that was here before. */
     s_forced_req_ms = 0;
     s_replug_seen_web_ms = s_web_activity_ms;
-    s_replug_seen_write_ms = usb_msc_last_write_ms();
     return true;
 }
 
@@ -482,7 +480,6 @@ static void excl_attach(void) {
     /* The host re-enumerates now and reads the new directory: everything up to here is shown to it, so no extra
      * automatic replug for the change stamps the writer left behind. */
     s_replug_seen_web_ms = s_web_activity_ms;
-    s_replug_seen_write_ms = usb_msc_last_write_ms();
     s_count_due = true;
     s_generation++;
     ESP_LOGI(TAG, "exclusive: host attached again after %u ms", (unsigned)(now - s_excl_since));
@@ -558,7 +555,6 @@ static void refresh_task(void *arg) {
         s_count_due = true;                       /* the volume app_main mounted, before this task existed */
         /* Nothing on the card is unseen by the host: it enumerated this medium a moment ago at boot. */
         s_replug_seen_web_ms = s_web_activity_ms;
-        s_replug_seen_write_ms = usb_msc_last_write_ms();
     }
 
     for (;;) {
@@ -589,8 +585,8 @@ static void refresh_task(void *arg) {
          *
          * Re-enumeration rides on the same quiet window, and after the re-mount: FatFs must have re-read the FAT
          * before the host is told to re-read the directory, or the host would cache the old one again. It runs for
-         * a request (button / POST /api/refresh: always, even with no change) or for a change the host does not
-         * know about (a web mutation, a machine write). One cycle per change: the change stamps are recorded when
+         * a request (button / POST /api/refresh: always, even with no change) or for a web change the host does
+         * not know about. One cycle per change: the change stamps are recorded when
          * the cycle runs, so a burst of uploads coalesces into one replug. */
         bool remount_due = false;
         if (s_sd_ok) {
@@ -598,17 +594,14 @@ static void refresh_task(void *arg) {
             uint32_t idle = since_last(now, stamps, sizeof stamps / sizeof stamps[0]);
             uint32_t since_remount = since_last(now, &s_last_remount_ms, 1);
 
-            /* What asks for a replug, newest first: the forced request, else the newest change not yet shown to
-             * the host. A stamp of 0 is "never", so an unchanged disk asks for nothing. */
-            uint32_t write_ms = usb_msc_last_write_ms();
+            /* What asks for a replug: the forced request, else a web change not yet shown to the host (the policy
+             * decides, rp_replug_request). The host's own writes never ask: it knows what it wrote, and replugging
+             * for them loops on a desktop OS that writes to every volume it mounts. */
             uint32_t web_ms = s_web_activity_ms;
             uint32_t forced_ms = __atomic_load_n(&s_forced_req_ms, __ATOMIC_ACQUIRE);
             bool forced = forced_ms != 0;
-            uint32_t req_ms = 0;
-            const char *why = "";
-            if (forced) { req_ms = forced_ms; why = "forced button"; }
-            else if (web_ms && web_ms != s_replug_seen_web_ms) { req_ms = web_ms; why = "web change"; }
-            else if (write_ms && write_ms != s_replug_seen_write_ms) { req_ms = write_ms; why = "machine write"; }
+            uint32_t req_ms = rp_replug_request(forced_ms, web_ms, s_replug_seen_web_ms);
+            const char *why = forced ? "forced button" : "web change";
 
             bool auto_ok = s_set && s_set->auto_refresh;
             /* A volume that failed to re-mount is retried, but not every tick: each attempt is three f_mount calls
@@ -687,7 +680,6 @@ static void refresh_task(void *arg) {
                                                 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
                 }
                 s_replug_seen_web_ms = web_ms;
-                s_replug_seen_write_ms = write_ms;
                 replug(why);
             }
         }

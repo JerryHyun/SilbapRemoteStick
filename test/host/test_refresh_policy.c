@@ -155,6 +155,78 @@ static void test_shape(void) {
     T_EQ_INT(rp_shape(false, false, true), RP_WAIT);
 }
 
+/* Mirror of the refresh task's replug decision per tick (refresh.c): the request comes from rp_replug_request, the
+ * cycle records the web stamp it covered. host_write_ms is what a desktop OS does by itself after mounting; it is
+ * not an input of the decision and the simulation deliberately has no way to feed it in. */
+typedef struct { uint32_t web_ms, web_seen, forced_ms, last_replug, last_read, host_write_ms; int replugs; } sim_t;
+static void sim_tick(sim_t *m, uint32_t now, bool auto_ok) {
+    uint32_t req = rp_replug_request(m->forced_ms, m->web_ms, m->web_seen);
+    bool forced = m->forced_ms != 0;
+    if (req && rp_replug(now, req, m->last_read, forced, auto_ok, m->last_replug) == RP_RUN) {
+        if (forced) m->forced_ms = 0;
+        m->web_seen = m->web_ms;
+        m->last_replug = now;
+        m->replugs++;
+    }
+}
+static void test_request_rule(void) {
+    T_EQ_INT(rp_replug_request(0, 0, 0), 0);                 /* unchanged disk asks for nothing */
+    T_EQ_INT(rp_replug_request(0, 5000, 0), 5000);           /* web change not yet shown */
+    T_EQ_INT(rp_replug_request(0, 5000, 5000), 0);           /* already covered */
+    T_EQ_INT(rp_replug_request(7000, 5000, 5000), 7000);     /* forced always */
+    T_EQ_INT(rp_replug_request(7000, 5000, 0), 7000);        /* forced wins over a web change */
+}
+static void test_host_write_never_replugs(void) {
+    sim_t m = {0};
+    /* mount, then the host writes by itself every few seconds for an hour, reading in between */
+    for (uint32_t now = 1000; now < 3600000u; now += 100) {
+        if (now % 4000 == 0) m.host_write_ms = now;
+        if (now % 700 == 0) m.last_read = now;
+        sim_tick(&m, now, true);
+    }
+    T_EQ_INT(m.replugs, 0);
+    /* and a host that reads and writes nothing for a long time */
+    m.last_read = 0;
+    for (uint32_t now = 3600000u; now < 7200000u; now += 100) sim_tick(&m, now, true);
+    T_EQ_INT(m.replugs, 0);
+}
+static void test_web_change_one_replug(void) {
+    sim_t m = {0};
+    m.web_ms = 10000;
+    for (uint32_t now = 10000; now < 60000; now += 100) sim_tick(&m, now, true);
+    T_EQ_INT(m.replugs, 1);
+}
+static void test_web_change_then_host_writes(void) {
+    sim_t m = {0};
+    m.web_ms = 10000;
+    for (uint32_t now = 10000; now < 600000; now += 100) {
+        if (now >= 10500 && now % 1000 == 0) m.host_write_ms = now;   /* the host's writes land after the web change */
+        sim_tick(&m, now, true);
+    }
+    T_EQ_INT(m.replugs, 1);                                   /* once for the web change, none for the writes */
+}
+static void test_forced_replug_still_runs(void) {
+    sim_t m = {0};
+    m.forced_ms = 10000;
+    for (uint32_t now = 10000; now < 30000; now += 100) { m.host_write_ms = now; sim_tick(&m, now, false); }
+    T_EQ_INT(m.replugs, 1);                                   /* auto_refresh off: the button still runs, once */
+    /* auto_refresh off: a web change alone does not */
+    m.web_ms = 40000;
+    for (uint32_t now = 40000; now < 90000; now += 100) sim_tick(&m, now, false);
+    T_EQ_INT(m.replugs, 1);
+}
+static void test_web_change_vs_continuous_reader(void) {
+    /* Unchanged by this fix: a continuous reader defers an automatic replug (rp_change's idle rule); a later web
+     * change restarts nothing, and the replug runs as soon as a 3 s gap appears. */
+    sim_t m = {0};
+    m.web_ms = 10000;
+    uint32_t now = 10000;
+    for (; now < 100000; now += 100) { m.last_read = now; sim_tick(&m, now, true); }
+    T_EQ_INT(m.replugs, 0);
+    for (; now < 110000; now += 100) sim_tick(&m, now, true);
+    T_EQ_INT(m.replugs, 1);
+}
+
 int main(void) {
     T_RUN(test_shape);
     T_RUN(test_attach_after_section);
@@ -163,5 +235,7 @@ int main(void) {
     T_RUN(test_auto_refresh_off); T_RUN(test_boot_verify); T_RUN(test_future_stamps); T_RUN(test_long_uptime); T_RUN(test_build_backoff);
     T_RUN(test_replug_hold);
     T_RUN(test_replug_no_request); T_RUN(test_replug_forced); T_RUN(test_replug_auto); T_RUN(test_replug_future_stamps);
+    T_RUN(test_request_rule); T_RUN(test_host_write_never_replugs); T_RUN(test_web_change_one_replug);
+    T_RUN(test_web_change_then_host_writes); T_RUN(test_forced_replug_still_runs); T_RUN(test_web_change_vs_continuous_reader);
     T_DONE();
 }

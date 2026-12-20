@@ -93,6 +93,10 @@ refused nor deferred. It runs at once, interleaved with the host at sector granu
   cross-linked or lost files. Not reproduced; it follows from the code.
 - The replug that tells the machine to re-read waits for 3 s without READ10 (`main/refresh_policy.c:21-27` via
   `rp_change`), not without WRITE10.
+- Replug rule (stick 2026-12-20): only a forced request (button, API) or a web/app-side change asks for a replug
+  (`rp_replug_request`). The host's own writes never do: it already knows what it wrote, and a desktop OS writes to
+  every volume it mounts, so replugging for them looped (mount, write, replug, mount, ...). A host write still
+  stamps the coherency re-mount, the re-count, the listing generation and the disk gate's quiet window.
 - The host's eject is ignored: `tud_msc_start_stop_cb` returns true and records nothing (`main/usb_msc.c:98`);
   PREVENT/ALLOW MEDIUM REMOVAL is accepted and ignored (`main/usb_msc.c:152`).
 
