@@ -170,7 +170,7 @@ static void test_upload_chunks_and_date(void) {
     T_EQ_INT(fs_upload_begin("", "big.jef", sizeof buf, &u), FS_OK);
     int l0 = locks;
     for (size_t off = 0; off < sizeof buf; off += 1000) T_EQ_INT(fs_upload_write(u, buf + off, 1000), FS_OK);
-    T_EQ_INT(locks - l0, 2);                         /* two full 16 KiB chunks written, 7232 bytes still buffered */
+    T_EQ_INT(locks - l0, (int)(sizeof buf / FS_CHUNK));   /* the full chunks are written, the rest is still buffered */
     T_EQ_INT(closes, 0); T_EQ_INT(changes, 0);       /* temp writes never close catalog files */
     T_EQ_INT(fs_upload_commit(u, 0, fn, sizeof fn), FS_OK); T_EQ_STR(fn, "big.jef");
     T_EQ_INT(closes, 1); T_EQ_INT(changes, 1); T_EQ_INT(locks, unlocks);

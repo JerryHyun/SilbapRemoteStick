@@ -13,6 +13,7 @@
  *   Y n  fc_recover failed in fc_begin            K n  make_room failed in fc_begin
  *   G n  the disk gate refused a detach (dg_result) X 0  the re-mount at the detach failed
  *   A n  the re-mount at the re-attach failed (esp_err)
+ *   B n  NimBLE init (1) or the GATT table (2) failed at boot: the app link is off;  V n  advertising failed (NimBLE rc)
  *   O n  an allocation of n bytes failed;  h<free>/<largest>: internal heap in KiB at the last note */
 #include <stdint.h>
 #include <stdio.h>
@@ -42,6 +43,19 @@ static inline void diag_note(char src, int code) {
     d->code[d->n] = (int16_t)code;
     d->n++;
 }
+/* After a subsystem started: the internal heap (free KiB / largest block KiB) is logged and kept for the diag text,
+ * so a boot that ran short names the step that took the memory. Nothing on the host. */
+#ifdef ESP_PLATFORM
+#include "esp_log.h"
+static inline void diag_heap(const char *what) {
+    diag_t *d = &g_diag;
+    d->free_kb = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
+    d->big_kb = (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
+    ESP_LOGI("heap", "after %s: %u KiB free, largest block %u KiB", what, (unsigned)d->free_kb, (unsigned)d->big_kb);
+}
+#else
+static inline void diag_heap(const char *what) { (void)what; }
+#endif
 /* An allocation of `size` bytes failed: 'O' with the size in bytes (capped), and the heap as it is now (see diag_format). */
 static inline void diag_oom(size_t size) { diag_note('O', size > 32767 ? 32767 : (int)size); }
 /* "d:M7 I1 F3" oldest first; empty when nothing failed since boot. */

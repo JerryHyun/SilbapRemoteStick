@@ -114,6 +114,16 @@ web upload behind it too, so the old path becomes safe before the new one is bui
 - USB: one firmware build. At rest MSC only (PID 0x4002); CDC is compiled in (`CONFIG_TINYUSB_CDC_ENABLED=y`) but is on the bus only while the pairing window is open (MSC + CDC, PID 0x4003, section 6.3). A dev build may add a CDC console that is always there.
 - PSRAM: none is configured in `sdkconfig.defaults`; whether the board has it is not checked here. The design does
   not rely on PSRAM.
+- RAM budget (internal DIRAM, 341,760 bytes, shared by static data, IRAM-resident code and the heap; measured with
+  `idf.py size`, `size-components`, `size-files`): the heap at run time is what the link leaves, so every static byte
+  and every IRAM-placed function is paid out of the radios' and the tasks' memory. State on 2026-12-20: 277 KiB used
+  and 64 KiB left at link time (a 16 KiB send buffer then failed during a BLE send); after the budget work 198.6 KiB
+  used and 143 KiB left. Done: Wi-Fi/lwIP IRAM speed-ups off, FreeRTOS/ringbuf/heap functions in flash, NimBLE pools
+  and controller activities sized for two peripheral links (`sdkconfig.defaults`), `FS_CHUNK` 8 KiB, TinyUSB MSC
+  buffer 4 KiB, delete batch 8. The send buffer and work area are static (one writer at a time through the disk
+  claim). Boot logs the heap after each subsystem (`heap: after ...`), and a failed NimBLE start or advertising is
+  noted in the INFO diag (`B`, `V`). Not done: sharing the per-function path buffers in `fcommit.c`/`fsio_ff.c` (about
+  18 KiB), and the 24 KiB journal (its size fixes the on-card journal area).
 
 ## 4. Target module map
 

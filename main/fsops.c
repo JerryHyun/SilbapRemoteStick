@@ -36,7 +36,7 @@
 
 #define FS_PATH_CAP 1024              /* root + '/' + rel (< WC_PATH_MAX) + '/' + name (<= 255) + " (999)" */
 #define NAME_CAP    256
-#define BATCH       16                /* directory entries read per lock section */
+#define BATCH       8                 /* directory entries read per lock section */
 
 static char s_root[64];
 static fs_hooks_t s_h;

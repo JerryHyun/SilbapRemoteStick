@@ -1,3 +1,4 @@
+#include "diag.h"
 #include <stdio.h>
 #include <string.h>
 #include "esp_log.h"
@@ -63,11 +64,16 @@ void app_main(void) {
         ESP_LOGW(TAG, "no SD card");
     }
 
+    diag_heap("USB");
     net_start(&s_set, false);                    /* after USB: Wi-Fi never delays or blocks the disk; off by default */
+    diag_heap("net");
     refresh_start(&s_set);                       /* watches the SD card from here on */
+    diag_heap("refresh");
     applink_start();                             /* the app protocol task, then its transports */
     ble_link_start();
+    diag_heap("BLE");
     wifi_link_start();
+    diag_heap("Wi-Fi link");
     button_start(&s_set);                        /* only after boot: GPIO0 low at power-on means ROM download mode */
     lcd_ui_ready();                              /* after refresh_start() and net_start(): the display samples both from here */
     stack_mark("at the end of boot");            /* review-3 M1: the deepest boot path is the mount's recovery */
