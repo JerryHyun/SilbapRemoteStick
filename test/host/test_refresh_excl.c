@@ -74,6 +74,7 @@ void sdcard_unlock(void) {}
 void lcd_ui_set_busy(uint8_t b) { L("busy:%u", (unsigned)b); }
 void lcd_ui_set_card_read_only(bool ro) { L(ro ? "ro1" : "ro0"); }
 void card_prep_poll(void) {}
+void card_prep_classify_mounted(void) {}
 void stack_mark(const char *where) { (void)where; }
 void fsio_set_root(const char *drive) { (void)drive; }
 int fs_recover(void) { L("recover"); return FS_OK; }

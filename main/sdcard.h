@@ -11,6 +11,9 @@ void      sdcard_unmount(void);
 #include "sdmmc_cmd.h"
 /* Raw card access with nothing mounted (classify). ESP_ERR_INVALID_STATE while a card is mounted: never unmounts. */
 esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx);
+/* Runs fn on the card the stick has mounted, under the SD lock, without touching the mount (the refresh task's own
+ * classification of a card whose volume went bad). ESP_ERR_INVALID_STATE when no card is mounted. */
+esp_err_t sdcard_with_card(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx);
 /* Card preparation only, inside an exclusive section: unmounts a mounted card first. The caller mounts again. */
 /* The mounted volume's data area: first data LBA (volume-relative) and sectors per cluster (READ_TEST). */
 esp_err_t sdcard_data_area(uint32_t *data_lba, uint32_t *spc);

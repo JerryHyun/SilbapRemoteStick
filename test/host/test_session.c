@@ -505,7 +505,24 @@ static void j_identity(void) {
     T_EQ_INT(strlen(STICK_ID_ALPHABET), 30);
 }
 
+static uint8_t g_card_state;
+static uint8_t card_state_now(void) { return g_card_state; }
+/* A file command that fails on the card itself: what the app is told follows the card state. */
+static void j_card_failure_follows_state(void) {
+    const int EIO_LIKE = 9999;                 /* no mapped fsops code: the card itself failed */
+    T_EQ_INT(store_fs_result(EIO_LIKE), PR_CARD_ERROR);            /* no hook: a card error */
+    store_fs_set_card_state(card_state_now);
+    for (int st = 0; st <= 7; st++) {
+        g_card_state = (uint8_t)st;
+        T_EQ_INT(store_fs_result(EIO_LIKE), st >= 2 && st <= 6 ? PR_CARD_NEEDS_PREP : PR_CARD_ERROR);
+        T_EQ_INT(store_fs_result(FS_OK), PR_OK);
+        T_EQ_INT(store_fs_result(FS_ENOENT), PR_NOT_FOUND);        /* mapped codes are not touched */
+    }
+    store_fs_set_card_state(NULL);
+}
+
 int main(void) {
+    T_RUN(j_card_failure_follows_state);
     T_RUN(j_first_pairing); T_RUN(j_send); T_RUN(j_host_busy); T_RUN(j_link_loss); T_RUN(j_power_cut);
     T_RUN(j_list_paging); T_RUN(j_batch); T_RUN(j_second_device); T_RUN(j_bonds_no_lockout);
     T_RUN(j_forget_and_reset); T_RUN(j_identity);

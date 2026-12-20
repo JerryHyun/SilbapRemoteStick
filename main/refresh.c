@@ -168,6 +168,9 @@ static void fs_broken(void) {
     bool had = s_fs_ok;
     s_fs_ok = false;
     status_set(false, s_sd_ok);
+    /* Say why to the app: a card whose type or size no machine can use is "needs preparing", not a dead end. The
+     * classification is made here, on the refresh task (review-2 I10), on the mount that is already open. */
+    if (s_sd_ok) card_prep_classify_mounted();
     led_state(LED_RED);
     if (had) ESP_LOGE(TAG, "the volume is not mounted after a failed re-mount: file operations fail until it recovers");
 }
