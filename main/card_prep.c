@@ -3,6 +3,7 @@
 #include <string.h>
 #include "applink_dev.h"
 #include "card_prep.h"
+#include "diag.h"
 #include "card_layout.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -201,6 +202,7 @@ void card_prep_services(pc_store_t *s) {
     s->card_info = info;
     s->read_test = read_test;
     store_fs_set_card_state(card_prep_state);
+    s->diag = diag_format;
 }
 
 /* For the LCD (no card access): the card's size in bytes, 0 when unknown (the mounted card's CSD, else the raw card

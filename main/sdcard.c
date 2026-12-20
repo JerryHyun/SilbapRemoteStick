@@ -1,5 +1,6 @@
 #include "sdcard.h"
 #include "board.h"
+#include "diag.h"
 #include "partition_card.h"
 #include "mjournal.h"
 #include "driver/sdmmc_host.h"
@@ -76,10 +77,10 @@ static int mj_dev_sync(void *ctx) { (void)ctx; return s_card && sdmmc_get_status
 
 static DSTATUS vol_initialize(BYTE pdrv) {
     (void)pdrv;
-    if (!s_card || sdmmc_get_status(s_card) != ESP_OK) return STA_NOINIT;
+    if (!s_card || sdmmc_get_status(s_card) != ESP_OK) { diag_note('I', 1); return STA_NOINIT; }
     /* Every mount: a journal group a power cut left on the card is written home before FatFs reads anything. */
     int r = mj_attached() ? mj_mount() : 0;
-    if (r < 0) { ESP_LOGE(TAG, "metadata journal: replay failed; the volume is not mounted"); return STA_NOINIT; }
+    if (r < 0) { diag_note('I', 2); ESP_LOGE(TAG, "metadata journal: replay failed; the volume is not mounted"); return STA_NOINIT; }
     if (r == 1) ESP_LOGW(TAG, "metadata journal: a group cut by power loss was written home");
     if (r == 2) ESP_LOGW(TAG, "metadata journal: left by a volume that was re-formatted since; discarded");
     if (r == 3) ESP_LOGW(TAG, "metadata journal: the card was changed elsewhere after a power cut; journal discarded, "
@@ -113,7 +114,7 @@ static DRESULT vol_read(BYTE pdrv, BYTE *buff, DWORD sector, UINT count) {
     if (!vol_in_range(sector, count)) return RES_PARERR;
     esp_err_t err = s_card && mj_attached() ? (mj_read(sector, buff, count) ? ESP_FAIL : ESP_OK)
                                             : med_read(buff, sector, count);
-    if (err != ESP_OK) { ESP_LOGE(TAG, "read lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
+    if (err != ESP_OK) { diag_note('R', (int)err); ESP_LOGE(TAG, "read lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
 
@@ -123,7 +124,7 @@ static DRESULT vol_write(BYTE pdrv, const BYTE *buff, DWORD sector, UINT count) 
     if (!vol_in_range(sector, count)) return RES_PARERR;
     esp_err_t err = s_card && mj_attached() ? (mj_write(sector, buff, count) ? ESP_FAIL : ESP_OK)
                                             : med_write(buff, sector, count);
-    if (err != ESP_OK) { ESP_LOGE(TAG, "write lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
+    if (err != ESP_OK) { diag_note('W', (int)err); ESP_LOGE(TAG, "write lba %lu+%lu failed: %s", (unsigned long)sector, (unsigned long)count, esp_err_to_name(err)); return RES_ERROR; }
     return RES_OK;
 }
 
@@ -253,6 +254,7 @@ static esp_err_t card_mount(void) {
     /* 1: mount now, so a wrong or unformatted filesystem is an error here rather than on the first fopen. */
     FRESULT res = f_mount(s_fs, drv, 1);
     if (res != FR_OK) {
+        diag_note('M', (int)res);
         ESP_LOGE(TAG, "mounting %s (lba %lu, %lu sectors) failed: FatFs %d; the volume is not a readable "
                  "FAT32 filesystem (not formatted, not repaired)", SD_MOUNT,
                  (unsigned long)s_vol.first_lba, (unsigned long)s_vol.sectors, (int)res);
@@ -384,6 +386,7 @@ esp_err_t sdcard_remount(void) {
     f_mount(NULL, drv, 0);                 /* no flush, no refusal: see above */
     FRESULT res = f_mount(s_fs, drv, 1);
     if (res != FR_OK) {
+        diag_note('M', (int)res);
         if (!s_remount_warned) {
             s_remount_warned = true;
             ESP_LOGW(TAG, "re-mount of %s failed: FatFs %d; /sd is unmounted, trying once more", SD_MOUNT, (int)res);
@@ -392,6 +395,7 @@ esp_err_t sdcard_remount(void) {
         }
         res = f_mount(s_fs, drv, 1);
         if (res != FR_OK) {
+            diag_note('N', (int)res);
             /* Nothing else can mount it: the VFS is still registered and the diskio window valid, so the next
              * sdcard_remount (the caller retries) is the recovery path. Say so once, then keep quiet. */
             if (!s_remount_broken) {

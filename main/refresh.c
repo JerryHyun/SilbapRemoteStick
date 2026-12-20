@@ -9,6 +9,7 @@
 #include "board.h"
 #include "applink.h"
 #include "card_prep.h"
+#include "diag.h"
 #include "fsio.h"
 #include "fsops.h"
 #include "fs_names.h"
@@ -411,6 +412,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
     dg_input_t in = gate_input(prep ? s_sd_ok : s_sd_ok && s_fs_ok);
     dg_result_t r = dg_decide(&in, now);
     if (r != DG_GO) {
+        diag_note('G', (int)r);
         ESP_LOGI(TAG, "exclusive refused: %d (host wrote %u ms ago, released %d)", (int)r,
                  in.last_host_write ? (unsigned)(now - in.last_host_write) : 0u, (int)in.host_released);
         return r;
@@ -427,6 +429,7 @@ static dg_result_t excl_detach(uint32_t now, bool prep) {
     /* Card preparation re-mounts a usable volume too and counts it below: card_prep.c formats only a card with no
      * user file (review-4 S5). */
     if ((!prep || s_fs_ok) && sdcard_remount() != ESP_OK) {
+        diag_note('X', 0);
         ESP_LOGW(TAG, "exclusive: re-mount failed; giving the disk back");
         if (rp_attach(false, sdcard_present()) == RP_ATTACH_GONE) sd_gone();   /* no medium, not a failing READY */
         else fs_broken();
@@ -462,6 +465,7 @@ static void excl_attach(void) {
         }
         break;
     case RP_ATTACH_BROKEN:
+        diag_note('A', (int)e);
         ESP_LOGW(TAG, "exclusive: re-mount after the change failed: %s", esp_err_to_name(e));
         fs_broken();
         break;
