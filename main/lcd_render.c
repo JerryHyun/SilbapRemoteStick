@@ -494,7 +494,7 @@ static void draw_pair(const cv_t *c, const lcd_scene_t *s, int L) {
 /* The top line of SC_RECEIVING: a blue down arrow, then the name (or a file icon and the extension). */
 static void rx_top(const cv_t *c, const lcd_scene_t *s, int x, int y, int w) {
     arrow_down(c, x + 4, y - 1, 12, C_ACC);
-    x += 11; w -= 11;
+    x += 15; w -= 15;
     if (s->flags & LS_F_DOC) { doc_s(c, x, y - 1, 9, 12, C_WHITE); x += 13; w -= 13; }
     if (s->top[0]) text_fit(c, x, y, s->top, w, C_WHITE, 0);
 }

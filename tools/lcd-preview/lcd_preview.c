@@ -3,6 +3,8 @@
  * them into scaled PNGs, greyscale versions and contact sheets.
  *
  *   lcd_preview <outdir>        writes <outdir>/NN_<name>_r<rot>.ppm (rot 0..3) for every scene
+ *   lcd_preview --final <outdir> writes the approved round-2 set (<name>-final.ppm, portrait-<name>-final.ppm) with
+ *                               the values of the r2 sheets; screens_final.sh turns them into the final sheets
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,11 +52,11 @@ static const spec_t SPECS[] = {
     { "error", s_error, T0 },
 };
 
-static void write_ppm(const char *path, const uint16_t *px) {
+static void write_ppm_wh(const char *path, const uint16_t *px, int w, int h) {
     FILE *f = fopen(path, "wb");
     if (!f) { perror(path); exit(1); }
-    fprintf(f, "P6\n%d %d\n255\n", LCD_PANEL_W, LCD_PANEL_H);
-    for (int i = 0; i < LCD_PANEL_W * LCD_PANEL_H; i++) {
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; i++) {
         unsigned v = px[i];
         unsigned r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
         fputc((int)((r << 3) | (r >> 2)), f); fputc((int)((g << 2) | (g >> 4)), f); fputc((int)((b << 3) | (b >> 2)), f);
@@ -62,8 +64,89 @@ static void write_ppm(const char *path, const uint16_t *px) {
     fclose(f);
 }
 
+static void write_ppm(const char *path, const uint16_t *px) { write_ppm_wh(path, px, LCD_PANEL_W, LCD_PANEL_H); }
+
+/* Portrait (rot 1) as the person sees it: 80 x 160, logical (x, y) = panel (159 - y, x). */
+static void write_ppm_portrait(const char *path, const uint16_t *px) {
+    static uint16_t lg[LCD_PANEL_W * LCD_PANEL_H];
+    for (int y = 0; y < LCD_PANEL_W; y++)
+        for (int x = 0; x < LCD_PANEL_H; x++) lg[y * LCD_PANEL_H + x] = px[x * LCD_PANEL_W + (LCD_PANEL_W - 1 - y)];
+    write_ppm_wh(path, lg, LCD_PANEL_H, LCD_PANEL_W);
+}
+
+
+/* ---- --final: the approved round-2 set, with the values of the r2 sheets, through ls_select + lcd_render ---- */
+
+static void base(lcd_in_t *in) {           /* a stick in use: one paired app, a counted card */
+    strcpy(in->id, "WW8M");
+    in->bonds = 1;
+    in->files_known = true; in->files = 38;
+    in->free_known = true; in->free_bytes = 12400000000ull;
+    in->prep_profile = -1;
+}
+static void f_nobond(lcd_in_t *in)   { in->bonds = 0; }
+static void f_away(lcd_in_t *in)     { (void)in; }
+static void f_app(lcd_in_t *in)      { in->apps = 1; }
+static void f_wifi(lcd_in_t *in)     { in->apps = 1; in->wifi = LS_WIFI_ONLINE; in->rssi = -60; strcpy(in->ssid, "HomeNet"); }
+static void f_pair(lcd_in_t *in)     { in->bonds = 0; in->pair = LS_PAIR_OPEN; in->pair_secs = 240; }
+static void f_pair_late(lcd_in_t *in){ in->bonds = 0; in->pair = LS_PAIR_OPEN; in->pair_secs = 25; }
+static void f_code(lcd_in_t *in)     { in->bonds = 0; in->pair = LS_PAIR_CODE; in->passkey = 482913; in->code_secs = 42; }
+static void f_recv(lcd_in_t *in)     { in->apps = 1; in->receiving = true; in->percent = 64; strcpy(in->rx_name, "rose.pes");
+                                       in->rx_have = 640000; in->rx_size = 1000000; }
+static void f_recv_k(lcd_in_t *in)   { f_recv(in); strcpy(in->rx_name, "\xEC\x9E\xA5\xEB\xAF\xB8.pes"); }
+static void f_wifi_conn(lcd_in_t *in){ in->apps = 1; in->wifi = LS_WIFI_CONNECTING; strcpy(in->ssid, "HomeNet"); }
+static void f_unread(lcd_in_t *in)   { in->card = LS_CARD_UNREADABLE; in->card_kind = 3 /* CARD_EXFAT_OR_NTFS */;
+                                       in->card_bytes = 255869321216ull; }
+static void f_prep(lcd_in_t *in)     { in->busy = LS_BUSY_PREP; in->prep_profile = 0; }
+static void f_nocard(lcd_in_t *in)   { in->card = LS_CARD_NONE; }
+static void f_ro(lcd_in_t *in)       { in->card = LS_CARD_READONLY; }
+static void f_busy(lcd_in_t *in)     { in->busy = LS_BUSY_DISK; }
+static void f_holdpair(lcd_in_t *in) { in->btn_down = true; in->btn_ms = 1500; }
+static void f_holdreset(lcd_in_t *in){ in->btn_down = true; in->btn_ms = 11000; }
+static void f_error(lcd_in_t *in)    { in->fw_error = LS_ERR_USB; }
+static void f_boot(lcd_in_t *in)     { in->booting = true; }
+
+/* ev: a notice raised just before (LE_NONE = none); joined: Wi-Fi was connecting on the pass before */
+#define LE_NONE ((lcd_event_t)0)
+typedef struct { const char *name; void (*setup)(lcd_in_t *); lcd_event_t ev; int joined; } fspec_t;
+static const fspec_t FINAL[] = {
+    { "idle-nobond", f_nobond, LE_NONE, 0 }, { "idle-away", f_away, LE_NONE, 0 }, { "idle-app", f_app, LE_NONE, 0 },
+    { "idle-wifi", f_wifi, LE_NONE, 0 }, { "boot", f_boot, LE_NONE, 0 }, { "pair", f_pair, LE_NONE, 0 },
+    { "pair-late", f_pair_late, LE_NONE, 0 }, { "code", f_code, LE_NONE, 0 }, { "wrong-code", f_nobond, LE_WRONG_CODE, 0 },
+    { "connected", f_app, LE_CONNECTED, 0 }, { "hold-pair", f_holdpair, LE_NONE, 0 }, { "receiving", f_recv, LE_NONE, 0 },
+    { "receiving-k", f_recv_k, LE_NONE, 0 }, { "done", f_app, LE_DONE, 0 }, { "wifi-connecting", f_wifi_conn, LE_NONE, 0 },
+    { "wifi-ok", f_wifi, LE_NONE, 1 }, { "wifi-failed", f_app, LE_WIFI_FAILED, 0 }, { "no-card", f_nocard, LE_NONE, 0 },
+    { "card-unreadable", f_unread, LE_NONE, 0 }, { "card-readonly", f_ro, LE_NONE, 0 }, { "preparing", f_prep, LE_NONE, 0 },
+    { "busy-disk", f_busy, LE_NONE, 0 }, { "failed", f_app, LE_FAILED, 0 }, { "error", f_error, LE_NONE, 0 },
+    { "hold-reset", f_holdreset, LE_NONE, 0 },
+};
+
+static int final_set(const char *dir) {
+    static uint16_t px[LCD_PANEL_W * LCD_PANEL_H];
+    for (unsigned i = 0; i < sizeof FINAL / sizeof FINAL[0]; i++)
+        for (int rot = 0; rot < 2; rot++) {
+            lcd_state_t st; ls_init(&st, (uint8_t)rot);
+            lcd_in_t in; memset(&in, 0, sizeof in);
+            base(&in);
+            FINAL[i].setup(&in);
+            if (FINAL[i].joined) {
+                lcd_in_t was = in; was.wifi = LS_WIFI_CONNECTING;
+                (void)ls_select(&st, &was, T0 - 100);
+            }
+            if (FINAL[i].ev != LE_NONE) ls_event(&st, FINAL[i].ev, T0 - 100);
+            lcd_scene_t s = ls_select(&st, &in, T0);
+            lcd_render_band(&s, T0, px, 0, LCD_PANEL_H);
+            char path[512];
+            snprintf(path, sizeof path, "%s/%s%s-final.ppm", dir, rot ? "portrait-" : "", FINAL[i].name);
+            if (rot) write_ppm_portrait(path, px); else write_ppm(path, px);
+        }
+    printf("%u final pictures x 2 orientations\n", (unsigned)(sizeof FINAL / sizeof FINAL[0]));
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: lcd_preview <outdir>\n"); return 2; }
+    if (argc == 3 && strcmp(argv[1], "--final") == 0) return final_set(argv[2]);
+    if (argc < 2) { fprintf(stderr, "usage: lcd_preview [--final] <outdir>\n"); return 2; }
     static uint16_t px[LCD_PANEL_W * LCD_PANEL_H];
     for (unsigned i = 0; i < sizeof SPECS / sizeof SPECS[0]; i++) {
         for (int rot = 0; rot < 4; rot++) {
