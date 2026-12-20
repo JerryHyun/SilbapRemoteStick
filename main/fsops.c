@@ -113,6 +113,37 @@ typedef struct {
     char a[FS_PATH_CAP], b[FS_PATH_CAP], t[FS_PATH_CAP];
 } work_t;
 
+/* One work area and one upload buffer, allocated once (BSS), not per call (review: a 16 KiB block per send on a heap
+ * that NimBLE and the LCD have fragmented was refused, and the send died with CARD_ERROR). Safe because every caller
+ * is a writer inside the disk claim (fs_claim: one writer at a time, web or app, nested steps of the same writer
+ * included), and the flag below hands the area out once; a second taker, if one ever exists, falls back to the heap
+ * as before and a failure there is noted (diag 'O') instead of being a bare FS_EIO. */
+static work_t s_work;
+static bool s_work_used;
+/* The delete walk's name batch (4 KiB) is taken per recursion level: the top level uses the static one. */
+static char s_nm[BATCH][NAME_CAP];
+static bool s_nm_used;
+static char (*nm_take(void))[NAME_CAP] {
+    if (!__atomic_exchange_n(&s_nm_used, true, __ATOMIC_ACQ_REL)) return s_nm;
+    char (*p)[NAME_CAP] = malloc(BATCH * NAME_CAP);
+    if (!p) diag_oom(BATCH * NAME_CAP);
+    return p;
+}
+static void nm_give(char (*p)[NAME_CAP]) {
+    if (p == s_nm) __atomic_store_n(&s_nm_used, false, __ATOMIC_RELEASE);
+    else free(p);
+}
+static work_t *work_take(void) {
+    if (!__atomic_exchange_n(&s_work_used, true, __ATOMIC_ACQ_REL)) return &s_work;
+    work_t *w = malloc(sizeof *w);
+    if (!w) diag_oom(sizeof *w);
+    return w;
+}
+static void work_give(work_t *w) {
+    if (w == &s_work) __atomic_store_n(&s_work_used, false, __ATOMIC_RELEASE);
+    else free(w);
+}
+
 /* out = root[/rel][/name]; false when it does not fit. */
 static bool absp(char *out, const char *rel, const char *name) {
     int n = snprintf(out, FS_PATH_CAP, "%s%s%s%s%s", s_root, *rel ? "/" : "", rel, name ? "/" : "", name ? name : "");
@@ -130,7 +161,7 @@ static bool is_dir(const char *abs) { struct stat st; return stat(abs, &st) == 0
 static int mkdir_impl(const char *rel) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
-    work_t *w = malloc(sizeof *w);
+    work_t *w = work_take();
     if (!w) { fs_inflight_leave(); return FS_EIO; }
     int rc = FS_EINVAL;
     if (!wc_norm_path(rel, w->rel, sizeof w->rel - 1) || !w->rel[0]) goto out;
@@ -143,7 +174,7 @@ static int mkdir_impl(const char *rel) {
     if (rc == FS_OK) changed();                          /* the folder shows up on the disk; nothing served is touched */
 out:
     fs_inflight_leave();
-    free(w);
+    work_give(w);
     return rc;
 }
 
@@ -158,7 +189,7 @@ int fs_mkdir(const char *rel) {
 static int rename_impl(const char *rel, const char *new_name) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
-    work_t *w = malloc(sizeof *w);
+    work_t *w = work_take();
     if (!w) { fs_inflight_leave(); return FS_EIO; }
     int rc = FS_EINVAL;
     if (!wc_norm_path(rel, w->rel, sizeof w->rel - 1) || !w->rel[0]) goto out;
@@ -180,7 +211,7 @@ static int rename_impl(const char *rel, const char *new_name) {
     if (rc == FS_OK && !same) changed();
 out:
     fs_inflight_leave();
-    free(w);
+    work_give(w);
     return rc;
 }
 
@@ -197,7 +228,7 @@ int fs_rename(const char *rel, const char *new_name) {
 static int move_impl(const char *rel, const char *dst_dir_rel) {
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
-    work_t *w = malloc(sizeof *w);
+    work_t *w = work_take();
     if (!w) { fs_inflight_leave(); return FS_EIO; }
     int rc = FS_EINVAL;
     if (!wc_norm_path(rel, w->rel, sizeof w->rel - 1) || !w->rel[0]) goto out;
@@ -221,7 +252,7 @@ static int move_impl(const char *rel, const char *dst_dir_rel) {
     if (rc == FS_OK && !same) changed();
 out:
     fs_inflight_leave();
-    free(w);
+    work_give(w);
     return rc;
 }
 
@@ -238,7 +269,7 @@ int fs_move(const char *rel, const char *dst_dir_rel) {
  * closed every time: the USB side may have opened one in between), descend into the first subfolder, rmdir a
  * folder once it reads empty and climb back. Stops with FS_EIO when a pass makes no progress. */
 static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
-    char (*nm)[NAME_CAP] = malloc(BATCH * NAME_CAP);
+    char (*nm)[NAME_CAP] = nm_take();
     if (!nm) return FS_EIO;
     unsigned char type[BATCH];
     int rc = FS_OK;
@@ -290,7 +321,7 @@ static int rm_tree(char *p, size_t base_len, uint32_t *files, bool *any) {
         if (sub >= 0) { p[len] = '/'; strcpy(p + len + 1, nm[sub]); continue; }
         if (!progress) { rc = denied ? FS_EROFS : FS_EIO; break; }
     }
-    free(nm);
+    nm_give(nm);
     return rc;
 }
 
@@ -299,7 +330,7 @@ static int delete_impl(const char *rel, uint32_t *removed_files) {
     if (removed_files) *removed_files = 0;
     if (!s_ready) return FS_EIO;
     fs_inflight_enter();
-    work_t *w = malloc(sizeof *w);
+    work_t *w = work_take();
     if (!w) { fs_inflight_leave(); return FS_EIO; }
     int rc = FS_EINVAL;
     bool any = false;
@@ -322,7 +353,7 @@ out:
     if (any) changed();
     if (removed_files) *removed_files = files;
     fs_inflight_leave();
-    free(w);
+    work_give(w);
     return rc;
 }
 
@@ -343,6 +374,18 @@ struct fs_upload {
     char name[NAME_CAP];
     uint8_t buf[FS_CHUNK];
 };
+static fs_upload_t s_upload;                             /* the one upload in progress (fcommit allows one too) */
+static bool s_upload_used;
+static fs_upload_t *up_take(void) {
+    if (!__atomic_exchange_n(&s_upload_used, true, __ATOMIC_ACQ_REL)) return &s_upload;
+    fs_upload_t *u = malloc(sizeof *u);
+    if (!u) diag_oom(sizeof *u);
+    return u;
+}
+static void up_give(fs_upload_t *u) {
+    if (u == &s_upload) __atomic_store_n(&s_upload_used, false, __ATOMIC_RELEASE);
+    else free(u);
+}
 
 int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, fs_upload_t **out) {
     if (!out) return FS_EINVAL;
@@ -351,8 +394,8 @@ int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, f
     int rc = fs_claim();                                  /* held until commit/abort: the host stays detached */
     if (rc) return rc;
     fs_inflight_enter();                                  /* the temp file stays open until commit/abort */
-    fs_upload_t *u = malloc(sizeof *u);
-    work_t *w = malloc(sizeof *w);
+    fs_upload_t *u = up_take();
+    work_t *w = work_take();
     rc = FS_EIO;
     if (!u || !w) goto fail;
     rc = FS_EINVAL;
@@ -369,14 +412,14 @@ int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, f
     else rc = fc_begin(u->dir, w->name, &u->fc);   /* w->name: the longest name commit may try */
     unlock();
     if (rc) goto fail;
-    free(w);
+    work_give(w);
     *out = u;
     return FS_OK;
 fail:
     diag_note('U', rc);
     fs_inflight_leave();
-    free(u);
-    free(w);
+    up_give(u);
+    work_give(w);
     fs_release();
     return rc;
 }
@@ -416,7 +459,7 @@ static int cand(work_t *w, const fs_upload_t *u, unsigned k) {
 }
 
 static void upload_end(fs_upload_t *u) {
-    free(u);
+    up_give(u);
     fs_inflight_leave();                                 /* the matching enter was in fs_upload_begin */
     fs_release();                                        /* re-attaches the host (outermost claim) */
 }
@@ -479,7 +522,7 @@ int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_
     if (!u) return FS_EINVAL;
     if (final_name && fn_sz) final_name[0] = 0;
     activity();
-    work_t *w = malloc(sizeof *w);
+    work_t *w = work_take();
     int rc = w ? fs_upload_close(u) : FS_EIO;
     if (rc) goto fail;
     if (!mtime) mtime = now_s();
@@ -502,15 +545,15 @@ int fs_upload_commit(fs_upload_t *u, int64_t mtime, char *final_name, size_t fn_
     if (rc) goto fail;
     changed();
     if (final_name && fn_sz) snprintf(final_name, fn_sz, "%s", w->name);
-    free(w);
+    work_give(w);
     upload_end(u);
     return FS_OK;
 fail:
-    free(w);
+    work_give(w);
     fs_upload_abort(u);                                  /* removes the temp file */
     return rc;
 consumed:                                                /* fc_commit rolled back and ended the upload itself */
-    free(w);
+    work_give(w);
     upload_end(u);
     return rc;
 }

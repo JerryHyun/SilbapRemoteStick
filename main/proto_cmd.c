@@ -58,7 +58,7 @@ static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *
     pf_put_u32(w, s->generation(s->ctx));
     pf_put_u8(w, s->bond_count ? s->bond_count(s->ctx) : 0);
     pf_put_u8(w, other_writer(l) ? 1 : 0);
-    char dg[32] = "";
+    char dg[48] = "";
     if (!other_writer(l) && s->diag) s->diag(dg, sizeof dg);   /* the busy platform's slot is free unless another device sends */
     pf_put_str(w, dg);
     pf_put_u8(w, s->wifi_state ? s->wifi_state(s->ctx) : 0);
