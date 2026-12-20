@@ -11,6 +11,7 @@
  * calls itself or shares a buffer with a function it calls, so paths live in static storage, one set per function.
  * tools/stack_gate.py checks the resulting depth against each task's stack on the real Xtensa build. */
 #include "fcommit.h"
+#include "diag.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,12 +282,12 @@ int fc_begin(const char *dir, const char *longest_name, fc_up_t **out) {
     if (s_open) return FS_EBUSY;
     if (!dir || strlen(dir) >= DIR_CAP || !longest_name || depth_of(dir) > FC_MAX_DEPTH) return FS_EINVAL;
     /* Work files left by an earlier cut or failed step: cleaned first, so none of them is mistaken for this send's. */
-    if (fc_records_left() && fc_recover() != FS_OK) return FS_EIO;
+    if (fc_records_left() && fc_recover() != FS_OK) { diag_note('Y', FS_EIO); return FS_EIO; }
     if (!is_folder(dir)) return FS_ENOENT;
     /* the temp, the parked old file, the final name, and recovery's rename of the old file back */
     size_t m = name_slots(longest_name), need[] = { 1, 1 + (u16_units(longest_name) + 9 + 12) / 13, m, m };
     int rc = make_room(dir, need, 4);
-    if (rc) { LOGW("begin: room %d", rc); return rc; }
+    if (rc) { diag_note('K', rc); LOGW("begin: room %d", rc); return rc; }
     fc_up_t *u = calloc(1, sizeof *u);
     if (!u) return FS_EIO;
     u->epoch = s_epoch;

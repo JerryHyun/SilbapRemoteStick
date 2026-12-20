@@ -12,6 +12,7 @@
  *   that chkdsk reclaims), never a live file on freed clusters.
  * Under the metadata journal (mjournal.h) each of those calls lands whole, so the two-entry state of a rename is never
  * seen after a cut; without it it can be. */
+#include "diag.h"
 #include "fsio.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +50,7 @@ static int map(FRESULT r) {
     case FR_NO_FILE: case FR_NO_PATH: return FS_ENOENT;
     case FR_INVALID_NAME:       return FS_EINVAL;
     case FR_DENIED: case FR_WRITE_PROTECTED: return FS_EROFS;
-    default:                    return FS_EIO;
+    default:                    diag_note('F', (int)r); return FS_EIO;
     }
 }
 

@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "diag.h"
 #include "webcore.h"
 #include "fcommit.h"
 #include "fsio.h"
@@ -71,7 +72,9 @@ int fs_probe_writable(void) {
 int fs_claim(void) {
     if (!s_ready) return FS_EIO;
     if (s_vol_ro) return FS_EROFS;                        /* before the host is detached for nothing */
-    return s_h.claim ? s_h.claim() : FS_OK;
+    int rc = s_h.claim ? s_h.claim() : FS_OK;
+    if (rc) diag_note('C', rc);
+    return rc;
 }
 /* Before the host may get the card back: no work file of the stick's may outlive the operation that made it (a step
  * that failed half-way), or the machine would see it and recovery would later act on a card it has changed (review-3 I4).
@@ -370,6 +373,7 @@ int fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, f
     *out = u;
     return FS_OK;
 fail:
+    diag_note('U', rc);
     fs_inflight_leave();
     free(u);
     free(w);
