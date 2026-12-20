@@ -18,67 +18,7 @@
 
 #include <stdlib.h>
 
-#define C_ACC RGB(0x69, 0x8A, 0xC8)   /* the app's one blue */
-#define C_DIM RGB(40, 40, 40)         /* the track under a line */
-
-/* ---- glyphs the proposal adds (stroke weights as in lcd_render.c) ---- */
-
-/* The Bluetooth rune, h tall, centred on (cx, cy). */
-static void bt_rune(const cv_t *c, int cx, int cy, int h, int t, uint16_t col) {
-    int top = cy - h / 2, bot = cy + h / 2, q = h / 4, x0 = cx - h / 8;
-    thick_line(c, x0, top, x0, bot, t, col);
-    thick_line(c, x0, top, x0 + q, cy - q, t, col);
-    thick_line(c, x0 + q, cy - q, x0 - q, cy + q, t, col);
-    thick_line(c, x0, bot, x0 + q, cy + q, t, col);
-    thick_line(c, x0 + q, cy + q, x0 - q, cy - q, t, col);
-}
-
-/* A small SD card for the status strip: outline with the cut corner, w x h, top-left (x, y). */
-static void card_s(const cv_t *c, int x, int y, int w, int h, uint16_t col) {
-    int ch = w / 3;
-    rect(c, x, y, 2, h, col);
-    rect(c, x, y + h - 2, w, 2, col);
-    rect(c, x + w - 2, y + ch, 2, h - ch, col);
-    rect(c, x, y, w - ch, 2, col);
-    thick_line(c, x + w - ch, y, x + w - 1, y + ch, 2, col);
-}
-
-/* A small Wi-Fi fan for the status strip: dot at the bottom centre (cx, by), three arcs. */
-static void wifi_s(const cv_t *c, int cx, int by, uint16_t col) {
-    disc(c, cx, by - 1, 1, col);
-    for (int i = 0; i < 3; i++) {
-        int ro = 4 + i * 4;
-        sector(c, cx, by, ro, ro - 2, 360 - 45, 360 + 45, col);
-    }
-}
-
-/* The time / progress line of the bottom zone: grey track, blue share. */
-static void line_bottom(const cv_t *c, int perm, uint16_t col) {
-    rect(c, 8, 72, 144, 4, C_DIM);
-    if (perm > 0) rect(c, 8, 72, 144 * (perm > 1000 ? 1000 : perm) / 1000, 4, col);
-}
-
-/* "Hold the button": the button (a dot) inside the blue ring that fills while it is held (SC_HOLD_PAIR's own ring),
- * drawn three quarters full, and two chevrons pressing down on it. */
-static void hold_glyph(const cv_t *c, int cx, int cy, int r, uint16_t col) {
-    sector(c, cx, cy, r, r - 3, 0, 360, C_GREY);
-    sector(c, cx, cy, r, r - 3, 0, 270, C_ACC);
-    disc(c, cx, cy, r - 6, col);
-}
-
-/* A small phone for the status strip: outline with a thick chin (phone() reads as a box at this size). */
-static void phone_s(const cv_t *c, int x, int y, int w, int h, uint16_t col) {
-    rect(c, x, y, w, 2, col);
-    rect(c, x, y, 2, h, col);
-    rect(c, x + w - 2, y, 2, h, col);
-    rect(c, x, y + h - 4, w, 4, col);
-    rect(c, x + w / 2 - 1, y + h - 3, 2, 2, C_BLACK);
-}
-
-static void arrow_right(const cv_t *c, int x, int cy, int w, uint16_t col) {
-    rect(c, x, cy - 1, w - 5, 3, col);
-    tri_fill(c, x + w - 6, cy - 5, x + w - 6, cy + 5, x + w, cy, col);
-}
+#include "mock_glyphs.h"
 
 /* The status strip of the idle screens, right-aligned: [phone] [Wi-Fi] [card]. */
 typedef struct { int link; int wifi; int card; } strip_t;   /* link: 0 none, 1 app connected; wifi: 0 off, 1 on;
