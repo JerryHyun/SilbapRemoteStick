@@ -312,7 +312,11 @@ after its fields is `BAD_FRAME`.
 
 1. `SEND_BEGIN` with the final path, size and CRC-32 of the whole file.
    - The stick takes the disk from the machine (section 7). If the machine wrote in the last 3 s and did not
-     eject, the answer is `BUSY_MACHINE`. Ask the person to try again; never retry automatically.
+     eject, the answer is `BUSY_MACHINE`. A refused `SEND_BEGIN` wrote nothing and opened no transfer, so asking
+     again cannot store a file twice: the app asks again about once a second for up to 15 s (the gate opens after
+     3 s without a host write and 1 s without a host read; a host that reads without pause stops counting after
+     10 s), then tells the person. It never repeats anything else by itself: not a transfer that began, not a
+     commit.
    - Free space must be size + 1 MiB, otherwise `NO_SPACE`.
    - The folder must exist, except `EMB/Embf`, which the stick creates when a send goes there.
    - A new SEND_BEGIN on the same link ends that link's earlier transfer.
@@ -426,7 +430,7 @@ refuses the whole batch with `BAD_PATH` and nothing is touched.
 | 5 | PAIRING_CLOSED | IDENTIFY unbonded, or the USB channel, outside the window |
 | 6 | – | Retired (was LOCKED_OUT in version 1; there is no lockout). Never sent |
 | 7 | WRONG_LINK | This command is not allowed on this link (on Wi-Fi: section 3.2). Use BLE (or the USB cable for the commands it allows, section 3.3) |
-| 10 | BUSY_MACHINE | The machine wrote within 3 s and has not ejected. Offer a manual retry |
+| 10 | BUSY_MACHINE | The machine (or a computer) used the disk within the quiet window and has not ejected. For `SEND_BEGIN`: ask again about once a second for up to 15 s, then offer a manual retry (4.3). Everything else: a manual retry |
 | 11 | BUSY_OTHER_DEVICE | Another device is sending or changing files |
 | 12 | BUSY_STICK | The stick is busy (preparing, re-mounting) |
 | 20 | NO_CARD | No card and no internal disk |

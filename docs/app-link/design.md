@@ -258,7 +258,7 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 | 5 | PAIRING_CLOSED | IDENTIFY/pairing outside the window |
 | 6 | – | Retired in version 2 (was LOCKED_OUT; no lockout) |
 | 7 | WRONG_LINK | Not allowed on this link (key, Wi-Fi password, pairing and forget-all on Wi-Fi; everything but HELLO, INFO, APP_KEY_SET, WIFI_SET, WIFI_ENABLE on the USB cable) |
-| 10 | BUSY_MACHINE | The machine wrote within the quiet window (3 s) and has not ejected. App shows a manual "다시" (never automatic) |
+| 10 | BUSY_MACHINE | The machine wrote within the quiet window (3 s) and has not ejected. For SEND_BEGIN the app asks again about once a second for up to 15 s (a refusal stored nothing), then shows a manual "다시"; other commands are never repeated automatically |
 | 11 | BUSY_OTHER_DEVICE | Another device holds the writer lock; body carries its platform word |
 | 12 | BUSY_STICK | The stick itself is busy (card preparation, remount, replug) |
 | 20 | NO_CARD | No card and no internal disk |
