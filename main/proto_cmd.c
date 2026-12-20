@@ -48,6 +48,10 @@ static proto_result_t do_hello(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
     return PR_OK;
 }
 
+/* Path lists of DELETE and MOVE: commands are handled one at a time on the protocol task, so one pair serves both (RAM
+ * budget). */
+static char s_path_a[PC_DELETE_MAX][PF_PATH_MAX + 1], s_path_b[PC_DELETE_MAX][PF_PATH_MAX + 1];
+
 static proto_result_t do_info(const pc_store_t *s, const pc_link_t *l, pf_wr_t *w) {
     uint64_t total = 0, fr = 0;
     if (card_ok(s) == PR_OK) s->space(s->ctx, &total, &fr);
@@ -94,7 +98,7 @@ static proto_result_t do_stat(const pc_store_t *s, pf_rd_t *r, pf_wr_t *w) {
 
 static proto_result_t do_delete(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t count;
-    static char paths[PC_DELETE_MAX][PF_PATH_MAX + 1];       /* 2 KiB: off the protocol task's 6 KiB stack */
+    char (*paths)[PF_PATH_MAX + 1] = s_path_a;               /* 2 KiB: off the protocol task's 6 KiB stack */
     if (!pf_get_u8(r, &count) || count == 0 || count > PC_DELETE_MAX) return PR_BAD_FRAME;
     for (int i = 0; i < count; i++) if (!pf_get_str(r, paths[i], sizeof paths[i])) return PR_BAD_FRAME;
     if (!pf_rd_ok(r)) return PR_BAD_FRAME;
@@ -224,7 +228,7 @@ static proto_result_t do_send_abort(const pc_store_t *s, pc_link_t *l, pf_rd_t *
 
 static proto_result_t do_move(const pc_store_t *s, const pc_link_t *l, pf_rd_t *r, pf_wr_t *w) {
     uint8_t count;
-    static char from[PC_DELETE_MAX][PF_PATH_MAX + 1], to[PC_DELETE_MAX][PF_PATH_MAX + 1];
+    char (*from)[PF_PATH_MAX + 1] = s_path_a, (*to)[PF_PATH_MAX + 1] = s_path_b;
     if (!s->move) return PR_UNSUPPORTED;
     if (!pf_get_u8(r, &count) || count == 0 || count > PC_DELETE_MAX) return PR_BAD_FRAME;
     for (int i = 0; i < count; i++)

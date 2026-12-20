@@ -14,7 +14,9 @@
  *   G n  the disk gate refused a detach (dg_result) X 0  the re-mount at the detach failed
  *   A n  the re-mount at the re-attach failed (esp_err)
  *   B n  NimBLE init (1) or the GATT table (2) failed at boot: the app link is off;  V n  advertising failed (NimBLE rc)
- *   O n  an allocation of n bytes failed;  h<free>/<largest>: internal heap in KiB at the last note */
+ *   O n  an allocation of n bytes failed
+ *   Z n  Wi-Fi stack start failed: Z1xx netif/event loop, Z2xx driver init (esp_err low byte), Z3xx driver start, Z400 too little heap left
+ *   h<free>/<largest>/<lowest>  always last: internal heap now, in KiB, and the lowest free since boot */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,16 +25,13 @@
 #endif
 
 #define DIAG_N 6
-typedef struct { char src[DIAG_N]; int16_t code[DIAG_N]; uint8_t n; uint16_t free_kb, big_kb; } diag_t;
+typedef struct { char src[DIAG_N]; int16_t code[DIAG_N]; uint8_t n; uint16_t free_kb, big_kb, min_kb; } diag_t;
 extern diag_t g_diag;
 __attribute__((weak)) diag_t g_diag;
 
 static inline void diag_note(char src, int code) {
     diag_t *d = &g_diag;
-#ifdef ESP_PLATFORM
-    d->free_kb = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
-    d->big_kb = (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
-#endif
+
     if (d->n && d->src[d->n - 1] == src && d->code[d->n - 1] == (int16_t)code) return;   /* a repeat adds nothing */
     if (d->n == DIAG_N) {
         memmove(d->src, d->src + 1, DIAG_N - 1);
@@ -47,13 +46,19 @@ static inline void diag_note(char src, int code) {
  * so a boot that ran short names the step that took the memory. Nothing on the host. */
 #ifdef ESP_PLATFORM
 #include "esp_log.h"
-static inline void diag_heap(const char *what) {
+static inline void diag_heap_read(void) {
     diag_t *d = &g_diag;
     d->free_kb = (uint16_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
     d->big_kb = (uint16_t)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
+    d->min_kb = (uint16_t)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >> 10);
+}
+static inline void diag_heap(const char *what) {
+    diag_t *d = &g_diag;
+    diag_heap_read();
     ESP_LOGI("heap", "after %s: %u KiB free, largest block %u KiB", what, (unsigned)d->free_kb, (unsigned)d->big_kb);
 }
 #else
+static inline void diag_heap_read(void) {}                  /* host tests set g_diag.free_kb/big_kb/min_kb themselves */
 static inline void diag_heap(const char *what) { (void)what; }
 #endif
 /* An allocation of `size` bytes failed: 'O' with the size in bytes (capped), and the heap as it is now (see diag_format). */
@@ -63,10 +68,13 @@ static inline void diag_format(char *out, size_t sz) {
     const diag_t *d = &g_diag;
     size_t k = 0;
     if (sz) out[0] = 0;
-    if (!d->n || sz < 4) return;
+    diag_heap_read();
+    if ((!d->n && !d->free_kb && !d->big_kb) || sz < 4) return;
     k += (size_t)snprintf(out + k, sz - k, "d:");
-    for (uint8_t i = 0; i < d->n && k + 8 < sz; i++)
+    for (uint8_t i = 0; i < d->n && k + 8 + 14 < sz; i++)
         k += (size_t)snprintf(out + k, sz - k, "%s%c%d", i ? " " : "", d->src[i], (int)d->code[i]);
-    /* the heap when the last failure was noted: free KiB / largest free block KiB (internal RAM; 0/0 on the host) */
-    if (d->free_kb || d->big_kb) snprintf(out + k, sz - k, " h%u/%u", (unsigned)d->free_kb, (unsigned)d->big_kb);
+    /* always the heap, read now: free KiB / largest free block KiB / lowest free since boot (internal RAM; nothing on the host
+     * unless a test sets it). Failure letters come first. */
+    if (d->free_kb || d->big_kb)
+        snprintf(out + k, sz - k, "%sh%u/%u/%u", d->n ? " " : "", (unsigned)d->free_kb, (unsigned)d->big_kb, (unsigned)d->min_kb);
 }

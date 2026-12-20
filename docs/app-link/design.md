@@ -122,7 +122,15 @@ web upload behind it too, so the old path becomes safe before the new one is bui
   and controller activities sized for two peripheral links (`sdkconfig.defaults`), `FS_CHUNK` 8 KiB, TinyUSB MSC
   buffer 4 KiB, delete batch 8. The send buffer and work area are static (one writer at a time through the disk
   claim). Boot logs the heap after each subsystem (`heap: after ...`), and a failed NimBLE start or advertising is
-  noted in the INFO diag (`B`, `V`). Not done: sharing the per-function path buffers in `fcommit.c`/`fsio_ff.c` (about
+  noted in the INFO diag (`B`, `V`). With Wi-Fi: 4 static and 8 dynamic RX buffers, 8 TX, no A-MPDU, 8 KiB TCP
+  windows, 6 sockets; the Wi-Fi stack is brought up only when first switched on and is taken down again with diag
+  `Z4..`/`Z1..Z3..` and the Wi-Fi failed scene when less than 24 KiB of internal heap would remain, so Wi-Fi can fail
+  but never starves BLE. INFO's diag text always ends `h<free>/<largest>/<lowest>` in KiB (measured 67/31 with NimBLE up,
+  Wi-Fi off, nothing connected, 2026-12-20). Expected free heap, KiB (estimates from the IDF driver sizes, to be
+  replaced by the INFO reading): BLE idle ~75, BLE link and send ~70, Wi-Fi connected idle ~25, Wi-Fi connected with
+  a BLE link and a send over BLE ~20, over Wi-Fi ~10. Holding 20 KiB in the last case needs the journal group
+  (`MJ_CAP`) halved (12 KiB), which stops a delete or rename of a file larger than about 3 MiB from being
+  power-cut-atomic: an owner decision. Not done: sharing the per-function path buffers in `fcommit.c`/`fsio_ff.c` (about
   18 KiB), and the 24 KiB journal (its size fixes the on-card journal area).
 
 ## 4. Target module map
