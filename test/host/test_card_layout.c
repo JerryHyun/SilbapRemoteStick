@@ -407,6 +407,56 @@ static void test_read_test_ignores_enumeration_reads(void) {
     T_EQ_INT(card_rt_result(0xFFFFF000u, 0x2000u, 0x1000u), 1);    /* across the 32-bit wrap */
 }
 
+/* A 128 GB card (250,000,000 sectors) and the three ways a computer formats it, and the state the protocol reports
+ * for each, mounted or not, volume usable or not. */
+#define S_128GB  250000000ull
+static void test_128gb_states(void) {
+    uint8_t s0[512], v[512];
+    card_class_t c;
+    card_plan_t p;
+    const uint64_t bytes = S_128GB * 512;
+    /* MBR, one FAT32 (0x0C) partition from LBA 2048 to the end: bigger than the 4 GiB profile */
+    memset(s0, 0, 512);
+    s0[510] = 0x55; s0[511] = 0xAA;
+    s0[446 + 4] = 0x0C; w32(s0 + 446 + 8, 2048); w32(s0 + 446 + 12, (uint32_t)(S_128GB - 2048));
+    int raw_mbr = card_classify(s0, NULL, bytes, &c);
+    T_EQ_INT(raw_mbr, CARD_TOO_BIG);
+    /* GPT (a protective MBR) */
+    memset(s0, 0, 512);
+    s0[510] = 0x55; s0[511] = 0xAA;
+    s0[446 + 4] = 0xEE; w32(s0 + 446 + 8, 1); w32(s0 + 446 + 12, 0xFFFFFFFFu);
+    int raw_gpt = card_classify(s0, NULL, bytes, &c);
+    T_EQ_INT(raw_gpt, CARD_OTHER_TABLE);
+    /* a superfloppy: the FAT32 boot sector at LBA 0 */
+    card_plan(0, S_8GB, &p);
+    card_vbr(&p, 2, "X", s0);
+    int raw_flop = card_classify(s0, NULL, bytes, &c);
+    T_EQ_INT(raw_flop, CARD_FAT_NO_TABLE);
+
+    /* the state reported, every class against every mount situation */
+    for (int raw = CARD_NO_CARD; raw <= CARD_FS_BROKEN; raw++) {
+        T_EQ_INT(card_state_report(false, false, raw), raw);        /* not mounted: the classification */
+        T_EQ_INT(card_state_report(false, true, raw), raw);
+        T_EQ_INT(card_state_report(true, true, raw), CARD_OK);      /* mounted and usable: OK */
+        /* mounted, volume not usable: the needs-prep classes stay, everything else is FS_BROKEN */
+        int want = raw >= CARD_UNREADABLE && raw <= CARD_TOO_BIG ? raw : CARD_FS_BROKEN;
+        T_EQ_INT(card_state_report(true, false, raw), want);
+    }
+    T_EQ_INT(card_state_report(true, false, raw_mbr), CARD_TOO_BIG);
+    T_EQ_INT(card_state_report(true, false, raw_gpt), CARD_OTHER_TABLE);
+    T_EQ_INT(card_state_report(true, false, raw_flop), CARD_FAT_NO_TABLE);
+    T_EQ_INT(card_state_report(true, false, CARD_OK), CARD_FS_BROKEN);   /* type and size fine, the file system failed */
+
+    /* preparing it: the default profile is a 4 GiB FAT32 at LBA 2048, which classifies as OK */
+    T_EQ_INT(card_plan(0, S_128GB, &p), 0);
+    T_EQ_INT(p.part_lba, 2048);
+    T_EQ_INT(p.part_sectors, 8388608);
+    T_EQ_INT(p.fat_bits, 32);
+    card_mbr(&p, 1, s0);
+    card_vbr(&p, 2, "X", v);
+    T_EQ_INT(card_classify(s0, v, bytes, &c), CARD_OK);
+}
+
 int main(int argc, char **argv) {
     if (argc == 4 && strcmp(argv[1], "--mbr") == 0) return dump_mbr(atoi(argv[2]), argv[3]);
     if (argc == 5 && strcmp(argv[1], "--volume") == 0) return dump_volume(atoi(argv[2]), argv[3], argv[4]);
@@ -417,5 +467,6 @@ int main(int argc, char **argv) {
     T_RUN(test_write_order);
     T_RUN(test_image_round_trip);
     T_RUN(test_classify);
+    T_RUN(test_128gb_states);
     T_DONE();
 }

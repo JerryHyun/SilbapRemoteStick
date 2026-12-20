@@ -25,6 +25,9 @@ struct pc_upload {
 };
 static struct pc_upload s_up;                 /* one transfer at a time (one writer, 6.2) */
 
+static uint8_t (*s_card_state)(void);
+void store_fs_set_card_state(uint8_t (*card_state)(void)) { s_card_state = card_state; }
+
 proto_result_t store_fs_result(int rc) {
     switch (rc) {
     case FS_OK:          return PR_OK;
@@ -38,7 +41,10 @@ proto_result_t store_fs_result(int rc) {
     case FS_EBUSY_WRITER:return PR_BUSY_OTHER_DEVICE;
     case FS_EROFS:       return PR_READ_ONLY;
     case FS_EINUSE:      return PR_IN_USE;
-    default:             return PR_CARD_ERROR;
+    default: {                                /* the card itself failed: say what the app can do about it */
+        uint8_t st = s_card_state ? s_card_state() : 0;
+        return st >= 2 && st <= 6 ? PR_CARD_NEEDS_PREP : PR_CARD_ERROR;
+    }
     }
 }
 

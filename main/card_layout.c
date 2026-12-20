@@ -174,6 +174,12 @@ int card_classify(const uint8_t sector0[512], const uint8_t *vbr, uint64_t card_
     return classified(out, CARD_OK, profile, first, count);
 }
 
+uint8_t card_state_report(bool sd_ok, bool fs_ok, int raw) {
+    if (!sd_ok) return (uint8_t)raw;
+    if (fs_ok) return CARD_OK;
+    return raw >= CARD_UNREADABLE && raw <= CARD_TOO_BIG ? (uint8_t)raw : CARD_FS_BROKEN;
+}
+
 /* ---- planning --------------------------------------------------------------------------------------- */
 
 static uint32_t round_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }

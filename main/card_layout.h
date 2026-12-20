@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 /* Card layout: what is on a card (classify) and what the stick writes when it prepares one (plan, MBR,
@@ -48,6 +49,14 @@ typedef struct {
     uint32_t part_sectors;
     uint64_t exposed_bytes;   /* part_sectors * 512 when OK, else 0 */
 } card_class_t;
+
+/* The state the protocol reports (design 5.6), from what the refresh task knows: sd_ok = a card is in the slot and
+ * the stick mounted it (a volume is served), fs_ok = that volume is usable, raw = the last classification of the
+ * card (card_classify). A usable volume is OK. A card that is not mounted reports its classification. A card that
+ * is served but whose volume is not usable reports the needs-prep class (2..6) when the classification says the
+ * card's type or size is the problem, so the app can offer to prepare it; FS_BROKEN (7) only when the type and
+ * size are acceptable and the file system itself did not hold up (or nothing better is known). */
+uint8_t card_state_report(bool sd_ok, bool fs_ok, int raw);
 
 /* Where the boot sector of partition 1 is, for the caller to read before card_classify.
  * Returns 1 with *lba set when sector0 holds an MBR (0x55AA, not itself a boot sector) whose entry 0 is a FAT

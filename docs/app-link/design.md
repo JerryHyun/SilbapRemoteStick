@@ -302,6 +302,7 @@ Notifications (op 0x7F, body starts with a kind byte): `SEND_ACK {xfer id, conti
 
 0 NO_CARD, 1 OK, 2 UNREADABLE, 3 EXFAT_OR_NTFS, 4 FAT_NO_TABLE, 5 OTHER_TABLE, 6 TOO_BIG (accepted type, larger
 than the profile), 7 FS_BROKEN. Everything except OK maps to `CARD_NEEDS_PREP` or `CARD_ERROR` for file commands.
+A card that is in the slot but whose volume is not usable reports the class of its type and size (2 to 6, classified by the refresh task on the open mount) so the app can offer to prepare it; 7 only when the type and size are acceptable and the file system itself did not hold up (`card_state_report`).
 
 ### 5.7 Transports
 

@@ -15,3 +15,6 @@ typedef struct {
 void store_fs_bind(pc_store_t *s, const store_fs_cfg_t *cfg);
 /* fsops result -> protocol result. */
 proto_result_t store_fs_result(int fs_rc);
+/* Where the device tells store_fs_result the card state (CARD_* in card_layout.h): an operation that fails on a card
+ * whose state is a needs-prep class (2..6) is PR_CARD_NEEDS_PREP, not a dead-end PR_CARD_ERROR. Optional. */
+void store_fs_set_card_state(uint8_t (*card_state)(void));

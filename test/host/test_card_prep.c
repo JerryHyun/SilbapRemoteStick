@@ -31,7 +31,8 @@ static int g_ends, g_writes;
 static uint64_t g_sectors;
 
 uint32_t esp_random(void) { return 0x5EED1234u; }
-int64_t esp_timer_get_time(void) { return 1000000; }
+static int64_t g_now_us = 1000000;
+int64_t esp_timer_get_time(void) { return g_now_us; }
 void refresh_status(refresh_status_t *o) {
     memset(o, 0, sizeof *o);
     o->files = g_files; o->dirs = g_dirs; o->partial = g_partial; o->sd_ok = g_sd_ok; o->fs_ok = g_fs_ok;
@@ -50,7 +51,19 @@ void sdcard_lock(void) {}
 void sdcard_unlock(void) {}
 const card_vol_t *sdcard_volume(void) { return NULL; }
 sdmmc_card_t *sdcard_card(void) { return NULL; }
-esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *, void *), void *ctx) { (void)fn; (void)ctx; return ESP_FAIL; }
+void store_fs_set_card_state(uint8_t (*f)(void)) { (void)f; }
+static bool g_raw_on;                                /* the classification probes run on the RAM card */
+esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *, void *), void *ctx) {
+    if (!g_raw_on) return ESP_FAIL;
+    if (g_sd_ok) return ESP_ERR_INVALID_STATE;       /* a mounted card is never probed this way */
+    sdmmc_card_t c = { { (int)g_sectors, 512 } };
+    return fn(&c, ctx);
+}
+esp_err_t sdcard_with_card(esp_err_t (*fn)(sdmmc_card_t *, void *), void *ctx) {
+    if (!g_raw_on || !g_sd_ok) return ESP_ERR_INVALID_STATE;
+    sdmmc_card_t c = { { (int)g_sectors, 512 } };
+    return fn(&c, ctx);
+}
 esp_err_t sdcard_data_area(uint32_t *a, uint32_t *b) { (void)a; (void)b; return ESP_FAIL; }
 void usb_msc_set_volume(const card_vol_t *v) { (void)v; }
 void usb_msc_watch_lba(uint32_t lba) { (void)lba; }
@@ -472,6 +485,39 @@ static void test_power_cut(void) {
     g_sd_ok = g_fs_ok = false; g_files = g_dirs = 0;
 }
 
+/* The card state the protocol reports, for every kind of card, with the volume mounted-and-usable, mounted-and-broken
+ * (the refresh task classifies on the open mount) and not mounted (the poll classifies). */
+static void test_state_truth(void) {
+    struct { const char *name; rd_img_t *img; int raw; } cards[] = {
+        { "stick card", stick_card(0, 256ull * MIB), CARD_OK },
+        { "gpt", gpt_card(256ull * MIB), CARD_OTHER_TABLE },
+        { "exfat", exfat_card(7812500), CARD_EXFAT_OR_NTFS },
+        { "superfloppy", foreign_card(FM_FAT32 | FM_SFD, 256ull * MIB), CARD_FAT_NO_TABLE },
+    };
+    g_raw_on = true;
+    for (size_t i = 0; i < sizeof cards / sizeof cards[0]; i++) {
+        rd_use(cards[i].img); rd_revive();
+        g_sectors = rd_sectors(cards[i].img);
+        T_EQ_INT(classify(cards[i].img), cards[i].raw);   /* the card is what the table says it is */
+        /* not mounted: the poll's classification */
+        g_sd_ok = g_fs_ok = false;
+        g_now_us += 6000000;                         /* past the poll's 5 s floor */
+        card_prep_poll();
+        T_EQ_INT(card_prep_state(), cards[i].raw);
+        /* mounted, volume gone bad: the refresh task classifies on the open mount */
+        g_sd_ok = true; g_fs_ok = false;
+        card_prep_classify_mounted();
+        int want = cards[i].raw >= CARD_UNREADABLE && cards[i].raw <= CARD_TOO_BIG ? cards[i].raw : CARD_FS_BROKEN;
+        T_EQ_INT(card_prep_state(), want);
+        /* mounted and usable */
+        g_fs_ok = true;
+        T_EQ_INT(card_prep_state(), CARD_OK);
+        rd_free(cards[i].img);
+    }
+    g_raw_on = false;
+    g_sd_ok = g_fs_ok = false;
+}
+
 int main(void) {
     setenv("RD_NOJOURNAL", "1", 1);      /* the card is raw sectors here, no stick journal in between */
     T_RUN(test_exists_with_counts);
@@ -479,6 +525,7 @@ int main(void) {
     T_RUN(test_unmounted_cards);
     T_RUN(test_other_partition_needs_confirmation);
     T_RUN(test_protocol);
+    T_RUN(test_state_truth);
     T_RUN(test_power_cut);
     T_DONE();
 }

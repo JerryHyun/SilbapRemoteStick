@@ -334,6 +334,13 @@ static esp_err_t raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx, 
     sdcard_unlock();
     return e;
 }
+esp_err_t sdcard_with_card(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) {
+    ensure_mutex();
+    sdcard_lock();
+    esp_err_t e = s_card ? fn(s_card, ctx) : ESP_ERR_INVALID_STATE;
+    sdcard_unlock();
+    return e;
+}
 esp_err_t sdcard_raw(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) { return raw(fn, ctx, false); }
 esp_err_t sdcard_raw_prepare(esp_err_t (*fn)(sdmmc_card_t *card, void *ctx), void *ctx) { return raw(fn, ctx, true); }
 

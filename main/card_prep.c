@@ -29,8 +29,9 @@ typedef struct { int profile; uint32_t confirm_mib; bool look, erase; esp_err_t 
 
 static int read_sector(void *card, uint32_t lba, uint8_t out[512]) { return sdmmc_read_sectors(card, out, lba, 1) != ESP_OK; }
 
+/* ctx != NULL: the card is the mounted one, whose volume failed. A sector that cannot be read then says nothing about
+ * the card's type, so it stays FS_BROKEN instead of becoming UNREADABLE (which offers to format). */
 static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
-    (void)ctx;
     uint8_t *s0 = heap_caps_malloc(1024, MALLOC_CAP_DMA);
     if (!s0) return ESP_ERR_NO_MEM;
     /* csd.capacity is an int in IDF: read it as unsigned so cards over 1 TiB do not go negative (review M10) */
@@ -40,7 +41,7 @@ static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
     const uint8_t *vbr = NULL;
     if (e == ESP_OK && card_vbr_lba(s0, &vlba) && sdmmc_read_sectors(card, s0 + 512, vlba, 1) == ESP_OK) vbr = s0 + 512;
     if (e == ESP_OK) card_classify(s0, vbr, bytes, &s_class);
-    else s_class.state = CARD_UNREADABLE;
+    else s_class.state = ctx ? CARD_FS_BROKEN : CARD_UNREADABLE;
     free(s0);
     return ESP_OK;
 }
@@ -166,14 +167,18 @@ static uint8_t read_test(void *ctx, bool start) {
     return s_read_test;
 }
 
-/* The card state for the protocol: a mounted volume is OK (or broken); otherwise the raw card's last classification,
- * made by card_prep_poll on the refresh task (review-2 I10: this used to probe the card from the protocol task every
+/* The card state for the protocol (rule in card_state_report): a usable volume is OK; otherwise the raw card's last
+ * classification, made by card_prep_poll (card not mounted) or card_prep_classify_mounted (volume gone bad) on the refresh task (review-2 I10: this used to probe the card from the protocol task every
  * 5 s with no card in, stalling frames for the probe's duration). */
 uint8_t card_prep_state(void) {
     refresh_status_t st;
     refresh_status(&st);
-    if (st.sd_ok) return st.fs_ok ? CARD_OK : CARD_FS_BROKEN;
-    return (uint8_t)s_class.state;
+    return card_state_report(st.sd_ok, st.fs_ok, s_class.state);
+}
+
+void card_prep_classify_mounted(void) {
+    static const bool mounted = true;
+    (void)sdcard_with_card(classify_fn, (void *)&mounted);
 }
 
 void card_prep_poll(void) {
@@ -190,4 +195,5 @@ void card_prep_services(pc_store_t *s) {
     s->card_prepare = prepare;
     s->card_info = info;
     s->read_test = read_test;
+    store_fs_set_card_state(card_prep_state);
 }
