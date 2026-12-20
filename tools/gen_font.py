@@ -31,15 +31,55 @@ UNIFONT_URL = (
     % (UNIFONT_VERSION, UNIFONT_VERSION)
 )
 
-# The LCD shows no words (owner, 2026-12-17): only icons, the 4-character stick ID, the 6-digit connection
-# code, numbers, the ':' of m:ss and '?'.  So the table holds the space, the digits and ':' (U+0030..U+003A), '?'
-# and the capital letters (the ID alphabet is a subset of A-Z).  Ranges are inclusive and ascending.
+# What the LCD writes (owner, 2026-12-20, screen set round 2): the 4-character stick ID, the product name
+# "HoopLoop Stick", numbers with their units (GB, MB, KB, %), the 6-digit code, file and Wi-Fi names in ASCII,
+# card formats (FAT32, exFAT/NTFS).  So the table holds the space, '%', '-', '.', '/', the digits and ':', '?', the
+# capital and the lower-case letters.  Ranges are inclusive and ascending.
 RANGES = [
     (0x0020, 0x0020),
-    (0x0030, 0x003A),
+    (0x0025, 0x0025),
+    (0x002D, 0x003A),
     (0x003F, 0x003F),
     (0x0041, 0x005A),
+    (0x0061, 0x007A),
 ]
+
+# Glyphs drawn for this project (not taken from Unifont), in the table's own style: 8x16 cell, 1 px strokes,
+# letters in columns 1..6, x-height rows 6..13 under the capitals' rows 4..13, descenders to row 15.  Applied after
+# loading like OVERRIDES, so the table is the same whichever source it is cut from (owner, 2026-12-20).
+LOCAL = {
+    0x0025: "00000000" "22545428081014 2A2A440000",
+    0x002D: "00000000" "000000000 03C000000000000",
+    0x002E: "00000000" "00000000000000001818 0000",
+    0x002F: "00000000" "02040408081010202040 0000",
+    0x0061: "00000000" "00003C42023E4242463A0000",
+    0x0062: "00000000" "40405C624242424262 5C0000",
+    0x0063: "00000000" "00003C424040404042 3C0000",
+    0x0064: "00000000" "02023A464242424246 3A0000",
+    0x0065: "00000000" "00003C4242 7E404042 3C0000",
+    0x0066: "00000000" "0C10107C10101010 10100000",
+    0x0067: "00000000" "00003E42424242463A02423C",
+    0x0068: "00000000" "40405C6242424242 42420000",
+    0x0069: "00000000" "0800180808080808 083E0000",
+    0x006A: "00000000" "04000C0404040404 04044438",
+    0x006B: "00000000" "4040424448704844 42420000",
+    0x006C: "00000000" "1808080808080808 083E0000",
+    0x006D: "00000000" "0000764949494949 49490000",
+    0x006E: "00000000" "00005C6242424242 42420000",
+    0x006F: "00000000" "00003C4242424242 423C0000",
+    0x0070: "00000000" "00005C6242424262 5C404040",
+    0x0071: "00000000" "00003A4642424246 3A020202",
+    0x0072: "00000000" "00005C6242404040 40400000",
+    0x0073: "00000000" "00003C4240300C02 423C0000",
+    0x0074: "00000000" "10107C1010101010 100C0000",
+    0x0075: "00000000" "0000424242424242 463A0000",
+    0x0076: "00000000" "0000424242242424 18180000",
+    0x0077: "00000000" "0000414949494949 49360000",
+    0x0078: "00000000" "0000424224181824 42420000",
+    0x0079: "00000000" "0000424242424246 3A02423C",
+    0x007A: "00000000" "00007E0204081020 407E0000",
+}
+LOCAL = {cp: hx.replace(" ", "") for cp, hx in LOCAL.items()}
 
 # Glyphs replaced after loading, whatever the source font draws (owner, 2026-12-17: numerals show a plain 0 on the
 # LCD, no slash and no dot).  Unifont's U+0030 has a diagonal slash; this is its outline without the slash: the
@@ -160,6 +200,8 @@ def emit(path, ranges, glyphs):
     lines.append(" * Overridden after loading (OVERRIDES in tools/gen_font.py): %s."
                  % ", ".join("U+%04X" % cp for cp in sorted(OVERRIDES)))
     lines.append(" * U+0030 is a plain zero: Unifont's has a slash, the LCD shows none.")
+    lines.append(" * Drawn for this project, not from Unifont (LOCAL in tools/gen_font.py): '%', '-', '.', '/'")
+    lines.append(" * and the lower-case letters a-z.")
     lines.append(" *")
     lines.append(" * Unifont half-width (8x16) glyphs are left-aligned in the cell: the low byte")
     lines.append(" * of every row is zero and a caller that advances 8 px per glyph gets the")
@@ -236,6 +278,7 @@ def main(argv):
     wanted = [cp for first, last in ranges for cp in range(first, last + 1)]
     glyphs = load_from_c(src) if args.from_c else load_hex(src)
     glyphs.update(OVERRIDES)          # after loading: the result is the same from the .hex and from an older .c
+    glyphs.update(LOCAL)
 
     missing = [cp for cp in wanted if cp not in glyphs]
     if FALLBACK_CP not in glyphs:
