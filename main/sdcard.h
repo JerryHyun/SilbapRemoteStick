@@ -44,6 +44,7 @@ uint32_t  sdcard_volume_serial(void);
 /* The free space FatFs already knows (FSINFO or its last count), without a FAT scan: false when it does not know
  * it (a re-mount found FSINFO invalid). Takes sdcard_lock. Review-3 I8. */
 bool      sdcard_free_known(uint64_t *bytes);
+bool      sdcard_free_try(uint64_t *bytes);     /* the same, false at once when the SD lock is busy (the LCD) */
 const char *sdcard_ff_drive(void); /* FatFs drive SD_MOUNT is mounted from ("0:"), for anything that needs the volume */
 void      sdcard_lock(void);    /* recursive mutex around every SD access */
 void      sdcard_unlock(void);

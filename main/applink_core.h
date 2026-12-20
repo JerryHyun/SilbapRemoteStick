@@ -54,7 +54,12 @@ void alc_lost(int k);
 const pc_link_t *alc_link(int k);                         /* NULL when the link is down */
 
 /* What the LCD shows. */
-typedef struct { pw_t win; bool identify, receiving; uint8_t percent; uint8_t apps; } alc_view_t;   /* apps: authenticated links that are up */
+/* apps: authenticated links that are up; bonds: paired apps; while receiving, the file (path as sent, trimmed to
+ * fit), bytes so far and its announced size (the LCD shows them). */
+typedef struct {
+    pw_t win; bool identify, receiving; uint8_t percent; uint8_t apps; uint8_t bonds;
+    char rx_path[48]; uint32_t rx_have, rx_size;
+} alc_view_t;
 void alc_view(alc_view_t *v);
 
 /* ---- pairing window and bonds (any task; locked inside) ---- */

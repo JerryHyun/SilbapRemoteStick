@@ -405,6 +405,13 @@ static void s_send(void) {
     for (uint32_t off = 0; off < sizeof design; off += chunk) {
         data(0, id, off, design + off, sizeof design - off < chunk ? sizeof design - off : chunk);
         fd_now += 5;
+        if (off == 0) {                                   /* what the LCD reads while it runs: the file and the bytes */
+            alc_view_t v;
+            alc_view(&v);
+            T_CHECK(v.receiving); T_EQ_INT(v.bonds, 1);
+            T_EQ_STR(v.rx_path, "ROSE.JEF");
+            T_EQ_INT(v.rx_have, chunk); T_EQ_INT(v.rx_size, sizeof design);
+        }
     }
     T_CHECK(T[0].acks >= 7); T_EQ_INT(T[0].ack_have, sizeof design);
     char name[260];

@@ -34,6 +34,9 @@ typedef struct {
     uint8_t  apps;        /* connected, authenticated app links */
     bool     receiving;   /* a file is being received (the disk is away from the machine) */
     uint8_t  percent;
+    uint8_t  bonds;       /* paired apps (the idle face and the "hold 2 s" hint read it) */
+    char     rx_path[48]; /* while receiving: the file name as sent (UTF-8; lcd_scene.c shows it only if ASCII) */
+    uint32_t rx_have, rx_size;
 } lcd_link_t;
 void lcd_ui_set_link(const lcd_link_t *l);
 

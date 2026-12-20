@@ -160,6 +160,9 @@ int net_rssi(void) {
     return s_connected && esp_wifi_sta_get_ap_info(&r) == ESP_OK ? r.rssi : 0;
 }
 const char *net_hostname(void) { return s_host; }
+/* The network name only (the LCD shows it); never the password.  A copy taken while WIFI_SET rewrites it may mix the
+ * two names for one frame: display only, the next sample is whole. */
+void net_ssid(char *out, size_t sz) { snprintf(out, sz, "%s", s_set ? s_set->wifi_ssid : ""); }
 bool net_on(void) { return s_on; }
 
 bool net_local_peer(uint32_t peer_ip_be) {

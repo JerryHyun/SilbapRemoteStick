@@ -16,11 +16,13 @@
 #include "esp_timer.h"
 
 #include "applink_dev.h"
+#include "card_prep.h"
 #include "lcd.h"
 #include "lcd_render.h"
 #include "led.h"
 #include "netif.h"
 #include "refresh.h"
+#include "sdcard.h"
 #include "settings.h"
 #include "stick_id.h"
 
@@ -30,6 +32,8 @@ static const char *TAG = "lcd_ui";
 #define BAND_ROWS       20       /* 160 x 20 x 2 bytes = 6.4 KB of render buffer */
 #define BOOT_MAX_MS     3000u    /* the logo stays at most this long if the system never reports in */
 #define BOOT_MIN_MS     800u     /* and at least this long, so it does not flash by */
+#define RSSI_MS         2000u    /* the Wi-Fi bars: one signal read every 2 s while online */
+#define FREE_MS         10000u   /* the free space: one try every 10 s (FatFs keeps it current through its writes) */
 
 /* What other tasks pushed, guarded by the critical section; everything else is the task's own. */
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -98,6 +102,11 @@ typedef struct {
     int card_state;               /* the raw card's class, read only while the card is missing */
     uint32_t class_ms;
     char id[STICK_ID_LEN + 1];    /* read once: stick_id_get() hashes the MAC on its first call */
+    uint32_t rssi_ms;             /* the Wi-Fi signal: read every RSSI_MS while online (an IDF call, no traffic) */
+    int8_t rssi;
+    uint32_t free_ms;             /* the free space: tried every FREE_MS without waiting for the SD lock ... */
+    bool free_known;              /* ... the last answer kept when the lock was busy */
+    uint64_t free_bytes;
 } sample_t;
 
 static void gather(lcd_in_t *in, sample_t *sm, uint32_t now) {
@@ -128,6 +137,12 @@ static void gather(lcd_in_t *in, sample_t *sm, uint32_t now) {
     in->apps = link.apps;
     in->receiving = link.receiving;
     in->percent = link.percent;
+    in->bonds = link.bonds;
+    memcpy(in->rx_name, link.rx_path, sizeof in->rx_name);
+    in->rx_name[sizeof in->rx_name - 1] = 0;
+    in->rx_have = link.rx_have;
+    in->rx_size = link.rx_size;
+    in->prep_profile = -1;
 
     /* The boot logo: until the system has reported in (and for at least BOOT_MIN_MS), at most BOOT_MAX_MS. */
     refresh_status_t rs;
@@ -150,10 +165,30 @@ static void gather(lcd_in_t *in, sample_t *sm, uint32_t now) {
         sm->card_state = applink_dev_card_state();          /* the last classification: the refresh task makes it */
     }
     in->card = ls_card_class(sd_ok, !rs.started || rs.fs_ok, missing_ms, sm->card_state, ro);
+    in->card_kind = (uint8_t)sm->card_state;
+
+    /* The idle face's card line: the refresh task's own count (never a walk from here) and the free space FatFs
+     * already knows.  Unknown stays unknown: no number rather than 0. */
+    in->files_known = rs.started && rs.fs_ok && (rs.files || rs.dirs || rs.partial);
+    in->files_more = rs.partial || rs.files + rs.dirs >= CNT_MAX_ENTRIES;
+    in->files = rs.files;
+    if (!rs.started || !rs.sd_ok || !rs.fs_ok) sm->free_known = false;
+    else if (ready && (sm->free_ms == 0 || now - sm->free_ms >= FREE_MS)) {
+        uint64_t fb;
+        if (sdcard_free_try(&fb)) { sm->free_known = true; sm->free_bytes = fb; sm->free_ms = now ? now : 1; }
+    }
+    in->free_known = sm->free_known;
+    in->free_bytes = sm->free_bytes;
 
     if (ready) {
         net_state_t ns = net_state();
         in->wifi = ns == NET_CONNECTING ? LS_WIFI_CONNECTING : ns == NET_ONLINE ? LS_WIFI_ONLINE : LS_WIFI_OFF;
+        if (ns != NET_ONLINE) sm->rssi = 0;
+        else if (sm->rssi_ms == 0 || now - sm->rssi_ms >= RSSI_MS) { sm->rssi_ms = now ? now : 1; sm->rssi = (int8_t)net_rssi(); }
+        in->rssi = sm->rssi;
+        if (ns != NET_OFF) net_ssid(in->ssid, sizeof in->ssid);
+        in->card_bytes = in->card == LS_CARD_OK ? 0 : card_prep_card_bytes();
+        in->prep_profile = (int8_t)card_prep_profile_running();
     }
 }
 
