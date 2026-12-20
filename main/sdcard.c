@@ -502,3 +502,17 @@ bool sdcard_free_known(uint64_t *bytes) {
     sdcard_unlock();
     return ok;
 }
+
+/* sdcard_free_known without waiting: false at once when another task holds the SD lock (a refresh, an upload, a
+ * card preparation can hold it for seconds), so the LCD task never stalls behind the card. */
+bool sdcard_free_try(uint64_t *bytes) {
+    ensure_mutex();
+    if (xSemaphoreTakeRecursive(s_mutex, 0) != pdTRUE) return false;
+    bool ok = false;
+    if (s_fs && s_fs->fs_type && s_fs->free_clst <= s_fs->n_fatent - 2) {
+        *bytes = (uint64_t)s_fs->free_clst * s_fs->csize * SD_SECTOR_SIZE;
+        ok = true;
+    }
+    xSemaphoreGiveRecursive(s_mutex);
+    return ok;
+}

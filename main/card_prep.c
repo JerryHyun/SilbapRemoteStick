@@ -21,6 +21,8 @@ static const char *TAG = "cardprep";
 
 static card_class_t s_class;                 /* last classification (raw read) */
 static uint32_t s_class_ms;
+static volatile uint32_t s_class_sectors;    /* the raw card's size at the last classification (512-byte units) */
+static volatile int8_t s_prep_profile = -1;   /* the profile being written while CARD_PREPARE runs, else -1 */
 static uint32_t s_read_test_start;
 static uint8_t s_read_test;                  /* 0 idle/running, 1 read, 2 not read */
 
@@ -39,6 +41,7 @@ static esp_err_t classify_fn(sdmmc_card_t *card, void *ctx) {
     uint32_t vlba;
     const uint8_t *vbr = NULL;
     if (e == ESP_OK && card_vbr_lba(s0, &vlba) && sdmmc_read_sectors(card, s0 + 512, vlba, 1) == ESP_OK) vbr = s0 + 512;
+    s_class_sectors = (uint32_t)(bytes / 512u);
     if (e == ESP_OK) card_classify(s0, vbr, bytes, &s_class);
     else s_class.state = CARD_UNREADABLE;
     free(s0);
@@ -124,7 +127,9 @@ static proto_result_t prepare(void *ctx, uint8_t profile, uint32_t confirm_mib, 
         }
     }
     prep_t p = { .profile = profile, .confirm_mib = confirm_mib, .look = !st.fs_ok, .erase = erase, .why = ESP_FAIL };
+    s_prep_profile = (int8_t)profile;
     esp_err_t e = sdcard_raw_prepare(prep_fn, &p);
+    s_prep_profile = -1;
     proto_result_t rc = PR_OK;
     if (e != ESP_OK) rc = PR_CARD_ERROR;
     else if (p.why == ESP_ERR_INVALID_SIZE) rc = PR_BAD_FRAME;      /* the confirmation did not match the card */
@@ -181,7 +186,7 @@ void card_prep_poll(void) {
     if (s_class_ms == 0 || now - s_class_ms > 5000) {
         s_class_ms = now ? now : 1;
         esp_err_t e = sdcard_raw(classify_fn, NULL);
-        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) s_class.state = CARD_NO_CARD;   /* INVALID_STATE: refresh is
+        if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) { s_class.state = CARD_NO_CARD; s_class_sectors = 0; }   /* INVALID_STATE: refresh is
                                                                                          * mounting it; keep the last */
     }
 }
@@ -191,3 +196,12 @@ void card_prep_services(pc_store_t *s) {
     s->card_info = info;
     s->read_test = read_test;
 }
+
+/* For the LCD (no card access): the card's size in bytes, 0 when unknown (the mounted card's CSD, else the raw card
+ * the refresh task classified last), and the profile CARD_PREPARE is writing (-1 when none). */
+uint64_t card_prep_card_bytes(void) {
+    sdmmc_card_t *c = sdcard_card();
+    if (c) return (uint64_t)(uint32_t)c->csd.capacity * c->csd.sector_size;
+    return (uint64_t)s_class_sectors * 512u;
+}
+int card_prep_profile_running(void) { return s_prep_profile; }

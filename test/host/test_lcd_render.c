@@ -9,16 +9,27 @@
 
 #define NPIX (LCD_PANEL_W * LCD_PANEL_H)
 
+/* Each scene with the values lcd_scene.c would give it on a stick in use (one paired app, a counted card). */
 static lcd_scene_t scene(int id, int rot) {
     lcd_scene_t s;
     memset(&s, 0, sizeof s);
     s.id = (uint8_t)id; s.rot = (uint8_t)rot;
-    strcpy(s.stick, "R2W9"); s.stick_rgb = 0x00B0C8;
+    strcpy(s.stick, "R2W9");
     s.value = id == SC_CODE ? 482913 : id == SC_PAIR_OPEN ? 299 : id == SC_RECEIVING ? 37 : id == SC_HOLD_RESET ? 4 : id == SC_ERROR ? 1 : 0;
     s.ring = 600;
-    s.app_badge = id == SC_IDLE_APP;
+    if (id == SC_IDLE || id == SC_IDLE_APP) {
+        s.status = LS_ST_BONDED | (id == SC_IDLE_APP ? LS_ST_APP : 0);
+        strcpy(s.files, "38"); strcpy(s.free_, "12 GB");
+    }
+    if (id == SC_RECEIVING) { strcpy(s.top, "rose.pes"); strcpy(s.sub, "370 / 1000 KB"); }
+    if (id == SC_WIFI_CONNECTING || id == SC_WIFI_JOINED) { strcpy(s.top, "HomeNet"); s.bars = 3; }
+    if (id == SC_CARD_UNREADABLE) { strcpy(s.top, "exFAT/NTFS"); strcpy(s.sub, "256 GB"); }
+    if (id == SC_PREPARING) strcpy(s.top, "FAT32");
     return s;
 }
+
+
+static void to_panel(int rot, int x, int y, int *px, int *py);
 
 static unsigned ink(const uint16_t *px) { unsigned n = 0; for (int i = 0; i < NPIX; i++) n += px[i] != 0; return n; }
 
@@ -63,7 +74,7 @@ static void test_scenes_differ_without_colour(void) {
     for (int a = 0; a < SC_COUNT; a++)
         for (int b = a + 1; b < SC_COUNT; b++) {
             int d = shape_distance(px[a], px[b]);
-            int need = (a == SC_IDLE && b == SC_IDLE_APP) ? 120 : 250;   /* the badge is the whole difference */
+            int need = (a == SC_IDLE && b == SC_IDLE_APP) ? 40 : 250;   /* the phone icon, filled or outlined, is the whole difference */
             if (d < need) printf("scenes %d and %d differ by only %d pixels\n", a, b, d);
             T_CHECK(d >= need);
         }
@@ -99,16 +110,70 @@ static void test_rotation_geometry(void) {
     free(a); free(b);
 }
 
-/* The ID is drawn in the stick's colour: the idle picture contains that exact colour and no other hue. */
-static void test_id_uses_stick_colour(void) {
-    lcd_scene_t s = scene(SC_IDLE, 0);
-    uint16_t *px = render(&s);
-    uint16_t want = lcd_rgb565(0x00B0C8);
-    unsigned n = 0, other = 0;
-    for (int i = 0; i < NPIX; i++) { if (px[i] == want) n++; else if (px[i]) other++; }
-    T_CHECK(n > 400);
-    T_EQ_INT(other, 0);
-    free(px);
+/* One colour for every stick (owner, 2026-12-20): the ID is white, and no picture holds a colour of the old
+ * per-stick palette (stick_id.c), whatever the ID. */
+static void test_id_is_white_on_every_stick(void) {
+    static const uint32_t palette[8] = { 0xE53935, 0xFB8C00, 0xFDD835, 0x43A047, 0x00ACC1, 0x1E88E5, 0x8E24AA, 0xD81B60 };
+    for (int rot = 0; rot < 4; rot++)
+        for (int id = 0; id < SC_COUNT; id++) {
+            lcd_scene_t s = scene(id, rot);
+            uint16_t *px = render(&s);
+            unsigned bad = 0, white = 0;
+            for (int i = 0; i < NPIX; i++) {
+                for (int k = 0; k < 8; k++) bad += px[i] == lcd_rgb565(palette[k]);
+                white += px[i] == 0xFFFF;
+            }
+            T_EQ_INT(bad, 0);
+            if (id == SC_IDLE || id == SC_PAIR_OPEN) T_CHECK(white > 300);   /* the ID, large, in white */
+            free(px);
+        }
+}
+
+/* Nothing is clipped: no ink on the outermost pixel of the canvas (identify fills the screen on purpose), also with
+ * the longest texts the scenes can carry. */
+static void test_nothing_touches_the_edge(void) {
+    for (int rot = 0; rot < 4; rot++)
+        for (int id = 0; id < SC_COUNT; id++) {
+            if (id == SC_IDENTIFY) continue;
+            for (int longest = 0; longest < 2; longest++) {
+                lcd_scene_t s = scene(id, rot);
+                if (longest) {
+                    s.status = LS_ST_BONDED | LS_ST_APP | LS_ST_WIFI; s.bars = 4;
+                    strcpy(s.files, "99999+"); strcpy(s.free_, "9.9 GB");
+                    strcpy(s.top, id == SC_RECEIVING ? "eryveryverylongname.pes" : "WWWWWWWWWWWWWWWWWWWWWWW");
+                    strcpy(s.sub, "8888 / 8888 KB");
+                    s.value = id == SC_RECEIVING ? 100 : s.value;
+                }
+                uint16_t *px = render(&s);
+                int lw = (rot & 1) ? LCD_PANEL_H : LCD_PANEL_W, lh = (rot & 1) ? LCD_PANEL_W : LCD_PANEL_H, edge = 0;
+                for (int y = 0; y < lh; y++)
+                    for (int x = 0; x < lw; x++) {
+                        if (x > 0 && x < lw - 1 && y > 0 && y < lh - 1) continue;
+                        int ox, oy;
+                        to_panel(rot, x, y, &ox, &oy);
+                        edge += px[oy * LCD_PANEL_W + ox] != 0;
+                    }
+                if (edge) printf("scene %d rot %d longest %d: %d edge pixels\n", id, rot, longest, edge);
+                T_EQ_INT(edge, 0);
+                free(px);
+            }
+        }
+}
+
+/* The idle face lives through four states; each looks different in greyscale from the one before. */
+static void test_idle_states_differ(void) {
+    static const uint8_t st[4] = { 0, LS_ST_BONDED, LS_ST_BONDED | LS_ST_APP, LS_ST_BONDED | LS_ST_APP | LS_ST_WIFI };
+    for (int rot = 0; rot < 2; rot++) {
+        uint16_t *px[4];
+        for (int k = 0; k < 4; k++) {
+            lcd_scene_t s = scene(SC_IDLE, rot);
+            s.status = st[k]; s.bars = 3;
+            px[k] = render(&s);
+        }
+        for (int k = 1; k < 4; k++) T_CHECK(shape_distance(px[k - 1], px[k]) >= 40);
+        T_CHECK(shape_distance(px[0], px[1]) >= 250);         /* no app paired: the hint line instead of the card */
+        for (int k = 0; k < 4; k++) free(px[k]);
+    }
 }
 
 /* No pixel is drawn outside the animation-free area guard: the code digits stay inside the panel in both
@@ -165,14 +230,16 @@ static void test_code_lock_clear_of_digits(void) {
             lcd_code_layout_t cl;
             lcd_code_layout(&s, &cl);
             int lw = (rot & 1) ? LCD_PANEL_H : LCD_PANEL_W, lh = (rot & 1) ? LCD_PANEL_W : LCD_PANEL_H;
-            lcd_box_t all[4] = { cl.lock, cl.grp[0], cl.grp[1], cl.bar };
-            for (int i = 0; i < 4; i++)
+            lcd_box_t all[5] = { cl.lock, cl.grp[0], cl.grp[1], cl.bar, cl.name };
+            for (int i = 0; i < 5; i++)
                 T_CHECK(all[i].x >= 0 && all[i].y >= 0 && all[i].x + all[i].w <= lw && all[i].y + all[i].h <= lh);
             for (int g = 0; g < 2; g++) {
                 T_CHECK(box_gap(cl.lock, cl.grp[g]) >= CODE_CLEAR);      /* no intersection, and not crowding */
                 T_CHECK(box_gap(cl.bar, cl.grp[g]) >= 2);
             }
             T_CHECK(box_gap(cl.grp[0], cl.grp[1]) >= 8);
+            T_CHECK(box_gap(cl.lock, cl.name) >= 2);                 /* the top line: lock, then the name */
+            for (int g = 0; g < 2; g++) T_CHECK(box_gap(cl.name, cl.grp[g]) >= 4);
             /* the boxes are the drawing: no lit pixel outside them, and the lock's and the digits' boxes hold ink */
             uint16_t *px = render(&s);
             int stray = 0, lock_ink = 0, dig_ink = 0;
@@ -182,7 +249,7 @@ static void test_code_lock_clear_of_digits(void) {
                     to_panel(rot, x, y, &ox, &oy);
                     if (!px[oy * LCD_PANEL_W + ox]) continue;
                     int in = 0;
-                    for (int i = 0; i < 4; i++) in |= in_box(all[i], x, y);
+                    for (int i = 0; i < 5; i++) in |= in_box(all[i], x, y);
                     stray += !in;
                     lock_ink += in_box(cl.lock, x, y);
                     dig_ink += in_box(cl.grp[0], x, y) || in_box(cl.grp[1], x, y);
@@ -233,7 +300,9 @@ int main(void) {
     T_RUN(test_scenes_differ_without_colour);
     T_RUN(test_deterministic_and_banded);
     T_RUN(test_rotation_geometry);
-    T_RUN(test_id_uses_stick_colour);
+    T_RUN(test_id_is_white_on_every_stick);
+    T_RUN(test_nothing_touches_the_edge);
+    T_RUN(test_idle_states_differ);
     T_RUN(test_code_fits);
     T_RUN(test_differs);
     T_RUN(test_code_lock_clear_of_digits);

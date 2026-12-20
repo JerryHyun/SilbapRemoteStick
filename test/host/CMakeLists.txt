@@ -50,7 +50,7 @@ add_test(NAME card_layout_mkcard COMMAND python3 -I ${CMAKE_CURRENT_SOURCE_DIR}/
 add_executable(test_font_lookup test_font_lookup.c ../../main/font_lookup.c ../../main/font_data.c)
 target_include_directories(test_font_lookup PRIVATE ../../main)
 add_test(NAME test_font_lookup COMMAND test_font_lookup)
-add_executable(test_lcd_scene test_lcd_scene.c ../../main/lcd_scene.c ../../main/button_policy.c)
+add_executable(test_lcd_scene test_lcd_scene.c ../../main/lcd_scene.c ../../main/button_policy.c ../../main/font_lookup.c ../../main/font_data.c)
 target_include_directories(test_lcd_scene PRIVATE ../../main)
 add_test(NAME test_lcd_scene COMMAND test_lcd_scene)
 add_executable(test_restart_gate test_restart_gate.c ../../main/restart_gate.c)

@@ -13,6 +13,7 @@ uint8_t     net_fail_reason(void);               /* the last join failure: 0 non
 void        net_ip(char *out, size_t sz);        /* STA IP, "" when not online */
 int         net_rssi(void);                      /* dBm of the STA link, 0 when not connected */
 const char *net_hostname(void);                  /* mDNS name, "stick-<id>" */
+void        net_ssid(char *out, size_t sz);      /* the saved network name (never the password), "" when none */
 esp_err_t   net_apply_credentials(const char *ssid, const char *pw);   /* WIFI_SET: save + reconnect; returns the settings_save result */
 void        net_mac_hex(char out[13]);           /* base MAC, 12 uppercase hex digits */
 #define NET_APP_PORT 7301                        /* the app's TCP port (wifi_link.c, protocol.md) */

@@ -147,6 +147,10 @@ static void screen(uint32_t now) {
     l.apps = a.apps;
     l.receiving = a.receiving;
     l.percent = a.percent;
+    l.bonds = a.bonds;
+    memcpy(l.rx_path, a.rx_path, sizeof l.rx_path);
+    l.rx_have = a.rx_have;
+    l.rx_size = a.rx_size;
     if (a.win.st == PW_PASSKEY) {
         l.pair = LS_PAIR_CODE;
         l.passkey = a.win.passkey;

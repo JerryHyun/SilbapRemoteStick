@@ -373,11 +373,21 @@ void alc_view(alc_view_t *v) {
     v->win = s_win;
     ul();
     v->identify = s_identify;
+    v->bonds = (uint8_t)alc_bond_count();
     for (int k = 0; k < AL_LINKS; k++) {
         if (s_links[k].up && s_links[k].l.authed) v->apps++;
         if (!v->receiving && s_links[k].up && s_links[k].l.x.state == XS_RECEIVING) {
+            const pc_link_t *l = &s_links[k].l;
             v->receiving = true;
-            v->percent = xfer_percent(&s_links[k].l.x);
+            v->percent = xfer_percent(&l->x);
+            v->rx_have = l->x.have;
+            v->rx_size = l->x.size;
+            /* the last path part; one too long for the view keeps only its extension (the LCD shows that) */
+            const char *base = strrchr(l->path, '/');
+            base = base ? base + 1 : l->path;
+            if (strlen(base) >= sizeof v->rx_path) { const char *dot = strrchr(base, '.'); base = dot ? dot : ""; }
+            size_t n = strlen(base) < sizeof v->rx_path ? strlen(base) : 0;   /* no fitting extension: empty */
+            memcpy(v->rx_path, base, n); v->rx_path[n] = 0;
         }
     }
 }

@@ -2,8 +2,11 @@
  *
  * Every picture is built from a handful of primitives (rectangles, discs, ring sectors, thick lines, a scaled
  * bitmap font) so the same code draws both orientations: a layout function gets the logical canvas size
- * (160x80 or 80x160) and places things relative to it.  No words anywhere: icons, the stick ID, the code, numbers,
- * m:ss.  Colour is a helper, never the only difference between two pictures. */
+ * (160x80 or 80x160) and places things relative to it.  Text is what lcd_scene.c formatted (the product name, the
+ * ID, numbers with units, an ASCII file or Wi-Fi name); at most one hero + two secondary lines + the status icons
+ * per picture.  Landscape zones: top line y 2..14, hero y 18..54, second line y 58..70, bottom line y 72..75 (time
+ * or progress, always the accent blue).  The ID is white on every stick.  Colour is a helper, never the only
+ * difference between two pictures. */
 #include "lcd_render.h"
 
 #include <math.h>
@@ -18,7 +21,9 @@
 #define C_GREY   RGB(70, 70, 70)
 #define C_GREEN  RGB(40, 220, 90)
 #define C_RED    RGB(255, 60, 50)
-#define C_BLUE   RGB(60, 130, 255)
+#define C_ACC    RGB(0x69, 0x8A, 0xC8)   /* the app's one blue: link, time, progress */
+#define C_SOFT   RGB(165, 168, 175)      /* secondary text: the product name, units */
+#define C_DIM    RGB(40, 40, 40)         /* the track under a line */
 #define C_AMBER  RGB(255, 170, 0)
 
 uint16_t lcd_rgb565(uint32_t rgb) { return RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF); }
@@ -219,12 +224,6 @@ static void dots(const cv_t *c, int x, int y, int step, int r, int lit, uint16_t
     for (int i = 0; i < 3; i++) disc(c, x + i * step, y, r, i == lit ? on : C_GREY);
 }
 
-static void bar(const cv_t *c, int x, int y, int w, int h, int perm, uint16_t col) {
-    rect(c, x, y, w, 1, C_WHITE); rect(c, x, y + h - 1, w, 1, C_WHITE);
-    rect(c, x, y, 1, h, C_WHITE); rect(c, x + w - 1, y, 1, h, C_WHITE);
-    rect(c, x + 2, y + 2, (w - 4) * perm / 1000, h - 4, col);
-}
-
 static void ring(const cv_t *c, int cx, int cy, int r, int t, int perm, uint16_t col) {
     sector(c, cx, cy, r, r - t, 0, 360, C_GREY);
     if (perm > 0) sector(c, cx, cy, r, r - t, 0, perm >= 1000 ? 360 : perm * 360 / 1000, col);
@@ -256,6 +255,134 @@ static void chevron(const cv_t *c, int cx, int cy, int w, int t, uint16_t col) {
     thick_line(c, cx, cy - w / 2, cx + w, cy + w / 2, t, col);
 }
 
+/* ---- round-2 glyphs: the status icons, the Bluetooth rune, the hold hint ---- */
+
+/* The Bluetooth rune, h tall, centred on (cx, cy). */
+static void bt_rune(const cv_t *c, int cx, int cy, int h, int t, uint16_t col) {
+    int top = cy - h / 2, bot = cy + h / 2, q = h / 4, x0 = cx - h / 8;
+    thick_line(c, x0, top, x0, bot, t, col);
+    thick_line(c, x0, top, x0 + q, cy - q, t, col);
+    thick_line(c, x0 + q, cy - q, x0 - q, cy + q, t, col);
+    thick_line(c, x0, bot, x0 + q, cy + q, t, col);
+    thick_line(c, x0 + q, cy + q, x0 - q, cy - q, t, col);
+}
+
+/* A small SD card, w x h, top-left (x, y). */
+static void card_s(const cv_t *c, int x, int y, int w, int h, uint16_t col) {
+    int ch = w / 3;
+    rect(c, x, y, 2, h, col);
+    rect(c, x, y + h - 2, w, 2, col);
+    rect(c, x + w - 2, y + ch, 2, h - ch, col);
+    rect(c, x, y, w - ch, 2, col);
+    thick_line(c, x + w - ch, y, x + w - 1, y + ch, 2, col);
+}
+
+/* A small phone, w x h, top-left (x, y): filled when an app is connected, an outline when it is only paired (the
+ * two differ in shape, not only in colour). */
+static void phone_s(const cv_t *c, int x, int y, int w, int h, int filled, uint16_t col) {
+    if (filled) {
+        rect(c, x, y, w, h, col);
+        rect(c, x + w / 2 - 1, y + h - 3, 2, 2, C_BLACK);
+        return;
+    }
+    rect(c, x, y, w, 2, col); rect(c, x, y, 2, h, col); rect(c, x + w - 2, y, 2, h, col);
+    rect(c, x, y + h - 4, w, 4, col);
+    rect(c, x + w / 2 - 1, y + h - 3, 2, 2, C_BLACK);
+}
+
+/* Wi-Fi signal: four bars 2 px wide, bottom at by, left at x; lit 0..4, the others grey.  11 x 12 px. */
+static void bars(const cv_t *c, int x, int by, int lit, uint16_t on) {
+    for (int i = 0; i < 4; i++) rect(c, x + i * 3, by - 3 - i * 3, 2, 3 + i * 3, i < lit ? on : C_GREY);
+}
+
+/* A small document (a file): page with a folded corner, w x h, top-left (x, y). */
+static void doc_s(const cv_t *c, int x, int y, int w, int h, uint16_t col) {
+    int f = w / 3;
+    rect(c, x, y, w - f, 1, col);
+    rect(c, x, y, 1, h, col);
+    rect(c, x, y + h - 1, w, 1, col);
+    rect(c, x + w - 1, y + f, 1, h - f, col);
+    thick_line(c, x + w - f, y, x + w - 1, y + f, 1, col);
+    rect(c, x + w - f, y, 1, f + 1, col);
+    rect(c, x + w - f, y + f, f, 1, col);
+}
+
+/* "Hold the button": the button (a dot) inside the blue ring SC_HOLD_PAIR fills while it is held, three quarters
+ * full. */
+static void hold_glyph(const cv_t *c, int cx, int cy, int r) {
+    sector(c, cx, cy, r, r - 3, 0, 360, C_GREY);
+    sector(c, cx, cy, r, r - 3, 0, 270, C_ACC);
+    disc(c, cx, cy, r - 6, C_WHITE);
+}
+
+static void arrow_right(const cv_t *c, int x, int cy, int w, uint16_t col) {
+    rect(c, x, cy - 1, w - 5, 3, col);
+    tri_fill(c, x + w - 6, cy - 5, x + w - 6, cy + 5, x + w, cy, col);
+}
+
+/* The time / progress line: grey track, blue share, 4 px tall. */
+static void line_at(const cv_t *c, int x, int y, int w, int perm) {
+    rect(c, x, y, w, 4, C_DIM);
+    if (perm > 0) rect(c, x, y, w * (perm > 1000 ? 1000 : perm) / 1000, 4, C_ACC);
+}
+
+/* s drawn at scale 1 so it fits in w pixels: when it does not, characters before its last '.' go and ".." stands
+ * where they were ("flowergar..pes" keeps the extension).  Returns the width drawn; (x, y) is its left top. */
+static int text_fit(const cv_t *c, int x, int y, const char *s, int w, uint16_t col, int centre) {
+    char b[LS_TEXT_CAP + 2];
+    snprintf(b, sizeof b, "%s", s);
+    const char *dot = strrchr(s, '.');
+    size_t tail = dot && dot != s ? strlen(dot) : 0, n = strlen(b);
+    while (n > tail + 1 && text_w(b, 1) > w) {
+        size_t keep = n - tail - 1;                       /* drop one more character of the stem */
+        if (keep < 1) break;
+        snprintf(b, sizeof b, "%.*s..%s", (int)keep, s, s + strlen(s) - tail);
+        n = keep + tail;
+    }
+    int tw = text_w(b, 1);
+    if (tw > w) return 0;                                 /* nothing that fits: draw nothing rather than clip */
+    text(c, centre ? x - tw / 2 : x, y, b, 1, 1, col);
+    return tw;
+}
+
+/* The idle face's status icons, right-aligned ending at x_end, top y: [phone] [bars] [card].  Returns the width. */
+static int status_icons(const cv_t *c, int x_end, int y, const lcd_scene_t *s, int measure) {
+    int w = 9;
+    if (s->status & LS_ST_WIFI) w += 15;
+    if (s->status & LS_ST_BONDED) w += 14;
+    if (measure) return w;
+    int x = x_end - 9;
+    card_s(c, x, y, 9, 12, C_WHITE);
+    if (s->status & LS_ST_WIFI) { x -= 15; bars(c, x, y + 12, s->bars, C_WHITE); }
+    if (s->status & LS_ST_BONDED) {
+        x -= 14;
+        int app = (s->status & LS_ST_APP) != 0;
+        phone_s(c, x, y - 1, 9, 14, app, app ? C_WHITE : C_GREY);
+    }
+    return w;
+}
+
+/* "hold 2s -> Bluetooth", centred on cx, middle at cy. */
+static void hint_row(const cv_t *c, int cx, int cy, int r) {
+    int w2 = text_w("2s", 1), w = 2 * r + 3 + w2 + 4 + 12 + 4 + 10, x = cx - w / 2;
+    hold_glyph(c, x + r, cy, r);
+    x += 2 * r + 3;
+    text(c, x, cy - 5, "2s", 1, 1, C_WHITE);
+    x += w2 + 4;
+    arrow_right(c, x, cy, 12, C_SOFT);
+    x += 16;
+    bt_rune(c, x + 5, cy, 2 * r + 2, 2, C_ACC);
+}
+
+/* The card line: [file] 38   12 GB free (either half missing when lcd_scene.c did not know it), centred on cx. */
+static void card_row(const cv_t *c, int cx, int y, const lcd_scene_t *s) {
+    int w1 = s->files[0] ? 12 + text_w(s->files, 1) : 0;
+    int w2 = s->free_[0] ? text_w(s->free_, 1) + 4 + text_w("free", 1) : 0;
+    int gap = w1 && w2 ? 14 : 0, x = cx - (w1 + gap + w2) / 2;
+    if (w1) { doc_s(c, x, y - 1, 9, 12, C_WHITE); text(c, x + 12, y, s->files, 1, 1, C_WHITE); x += w1 + gap; }
+    if (w2) { x += text(c, x, y, s->free_, 1, 1, C_WHITE) + 4; text(c, x, y, "free", 1, 1, C_SOFT); }
+}
+
 /* ---- scenes ---- */
 
 static void two_lines(const cv_t *c, const char *id, int top, int sx, int sy, uint16_t col, int portrait, int gap) {
@@ -268,7 +395,7 @@ static void two_lines(const cv_t *c, const char *id, int top, int sx, int sy, ui
 
 /* ---- the connection code scene: its layout is a function of its own, so a test can check the boxes ---- */
 
-#define LOCK_W  14
+#define CODE_LOCK_W 10   /* the padlock of the top line */
 #define CODE_SX 3
 #define CODE_SY 4
 
@@ -286,26 +413,166 @@ static lcd_box_t lock_box(int cx, int ty, int w) {
     return b;
 }
 
+/* The code scene's top line: "HoopLoop Stick <ID>" in landscape (the name the chooser listed), the ID alone in
+ * portrait (80 px hold no more). */
+static void code_name(const lcd_scene_t *s, char out[24]) {
+    if (s->rot & 1) snprintf(out, 24, "%s", s->stick);
+    else            snprintf(out, 24, "HoopLoop Stick %s", s->stick);
+}
+
 void lcd_code_layout(const lcd_scene_t *s, lcd_code_layout_t *o) {
     int portrait = s->rot & 1;
     int W = portrait ? LCD_PANEL_H : LCD_PANEL_W, cx = W / 2;
-    char g1[4], g2[4];
+    char g1[4], g2[4], nm[24];
     code_groups(s, g1, g2);
+    code_name(s, nm);
     int w1 = text_w(g1, CODE_SX), w2 = text_w(g2, CODE_SX), h = CAP_H * CODE_SY;
-    o->lock = lock_box(cx, portrait ? 4 : 1, LOCK_W);
+    int nw = text_w(nm, 1), hw = CODE_LOCK_W + 5 + nw, x0 = cx - hw / 2;   /* the top line: lock + name, centred */
+    o->lock = lock_box(x0 + CODE_LOCK_W / 2, 2, CODE_LOCK_W);
+    lcd_box_t nb = { x0 + CODE_LOCK_W + 5, 4, nw, CAP_H + 2 };            /* + 2: the descender of the 'p' */
+    o->name = nb;
     if (portrait) {
-        lcd_box_t g1b = { cx - w1 / 2, 36, w1, h }, g2b = { cx - w2 / 2, 88, w2, h }, bb = { 8, 144, 64, 8 };
+        lcd_box_t g1b = { cx - w1 / 2, 36, w1, h }, g2b = { cx - w2 / 2, 88, w2, h }, bb = { 8, 148, 64, 4 };
         o->grp[0] = g1b; o->grp[1] = g2b; o->bar = bb;
     } else {
-        lcd_box_t g1b = { cx - 36 - w1 / 2, 23, w1, h }, g2b = { cx + 36 - w2 / 2, 23, w2, h }, bb = { 10, 67, 140, 8 };
+        lcd_box_t g1b = { cx - 36 - w1 / 2, 22, w1, h }, g2b = { cx + 36 - w2 / 2, 22, w2, h }, bb = { 8, 72, 144, 4 };
         o->grp[0] = g1b; o->grp[1] = g2b; o->bar = bb;
     }
+}
+
+/* ---- the round-2 scenes, one function each, both orientations ---- */
+
+static void draw_idle(const cv_t *c, const lcd_scene_t *s, int L) {
+    if (L) {
+        text(c, 4, 2, "HoopLoop Stick", 1, 1, C_SOFT);
+        status_icons(c, 157, 2, s, 0);
+        text_c(c, 80, 20, s->stick, 3, 3, C_WHITE);
+        if (!(s->status & LS_ST_BONDED)) hint_row(c, 80, 64, 8);
+        else card_row(c, 80, 61, s);
+        return;
+    }
+    text_c(c, 40, 4, "HoopLoop", 1, 1, C_SOFT);
+    text_c(c, 40, 17, "Stick", 1, 1, C_SOFT);
+    int iw = status_icons(c, 0, 0, s, 1);
+    status_icons(c, 40 + iw / 2, 34, s, 0);
+    two_lines(c, s->stick, 56, 3, 3, C_WHITE, 1, 6);
+    if (!(s->status & LS_ST_BONDED)) {
+        hold_glyph(c, 24, 136, 9);
+        text(c, 38, 131, "2s", 1, 1, C_WHITE);
+        bt_rune(c, 40, 152, 12, 2, C_ACC);
+        return;
+    }
+    if (s->files[0]) {
+        int w1 = 12 + text_w(s->files, 1), x = 40 - w1 / 2;
+        doc_s(c, x, 129, 9, 12, C_WHITE);
+        text(c, x + 12, 130, s->files, 1, 1, C_WHITE);
+    }
+    if (s->free_[0]) {
+        int w2 = text_w(s->free_, 1) + 4 + text_w("free", 1), x = 40 - w2 / 2;
+        x += text(c, x, 146, s->free_, 1, 1, C_WHITE) + 4;
+        text(c, x, 146, "free", 1, 1, C_SOFT);
+    }
+}
+
+static void draw_pair(const cv_t *c, const lcd_scene_t *s, int L) {
+    if (L) {
+        const char *nm = "HoopLoop Stick";
+        int w = 9 + 5 + text_w(nm, 1), x0 = 80 - w / 2;
+        bt_rune(c, x0 + 4, 8, 12, 2, C_ACC);
+        text(c, x0 + 14, 3, nm, 1, 1, C_WHITE);
+        text_c(c, 80, 22, s->stick, 4, 4, C_WHITE);
+        line_at(c, 8, 72, 144, s->ring);
+        return;
+    }
+    bt_rune(c, 40, 11, 14, 2, C_ACC);
+    text_c(c, 40, 24, "HoopLoop", 1, 1, C_WHITE);
+    text_c(c, 40, 37, "Stick", 1, 1, C_WHITE);
+    two_lines(c, s->stick, 60, 3, 3, C_WHITE, 1, 8);
+    line_at(c, 8, 148, 64, s->ring);
+}
+
+/* The top line of SC_RECEIVING: a blue down arrow, then the name (or a file icon and the extension). */
+static void rx_top(const cv_t *c, const lcd_scene_t *s, int x, int y, int w) {
+    arrow_down(c, x + 4, y - 1, 12, C_ACC);
+    x += 15; w -= 15;
+    if (s->flags & LS_F_DOC) { doc_s(c, x, y - 1, 9, 12, C_WHITE); x += 13; w -= 13; }
+    if (s->top[0]) text_fit(c, x, y, s->top, w, C_WHITE, 0);
+}
+
+static void draw_receiving(const cv_t *c, const lcd_scene_t *s, int L) {
+    char b[8];
+    snprintf(b, sizeof b, "%u%%", (unsigned)s->value);
+    if (L) {
+        rx_top(c, s, 5, 3, 150);
+        text_c(c, 80, 20, b, 3, 3, C_WHITE);
+        if (s->sub[0]) text_c(c, 80, 58, s->sub, 1, 1, C_SOFT);
+        line_at(c, 8, 72, 144, s->ring);
+        return;
+    }
+    rx_top(c, s, 2, 4, 76);
+    text_c(c, 40, 40, b, s->value >= 100 ? 2 : 3, 3, C_WHITE);
+    const char *sl = strstr(s->sub, " / ");                    /* "640 / 1000 KB" on two lines: 80 px */
+    if (sl) {
+        char a[LS_TEXT_CAP];
+        snprintf(a, sizeof a, "%.*s /", (int)(sl - s->sub), s->sub);
+        text_c(c, 40, 92, a, 1, 1, C_SOFT);
+        text_c(c, 40, 106, sl + 3, 1, 1, C_SOFT);
+    }
+    line_at(c, 8, 148, 64, s->ring);
+}
+
+static void draw_wifi(const cv_t *c, const lcd_scene_t *s, int L) {
+    int joined = s->id == SC_WIFI_JOINED;
+    if (L) {
+        int bw = joined ? 6 + 11 : 0, tw = s->top[0] ? text_w(s->top, 1) : 0;
+        if (tw > 150 - bw) tw = 0;
+        int x = 80 - (tw + (tw ? bw : (joined ? 11 : 0))) / 2;
+        if (tw) x += text(c, x, 3, s->top, 1, 1, C_WHITE) + 6;
+        if (joined) bars(c, x, 14, s->bars, C_WHITE);
+        if (joined) {
+            waves(c, 56, 70, 0, 4, 3, C_WHITE, C_WHITE);
+            disc(c, 112, 44, 18, C_GREEN); check(c, 112, 44, 18, 4, C_WHITE);
+        } else {
+            waves(c, 80, 70, 0, 5, s->anim + 1, C_ACC, C_GREY);
+        }
+        return;
+    }
+    if (s->top[0]) text_fit(c, 40, 6, s->top, 76, C_WHITE, 1);
+    if (joined) {
+        bars(c, 34, 34, s->bars, C_WHITE);
+        disc(c, 40, 64, 16, C_GREEN); check(c, 40, 64, 16, 4, C_WHITE);
+        waves(c, 40, 140, 0, 4, 3, C_WHITE, C_WHITE);
+    } else {
+        waves(c, 40, 120, 0, 5, s->anim + 1, C_ACC, C_GREY);
+    }
+}
+
+/* Card scenes with a label: the card + its mark, the label (scale 2 when it is short, else 1) and a second line. */
+static void draw_card_label(const cv_t *c, const lcd_scene_t *s, int L) {
+    int unread = s->id == SC_CARD_UNREADABLE, known = s->top[0] || s->sub[0];
+    if (L) {
+        int ccx = known || !unread ? 36 : 80;
+        card(c, ccx, 40, 40, 52, C_WHITE);
+        if (unread) text_c(c, ccx, 30, "?", 3, 3, C_AMBER);
+        int big = text_w(s->top, 2) <= 80;
+        if (s->top[0] && big) text(c, 74, 18, s->top, 2, 2, C_WHITE);
+        else if (s->top[0]) text_fit(c, 74, 24, s->top, 82, C_WHITE, 0);
+        if (s->sub[0]) text_fit(c, 74, 48, s->sub, 82, C_SOFT, 0);
+        if (!unread) dots(c, s->top[0] ? 82 : 92, s->top[0] ? 56 : 40, 12, 3, s->anim, C_ACC);
+        return;
+    }
+    card(c, 40, 42, 40, 52, C_WHITE);
+    if (unread) text_c(c, 40, 32, "?", 3, 3, C_AMBER);
+    int big = text_w(s->top, 2) <= 76;
+    if (s->top[0] && big) text_c(c, 40, 84, s->top, 2, 2, C_WHITE);
+    else if (s->top[0]) text_fit(c, 40, 88, s->top, 76, C_WHITE, 1);
+    if (s->sub[0]) text_fit(c, 40, 112, s->sub, 76, C_SOFT, 1);
+    if (!unread) dots(c, 26, 134, 14, 3, s->anim, C_ACC);
 }
 
 static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
     int L = c->lw > c->lh;              /* landscape */
     int W = c->lw, H = c->lh, cx = W / 2, cy = H / 2;
-    uint16_t stick = lcd_rgb565(s->stick_rgb);
     char b[16];
 
     switch (s->id) {
@@ -315,33 +582,24 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         break;
 
     case SC_IDLE: case SC_IDLE_APP:
-        if (L) two_lines(c, s->stick, 20, 4, 4, stick, 0, 0);
-        else   two_lines(c, s->stick, 34, 4, 4, stick, 1, 14);
-        if (s->app_badge) { if (L) phone(c, 146, 16, 14, 26, C_WHITE); else phone(c, cx, 15, 14, 26, C_WHITE); }
+        draw_idle(c, s, L);
         break;
 
     case SC_PAIR_OPEN:
-        snprintf(b, sizeof b, "%u:%02u", (unsigned)(s->value / 60), (unsigned)(s->value % 60));
-        if (L) {
-            waves(c, 12, cy, 90, 4, s->anim + 1, C_BLUE, C_GREY);
-            text(c, 56, 20, b, 4, 4, C_WHITE);
-        } else {
-            waves(c, cx, 44, 0, 4, s->anim + 1, C_BLUE, C_GREY);
-            /* m:ss on one line, narrower and taller: two lines without the colon read as two numbers */
-            int sx = text_w(b, 3) <= W - 4 ? 3 : 2;
-            text_c(c, cx, 82, b, sx, 5, C_WHITE);
-        }
+        draw_pair(c, s, L);
         break;
 
     case SC_CODE: {
         lcd_code_layout_t cl;
-        char g1[4], g2[4];
+        char g1[4], g2[4], nm[24];
         lcd_code_layout(s, &cl);
         code_groups(s, g1, g2);
-        lock(c, cl.lock.x + cl.lock.w / 2, cl.lock.y, LOCK_W, C_WHITE);
+        code_name(s, nm);
+        lock(c, cl.lock.x + cl.lock.w / 2, cl.lock.y, CODE_LOCK_W, C_WHITE);
+        text(c, cl.name.x, cl.name.y, nm, 1, 1, C_WHITE);
         text(c, cl.grp[0].x, cl.grp[0].y, g1, CODE_SX, CODE_SY, C_WHITE);
         text(c, cl.grp[1].x, cl.grp[1].y, g2, CODE_SX, CODE_SY, C_WHITE);
-        bar(c, cl.bar.x, cl.bar.y, cl.bar.w, cl.bar.h, s->ring, C_BLUE);
+        line_at(c, cl.bar.x, cl.bar.y, cl.bar.w, s->ring);
         break;
     }
 
@@ -356,16 +614,7 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         break;
 
     case SC_RECEIVING:
-        snprintf(b, sizeof b, "%u", (unsigned)s->value);
-        if (L) {
-            card(c, 28, 30, 36, 46, C_WHITE); arrow_down(c, 28, 24, 24, C_WHITE);
-            text_c(c, 104, 12, b, 4, 4, C_WHITE);
-            bar(c, 10, 62, 140, 10, s->ring, C_AMBER);
-        } else {
-            card(c, cx, 30, 36, 46, C_WHITE); arrow_down(c, cx, 24, 24, C_WHITE);
-            text_c(c, cx, 66, b, 3, 4, C_WHITE);
-            bar(c, 8, 136, 64, 10, s->ring, C_AMBER);
-        }
+        draw_receiving(c, s, L);
         break;
 
     case SC_BUSY_DISK:
@@ -374,8 +623,7 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         break;
 
     case SC_PREPARING:
-        if (L) { card(c, 44, cy, 36, 46, C_WHITE); warning(c, 108, 36, 44, 38, 4, C_AMBER); dots(c, 94, 68, 14, 3, s->anim, C_AMBER); }
-        else   { card(c, cx, 42, 36, 46, C_WHITE); warning(c, cx, 100, 44, 38, 4, C_AMBER); dots(c, cx - 14, 138, 14, 3, s->anim, C_AMBER); }
+        draw_card_label(c, s, L);
         break;
 
     case SC_DONE:
@@ -392,8 +640,7 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         break;
 
     case SC_CARD_UNREADABLE:
-        card(c, cx, cy, 44, 58, C_WHITE);
-        text_c(c, cx, cy - 12, "?", 4, 3, C_AMBER);
+        draw_card_label(c, s, L);
         break;
 
     case SC_CARD_READONLY:
@@ -401,21 +648,17 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         else   { card(c, cx, 52, 36, 46, C_WHITE); lock(c, cx, 100, 20, C_WHITE); }
         break;
 
-    case SC_WIFI_CONNECTING:
-        waves(c, cx, L ? 62 : 90, 0, 5, s->anim + 1, C_BLUE, C_GREY);
-        break;
-
     case SC_WIFI_FAILED:
         if (L) { waves(c, 46, 62, 0, 4, 3, C_WHITE, C_WHITE); cross(c, 112, 40, 14, 6, C_RED); }
         else   { waves(c, cx, 70, 0, 4, 3, C_WHITE, C_WHITE); cross(c, cx, 122, 14, 6, C_RED); }
         break;
 
-    case SC_IDENTIFY:
+    case SC_IDENTIFY:                   /* one colour for every stick: the accent blue, then the ID on black */
         if (s->anim == 0) {
-            rect(c, 0, 0, W, H, stick);
+            rect(c, 0, 0, W, H, C_ACC);
             if (L) two_lines(c, s->stick, 20, 4, 4, C_BLACK, 0, 0); else two_lines(c, s->stick, 34, 4, 4, C_BLACK, 1, 14);
         } else {
-            if (L) two_lines(c, s->stick, 20, 4, 4, stick, 0, 0); else two_lines(c, s->stick, 34, 4, 4, stick, 1, 14);
+            if (L) two_lines(c, s->stick, 20, 4, 4, C_WHITE, 0, 0); else two_lines(c, s->stick, 34, 4, 4, C_WHITE, 1, 14);
         }
         break;
 
@@ -423,9 +666,13 @@ static void draw_scene(const cv_t *c, const lcd_scene_t *s) {
         refresh_arrow(c, cx, cy, 26, C_WHITE);
         break;
 
-    case SC_HOLD_PAIR:
-        ring(c, cx, cy, 36, 5, s->ring, C_BLUE);
-        waves(c, cx - 18, cy, 90, 4, 3, C_WHITE, C_WHITE);
+    case SC_HOLD_PAIR:                  /* the ring fills around the rune the pairing screen shows */
+        ring(c, cx, cy, 36, 5, s->ring, C_ACC);
+        bt_rune(c, cx, cy, 36, 4, C_WHITE);
+        break;
+
+    case SC_WIFI_CONNECTING: case SC_WIFI_JOINED:
+        draw_wifi(c, s, L);
         break;
 
     case SC_HOLD_RESET:
@@ -465,5 +712,7 @@ void lcd_render_band(const lcd_scene_t *s, uint32_t now_ms, uint16_t *buf, int r
 
 int lcd_render_differs(const lcd_scene_t *a, const lcd_scene_t *b) {
     return a->id != b->id || a->rot != b->rot || a->value != b->value || a->ring != b->ring || a->anim != b->anim ||
-           a->app_badge != b->app_badge || a->stick_rgb != b->stick_rgb || memcmp(a->stick, b->stick, sizeof a->stick) != 0;
+           a->status != b->status || a->bars != b->bars || a->flags != b->flags ||
+           memcmp(a->stick, b->stick, sizeof a->stick) != 0 || strcmp(a->top, b->top) != 0 || strcmp(a->sub, b->sub) != 0 ||
+           strcmp(a->files, b->files) != 0 || strcmp(a->free_, b->free_) != 0;
 }
