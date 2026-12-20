@@ -74,7 +74,7 @@ static void test_prepared_128gb(void) {
 }
 
 static void test_diag_ring(void) {
-    char out[32];
+    char out[48];
     memset(&g_diag, 0, sizeof g_diag);
     diag_format(out, sizeof out);
     T_CHECK(out[0] == 0);                                     /* nothing failed: empty */
@@ -85,6 +85,17 @@ static void test_diag_ring(void) {
     diag_format(out, sizeof out);
     T_CHECK(!strcmp(out, "d:F4 F5 F6 F7 F8 F9"));             /* the last six, oldest first */
     T_CHECK(strlen(out) < sizeof out);
+    /* the heap is always last, with or without a failure letter, and alone when nothing failed */
+    memset(&g_diag, 0, sizeof g_diag);
+    g_diag.free_kb = 61; g_diag.big_kb = 31; g_diag.min_kb = 44;
+    diag_format(out, sizeof out);
+    T_CHECK(!strcmp(out, "d:h61/31/44"));
+    diag_note('V', 530); diag_note('B', 2);
+    diag_format(out, sizeof out);
+    T_CHECK(!strcmp(out, "d:V530 B2 h61/31/44"));
+    for (int i = 0; i < 10; i++) diag_note('F', 10000 + i);
+    diag_format(out, sizeof out);
+    T_CHECK(strlen(out) < 48 && strstr(out, " h61/31/44"));  /* long failure lists give way to the heap, not the other way */
     memset(&g_diag, 0, sizeof g_diag);
 }
 

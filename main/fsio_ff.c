@@ -38,6 +38,10 @@ static char s_drive[16] = "0:";
 void fsio_set_root(const char *root) { snprintf(s_drive, sizeof s_drive, "%s", root ? root : ""); }
 
 #define P_CAP 600
+/* Path scratch shared by every call here: they all run under the SD lock, one at a time, and none keeps its path past
+ * the FatFs call that takes it (or calls another fsio function while it holds one), so one pair serves them all
+ * (RAM budget: twelve private 600-byte buffers were 7 KiB of internal RAM). */
+static char s_p[P_CAP], s_q[P_CAP];
 static bool mk(char *out, const char *path) {
     int n = snprintf(out, P_CAP, "%s/%s", s_drive, path ? path : "");
     return n > 0 && n < P_CAP;
@@ -59,7 +63,7 @@ static int map(FRESULT r) {
 }
 
 int fsio_create(const char *path, bool hidden, fsio_file_t **out) {
-    static char p[P_CAP];
+    char *p = s_p;
     *out = NULL;
     if (!mk(p, path)) return FS_EINVAL;
     fsio_file_t *f = malloc(sizeof *f);
@@ -77,7 +81,7 @@ int fsio_create(const char *path, bool hidden, fsio_file_t **out) {
 }
 
 int fsio_open_read(const char *path, fsio_file_t **out) {
-    static char p[P_CAP];
+    char *p = s_p;
     *out = NULL;
     if (!mk(p, path)) return FS_EINVAL;
     fsio_file_t *f = malloc(sizeof *f);
@@ -110,7 +114,7 @@ int fsio_close(fsio_file_t *f) {
 }
 
 int fsio_stat(const char *path, fsio_stat_t *st) {
-    static char p[P_CAP];
+    char *p = s_p;
     static FILINFO fi;
     memset(st, 0, sizeof *st);
     if (!mk(p, path)) return FS_EINVAL;
@@ -138,13 +142,13 @@ int fsio_stat(const char *path, fsio_stat_t *st) {
 }
 
 int fsio_rename(const char *from, const char *to) {
-    static char a[P_CAP], b[P_CAP];
+    char *a = s_p, *b = s_q;
     if (!mk(a, from) || !mk(b, to)) return FS_EINVAL;
     return map(f_rename(a, b));
 }
 
 int fsio_unlink(const char *path) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, path)) return FS_EINVAL;
     return map(f_unlink(p));
 }
@@ -159,13 +163,13 @@ int fsio_unlink(const char *path) {
 #define ATTR_LFN 0x0F
 
 int fsio_set_hidden(const char *path, bool hidden) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, path)) return FS_EINVAL;
     return map(f_chmod(p, hidden ? AM_HID : 0, AM_HID));
 }
 
 int fsio_set_mtime(const char *path, int64_t t) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, path)) return FS_EINVAL;
     time_t tt = (time_t)t;
     struct tm tm;
@@ -178,7 +182,7 @@ int fsio_set_mtime(const char *path, int64_t t) {
 }
 
 int fsio_mkdir(const char *path) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, path)) return FS_EINVAL;
     return map(f_mkdir(p));
 }
@@ -188,7 +192,7 @@ int fsio_mkdir(const char *path) {
  * the stick's folder (store_fs.c vol_path_ok, review-2 I7) never saw ".hooploop". f_readdir fills both names from the
  * entry itself, so the folder is read and the entry matched by either name. */
 int fsio_real_name(const char *path, char *out, size_t sz) {
-    static char p[P_CAP], parent[P_CAP];
+    char *p = s_p, *parent = s_q;
     if (!mk(p, path) || !sz) return FS_EINVAL;
     FILINFO *fi = malloc(sizeof *fi);
     if (!fi) return FS_EIO;
@@ -196,7 +200,7 @@ int fsio_real_name(const char *path, char *out, size_t sz) {
     if (r == FR_OK) {
         char *slash = strrchr(p, '/');                       /* mk() always writes "<drive>/" */
         const char *leaf = slash + 1;
-        snprintf(parent, sizeof parent, "%.*s", (int)(slash - p), p);
+        snprintf(parent, P_CAP, "%.*s", (int)(slash - p), p);
         if (!strchr(parent, '/')) strcat(parent, "/");       /* "0:" -> "0:/", the root */
         FF_DIR *d = malloc(sizeof *d);
         bool found = false;
@@ -215,7 +219,7 @@ int fsio_real_name(const char *path, char *out, size_t sz) {
 }
 
 int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t size, bool is_dir), void *ctx) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, dir)) return FS_EINVAL;
     FF_DIR *d = malloc(sizeof *d);
     FILINFO *fi = malloc(sizeof *fi);
@@ -232,7 +236,7 @@ int fsio_list(const char *dir, bool (*fn)(void *ctx, const char *name, uint64_t 
 
 /* ---- raw folder access (FAT16/FAT32; FAT12 is refused by card preparation and treated as fixed here) ---- */
 static int dir_head(const char *dir, FATFS **fsp, DWORD *sclust) {
-    static char p[P_CAP];
+    char *p = s_p;
     if (!mk(p, dir)) return FS_EINVAL;
     FF_DIR *d = malloc(sizeof *d);
     if (!d) return FS_EIO;
