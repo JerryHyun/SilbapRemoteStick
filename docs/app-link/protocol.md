@@ -106,6 +106,10 @@ LE Secure Connections only, with passkey entry (the connection code):
 - The stick shows a fresh random 6-digit connection code on its LCD for every attempt; the user types it on the
   phone or computer. A code is never shown twice in a row.
 - When a bonded device reconnects, the stick asks for encryption itself.
+- A link is paired exactly while the connection itself is encrypted, authenticated and bonded to a bond the stick holds
+  (main/ble_auth.c). The stick reads that from the connection, at every encryption event and before it refuses a
+  write as NOT_PAIRED, not from the status of the last event: a failed second attempt on a link that is still
+  encrypted changes nothing.
 
 To pair, read the Pair characteristic:
 

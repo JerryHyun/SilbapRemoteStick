@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "applink.h"
+#include "ble_auth.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -74,6 +75,37 @@ static int send_frame(int link, uint32_t gen, const uint8_t *f, size_t n) {
     return 0;
 }
 
+static void peer_of(uint16_t h, uint8_t out[7]);
+
+/* The connection's security as NimBLE holds it NOW, and whether its identity address is a bond of ours (ble_auth.h).
+ * The bond table is asked only for a link that is encrypted + authenticated + bonded. */
+static ba_state_t state_of(struct conn *c) {
+    ba_state_t s = { 0 };
+    struct ble_gap_conn_desc d;
+    if (ble_gap_conn_find(c->handle, &d) != 0) return s;
+    s.conn = true;
+    s.encrypted = d.sec_state.encrypted;
+    s.authenticated = d.sec_state.authenticated;
+    s.bonded = d.sec_state.bonded;
+    if (ba_secure(&s)) {
+        peer_of(c->handle, c->peer);
+        s.bond_known = applink_bonded(c->peer);
+    }
+    return s;
+}
+
+/* Before a write of a link that is not authenticated is refused or dropped, look at the connection itself: a link
+ * that is encrypted by a bond of ours IS the owner's, whatever the last security event said (or whether one came). */
+static void look_again(int k) {
+    struct conn *c = &s_c[k];
+    if (c->authed) return;
+    ba_state_t s = state_of(c);
+    if (!ba_authed(&s)) return;
+    c->authed = true;
+    ESP_LOGI(TAG, "link %d: authenticated by its own state (no event had said so)", k);
+    applink_auth(k, true, c->peer, payload(c));
+}
+
 static void on_frame(void *ctx, const uint8_t *f, size_t n) {
     int k = (int)(intptr_t)ctx;
     if (n == PF_HDR && (size_t)(f[6] | f[7] << 8) > PF_MAX_BODY) { (void)applink_cmd(k, f, PF_HDR, 100); return; }
@@ -97,6 +129,7 @@ static int chr_access(uint16_t h, uint16_t attr, struct ble_gatt_access_ctxt *ct
     uint16_t len = 0;
     if (OS_MBUF_PKTLEN(ctxt->om) > sizeof tmp) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     if (ble_hs_mbuf_to_flat(ctxt->om, tmp, sizeof tmp, &len) != 0) return BLE_ATT_ERR_UNLIKELY;
+    look_again(k);
     if ((uintptr_t)arg == 2) {               /* data: xfer id + offset + bytes; a full queue drops it (flow control) */
         if (s_c[k].authed) (void)applink_data(k, tmp, len);
         return 0;
@@ -178,7 +211,16 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
             if (ble_gap_conn_find(ev->connect.conn_handle, &d) == 0) {
                 memset(&key, 0, sizeof key);
                 key.peer_addr = d.peer_id_addr;
-                if (ble_store_read_peer_sec(&key, &val) == 0) ble_gap_security_initiate(ev->connect.conn_handle);
+                ba_state_t st = { .conn = true, .encrypted = d.sec_state.encrypted };
+                bool stored = ble_store_read_peer_sec(&key, &val) == 0;
+                /* Not on a link that is encrypted already. NimBLE itself refuses a second procedure while one runs
+                 * (the peer's own encryption start), and a request that then fails only ends in an event with a
+                 * nonzero status, which no longer changes a link that is encrypted (ble_auth.h). */
+                if (ba_request_security(stored, &st)) {
+                    int rc = ble_gap_security_initiate(ev->connect.conn_handle);
+                    if (rc != 0) ESP_LOGI(TAG, "link %d: security request not sent (%d)", k, rc);
+                }
+                ESP_LOGI(TAG, "link %d up: peer type %d, bond %s", k, d.peer_id_addr.type, stored ? "stored" : "none");
             }
         }
         advertise();                         /* the second connection may come in */
@@ -219,6 +261,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
         struct ble_gap_conn_desc d;
         bool good = ev->enc_change.status == 0 && ble_gap_conn_find(c->handle, &d) == 0 &&
                     d.sec_state.encrypted && d.sec_state.authenticated && d.sec_state.bonded;
+        bool was = c->authed;
         peer_of(c->handle, c->peer);
         if (c->pairing) {
             /* Wrong code, cancel or timeout: the window is OPEN again and the next attempt gets a new code. */
@@ -228,8 +271,15 @@ static int gap_event(struct ble_gap_event *ev, void *arg) {
              * A cancel ends in a disconnect instead and shows nothing. */
             lcd_ui_event(good ? LE_CONNECTED : LE_WRONG_CODE);
         }
-        c->authed = good && applink_bonded(c->peer);
-        if (ev->enc_change.status == 0 && !c->authed) {
+        /* The link is the owner's by the connection's OWN state, not by this event's status (ble_auth.h): an event that
+         * reports a failed attempt on a link that is still encrypted by a bond of ours changes nothing. */
+        ba_state_t st = state_of(c);
+        ba_verdict_t v = ba_on_enc_change(ev->enc_change.status, &st);
+        c->authed = v.authed;
+        ESP_LOGI(TAG, "link %d enc change: status %d, enc %d auth %d bonded %d, bond %s -> %s%s", k, ev->enc_change.status,
+                 st.encrypted, st.authenticated, st.bonded, st.bond_known ? "known" : "unknown",
+                 v.authed ? "authenticated" : "not authenticated", v.authed == was ? "" : " (changed)");
+        if (v.drop) {
             /* Encrypted but not by an authenticated bond of ours (Just Works, or a bond we evicted): forget it. */
             ble_addr_t a = { .type = c->peer[0] };
             memcpy(a.val, c->peer + 1, 6);
