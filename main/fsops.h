@@ -3,7 +3,7 @@
  * Every delete, overwrite, rename and move runs as: lock -> close_catalog_files -> change -> unlock -> changed,
  * so the USB side never reads through a stale open file (catalog ops.c re-stats on the next read and serves
  * zeros + cat_stale_flag when the file changed). Uploads stream into a hidden temp in the target folder
- * (fcommit.h) in 16 KiB chunks, each chunk written under the lock (never held across a network receive), then are
+ * (fcommit.h) in FS_CHUNK chunks, each chunk written under the lock (never held across a network receive), then are
  * committed by fcommit's procedure.
  * All rel paths are wc_norm_path output (relative to root, "" = root); they are re-checked here. */
 #include <stdbool.h>
@@ -22,7 +22,7 @@ enum { FS_OK = 0, FS_EEXIST = -1, FS_ENOENT = -2, FS_ENOSPC = -3, FS_EINVAL = -4
  * fs_claim/fs_release let a caller hold one detach across several operations (WebDAV MOVE/COPY); they nest. */
 int  fs_claim(void);
 void fs_release(void);
-#define FS_CHUNK      (16 * 1024)        /* one SD write under the lock */
+#define FS_CHUNK      (8 * 1024)         /* one SD write under the lock (8 KiB: the buffer is static RAM, see design.md "RAM budget") */
 #define FS_HEADROOM   (1024 * 1024)      /* uploads keep this much free space */
 #define FS_MAX_CONFLICT 999              /* "name (999).ext" is the last try */
 /* root: mount point ("/sd") for the POSIX steps; stick_rel: the stick's folder relative to the volume (".hooploop"),
@@ -50,7 +50,7 @@ int  fs_delete(const char *rel, uint32_t *removed_files);
  * holds the lock for that scan (FatFs keeps the count afterwards). */
 typedef struct fs_upload fs_upload_t;
 int  fs_upload_begin(const char *dir_rel, const char *name, uint64_t size_hint, fs_upload_t **out);
-/* Buffers to 16 KiB, writes each chunk under lock. After it returns an error the upload is dead: the caller must
+/* Buffers to FS_CHUNK, writes each chunk under lock. After it returns an error the upload is dead: the caller must
  * call fs_upload_abort (commit would also clean up, but returns that error). */
 int  fs_upload_write(fs_upload_t *u, const void *data, size_t len);
 /* Finishes the upload: finds the first free name ("rose (2).jef" on a conflict, up to "(999)", else FS_EEXIST)

@@ -10,7 +10,7 @@ CONFIG_FATFS_USE_LABEL=y
 CONFIG_TINYUSB_MSC_ENABLED=y
 # CDC is compiled in for the USB setup channel; it is on the bus only while the pairing window is open (usb_msc.c)
 CONFIG_TINYUSB_CDC_ENABLED=y
-CONFIG_TINYUSB_MSC_BUFSIZE=8192
+CONFIG_TINYUSB_MSC_BUFSIZE=4096
 # READ10/WRITE10 run the card I/O on TinyUSB's task: tools/stack_gate.py puts its deepest chain at ~3.5 KiB with the
 # context frame, 86 % of the default 4 KiB (review-3 M1); 6 KiB keeps it under the gate's 60 %.
 CONFIG_TINYUSB_TASK_STACK_SIZE=6144
@@ -27,8 +27,15 @@ CONFIG_LWIP_TCP_RECVMBOX_SIZE=32
 CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
 CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
-CONFIG_ESP_WIFI_IRAM_OPT=y
-CONFIG_LWIP_IRAM_OPTIMIZATION=y
+# RAM budget (docs/app-link/design.md "RAM budget"): IRAM-resident code is carved out of the one internal RAM that is
+# also the heap, so Wi-Fi/lwIP speed-ups that cost ~30 KiB of heap are off; the app link needs frames of 1 KiB, not
+# line rate.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n
+CONFIG_LWIP_IRAM_OPTIMIZATION=n
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y
+CONFIG_HEAP_PLACE_FUNCTION_INTO_FLASH=y
 # App link: BLE (NimBLE, peripheral only), docs/app-link/protocol.md
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y
@@ -44,3 +51,12 @@ CONFIG_BT_NIMBLE_SM_LEGACY=n
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+# The controller is a peripheral only (advertise, two links): no scanning, no central role, no DTM, smaller pools.
+CONFIG_BT_CTRL_BLE_SCAN=n
+CONFIG_BT_CTRL_BLE_MASTER=n
+CONFIG_BT_CTRL_DTM_ENABLE=n
+CONFIG_BT_CTRL_BLE_MAX_ACT=4
+CONFIG_BT_NIMBLE_MSYS_1_BLOCK_COUNT=8
+CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=16
+CONFIG_BT_NIMBLE_TRANSPORT_ACL_FROM_LL_COUNT=16
+CONFIG_BT_NIMBLE_TRANSPORT_EVT_COUNT=16

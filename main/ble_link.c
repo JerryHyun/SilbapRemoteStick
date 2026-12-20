@@ -1,3 +1,4 @@
+#include "diag.h"
 #include "ble_link.h"
 #include <stdio.h>
 #include <string.h>
@@ -179,7 +180,7 @@ static void advertise(void) {
     p.conn_mode = BLE_GAP_CONN_MODE_UND;
     p.disc_mode = BLE_GAP_DISC_MODE_GEN;
     if (rc == 0) rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &p, gap_event, NULL);
-    if (rc != 0) ESP_LOGW(TAG, "advertising failed: %d", rc);
+    if (rc != 0) { diag_note('V', rc); ESP_LOGW(TAG, "advertising failed: %d", rc); }
 }
 
 static void peer_of(uint16_t h, uint8_t out[7]) {
@@ -363,7 +364,7 @@ void ble_link_unpair(const uint8_t addr[7]) {
 void ble_link_unpair_all(void) { ble_store_clear(); }
 
 void ble_link_start(void) {
-    if (nimble_port_init() != ESP_OK) { ESP_LOGE(TAG, "NimBLE init failed: the app link is off"); return; }
+    if (nimble_port_init() != ESP_OK) { diag_note('B', 1); diag_heap("NimBLE init failed"); ESP_LOGE(TAG, "NimBLE init failed: the app link is off"); return; }
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.store_status_cb = store_status;
@@ -381,11 +382,13 @@ void ble_link_start(void) {
     ble_svc_gap_init();
     ble_svc_gatt_init();
     if (ble_gatts_count_cfg(s_svcs) != 0 || ble_gatts_add_svcs(s_svcs) != 0) {
+        diag_note('B', 2);
         ESP_LOGE(TAG, "GATT table rejected");
         return;
     }
     ble_svc_gap_device_name_set(s_name);
     ble_store_config_init();
     nimble_port_freertos_init(host_task);
+    diag_heap("NimBLE host");
     ESP_LOGI(TAG, "advertising as %s", s_name);
 }
