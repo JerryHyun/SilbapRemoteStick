@@ -42,6 +42,8 @@ struct fc_up {
 
 static char s_stick[64] = ".hooploop";
 static fc_up_t *s_open;                          /* the one upload in progress */
+static fc_up_t s_up_store;                       /* its storage, allocated once: no heap block per send */
+static bool s_up_used;
 static uint32_t s_epoch;
 static bool s_left;                              /* a work file may be on the card (a cut, or a step that failed) */
 
@@ -276,6 +278,10 @@ bool fc_records_left(void) { return s_left && !s_open; }
 int fc_settle(void) { return fc_records_left() ? fc_recover() : FS_OK; }
 
 /* ---- upload ---- */
+static void up_free(fc_up_t *u) {
+    if (u == &s_up_store) __atomic_store_n(&s_up_used, false, __ATOMIC_RELEASE);
+    else free(u);
+}
 int fc_begin(const char *dir, const char *longest_name, fc_up_t **out) {
     static char p[PATH_CAP];
     *out = NULL;
@@ -288,8 +294,9 @@ int fc_begin(const char *dir, const char *longest_name, fc_up_t **out) {
     size_t m = name_slots(longest_name), need[] = { 1, 1 + (u16_units(longest_name) + 9 + 12) / 13, m, m };
     int rc = make_room(dir, need, 4);
     if (rc) { diag_note('K', rc); LOGW("begin: room %d", rc); return rc; }
-    fc_up_t *u = calloc(1, sizeof *u);
-    if (!u) return FS_EIO;
+    fc_up_t *u = NULL;
+    if (!__atomic_exchange_n(&s_up_used, true, __ATOMIC_ACQ_REL)) { u = &s_up_store; memset(u, 0, sizeof *u); }
+    else if (!(u = calloc(1, sizeof *u))) { diag_oom(sizeof *u); return FS_EIO; }
     u->epoch = s_epoch;
     snprintf(u->dir, sizeof u->dir, "%s", dir);
     rc = FS_EIO;
@@ -303,7 +310,7 @@ int fc_begin(const char *dir, const char *longest_name, fc_up_t **out) {
         *out = u;
         return FS_OK;
     }
-    free(u);
+    up_free(u);
     return rc;
 }
 
@@ -327,7 +334,7 @@ int fc_open_temp(fc_up_t *u, fsio_file_t **f) {
 static bool live(const fc_up_t *u) { return u == s_open && u->epoch == s_epoch; }
 static void up_end(fc_up_t *u) {
     if (s_open == u) s_open = NULL;
-    free(u);
+    up_free(u);
 }
 
 void fc_abort(fc_up_t *u) {

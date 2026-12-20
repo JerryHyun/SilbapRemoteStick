@@ -9,6 +9,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Blocks of 1000 bytes or more can be made to fail (linked with --wrap=malloc,calloc): the upload buffer and the work
+ * area are static, so a send must begin, write and commit on a heap that has no such block left. */
+static size_t g_fail_min;
+void *__real_malloc(size_t n); void *__real_calloc(size_t a, size_t b);
+void *__wrap_malloc(size_t n) { return g_fail_min && n >= g_fail_min ? NULL : __real_malloc(n); }
+void *__wrap_calloc(size_t a, size_t b) { return g_fail_min && a * b >= g_fail_min ? NULL : __real_calloc(a, b); }
+
 static int locks, unlocks, closes, changes, acts; static uint64_t free_b = 1 << 30;
 static uint32_t probes_at_lock, max_probes_per_hold;   /* fs_stat_probes counted per lock hold */
 static void lk(void){locks++; probes_at_lock = fs_stat_probes;}
@@ -173,6 +180,26 @@ static void test_upload_chunks_and_date(void) {
     FILE *f = fopen(p, "rb"); static unsigned char back[40000];
     T_EQ_INT(f ? fread(back, 1, sizeof back, f) : 0, sizeof back); if (f) fclose(f);
     T_CHECK(!memcmp(back, buf, sizeof buf));
+    T_EQ_INT(count_tmp(), 0);
+}
+static void test_upload_without_big_blocks(void) {
+    fresh(); fs_upload_t *u, *u2; char fn[300];
+    static unsigned char buf[20000];
+    for (size_t i = 0; i < sizeof buf; i++) buf[i] = (unsigned char)(i * 3);
+    g_fail_min = 1000;                                       /* no heap block of 1 KB or more exists */
+    for (int round = 0; round < 3; round++) {               /* the static areas are handed back every time */
+        T_EQ_INT(fs_mkdir("A"), FS_OK);
+        T_EQ_INT(fs_upload_begin("A", "x.jef", sizeof buf, &u), FS_OK);
+        T_EQ_INT(fs_upload_write(u, buf, sizeof buf), FS_OK);
+        T_EQ_INT(fs_upload_commit(u, 0, fn, sizeof fn), FS_OK);
+        T_EQ_INT(fs_delete("A", NULL), FS_OK);
+    }
+    /* a second upload while one is open (not reachable through the claim) falls back to the heap and fails cleanly */
+    T_EQ_INT(fs_mkdir("B"), FS_OK);
+    T_EQ_INT(fs_upload_begin("B", "y.jef", 10, &u), FS_OK);
+    T_EQ_INT(fs_upload_begin("B", "z.jef", 10, &u2), FS_EIO);
+    fs_upload_abort(u);
+    g_fail_min = 0;
     T_EQ_INT(count_tmp(), 0);
 }
 static void test_upload_commit_replace(void) {
@@ -376,6 +403,7 @@ static void test_gate_nested_claim(void) {
 
 int main(void) {
     T_RUN(test_close_before_mutate);
+    T_RUN(test_upload_without_big_blocks);
     T_RUN(test_gate_every_mutation_detaches);
     T_RUN(test_gate_busy_touches_nothing);
     T_RUN(test_gate_aborted_upload_reattaches);

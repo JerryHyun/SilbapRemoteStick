@@ -23,6 +23,10 @@
 #include "diskio.h"
 #include "fsops.h"
 
+/* Every allocation here reports its failure (diag 'O'): a bare FS_EIO could not be told from a card error. */
+static inline void *diag_malloc(size_t n) { void *p = malloc(n); if (!p) diag_oom(n); return p; }
+#define malloc(n) diag_malloc(n)
+
 struct fsio_file { FIL f; };
 
 /* Stack: every call here runs under the SD lock, one at a time, and none of these functions calls itself or another
