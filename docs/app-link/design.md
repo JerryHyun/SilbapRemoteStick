@@ -42,7 +42,7 @@ setup access point.
 | D2 | Settings live only in on-board NVS. The card holds designs only: no setup file, help file or logs on it. |
 | D3 | The firmware prepares cards (no `tools/mkcard.py` for users). Default exposed disk FAT32, 4 GiB, 4 KiB clusters. "Old machine" profile FAT16, 1.9 GiB, 32 KiB clusters, a choice of the person at any time (owner 2026-12-18; the firmware accepts either profile on any card). The rest of a large card is left unused. No internal-flash disk: the variant was removed before beta (review-5 Q3: no power-cut protection). |
 | D4 | Web pages, WebDAV and the setup access point go away at the end. Wi-Fi is then used only by the app, with the same commands as Bluetooth, off by default, answering only a paired device's key, local network only. BLE comes first. Until the app path is complete the existing web upload keeps working. |
-| D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, on the LCD and in the app. Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
+| D5 | Pairing (페어링): a 6-digit connection code (연결 코드) shown on the LCD, new and random for every attempt; no lockout; a failed or cancelled attempt changes nothing; the least recently used BLE bond is evicted only after a ninth device's pairing succeeded; Just Works and legacy pairing refused (owner, 2026-12-17). Stick ID of 4 characters from a 30-symbol alphabet plus a colour derived from it, in the app (the LCD draws the ID in white on every stick since 2026-12-20; the colour index stays in the advertising data and HELLO). Up to 8 bonds (least recently used evicted), 2 connections, 1 writer; a second device gets BUSY. |
 | D6 | A PC without Bluetooth is set up over the USB cable: a setup channel beside mass storage, modelled on Improv Wi-Fi serial provisioning. |
 | D7 | Button (GPIO0, the only one): short press = re-present the disk (exists). 2 s = "연결 받기" for 5 minutes: BLE pairing and the USB setup channel open together (the stick re-enumerates as mass storage + setup channel for that window only, and back to mass storage only when the window closes; a stick with no bonds starts in this state. Owner, 2026-12-18: at rest the stick is mass storage and nothing else, always). 15 s shows "release to reset" and the factory reset runs when the button is RELEASED in [15 s, 20 s) (release at 20 s or later cancels; section 9). Hold-while-plugging is ROM download mode and is not ours. Every firmware-initiated restart first shows a release prompt and waits for the release. |
 | D8 | Factory reset wipes Wi-Fi settings, bonds and the user-given name. It keeps the stick ID, the card's files and the card format. |
@@ -218,7 +218,7 @@ while its window is open (USB).
 |---|---|---|---|---|
 | 0x01 | HELLO | open | app proto min/max (u8,u8), app caps (u32), platform word (str, e.g. "iPad", never a user name) | stick proto (u8), stick caps (u32), firmware version (str), stick ID (str 4), colour index (u8), name (str ≤16), pairing open (u8) |
 | 0x02 | INFO | bonded | – | disk kind (u8: 0 none, 1 card, 2 internal), card state (u8, 5.6), total bytes (u64), free bytes (u64), generation (u32), bond count (u8), busy (u8: 0 free, 1 other device, 2 machine), busy platform word (str), Wi-Fi state (u8) |
-| 0x03 | IDENTIFY | window | – | – (LCD shows full-screen colour + ID, LED blinks in the colour, 3 s) |
+| 0x03 | IDENTIFY | window | – | – (LCD: the ID on the accent blue, alternating with the white ID on black; LED blinks blue; 3 s) |
 | 0x04 | RENAME | bonded | name (str ≤16 bytes) | – |
 | 0x05 | OPEN_PAIRING | bonded | – | seconds left (u16); opens the 5-minute window |
 | 0x06 | FORGET_ME | bonded | – | – (deletes this device's bond after the response) |
@@ -585,11 +585,15 @@ primitive and each platform's convention), like every other confirmation in the 
 
 ## 9. Button, LCD and LED
 
-The LCD has **no words** (owner, 2026-12-17): icons, the 4-character stick ID in the stick's colour, the 6-digit
-connection code, numbers, a progress bar and m:ss. Every picture differs from every other one in shape, not only
+The LCD uses few words (round-2 set, owner 2026-12-20, replacing the no-words rule of 2026-12-17): the product name
+"HoopLoop Stick", the 4-character stick ID in **white on every stick** (the colour index stays in the advertising data
+and the HELLO reply for the app, the LCD no longer uses it), the 6-digit connection code, numbers with units
+("38", "12 GB free", "64%", "640 / 1000 KB"), an ASCII file or Wi-Fi network name, status icons and one 4 px accent
+line for time or progress. At most one hero, two secondary lines and the status icons per picture. Every picture differs from every other one in shape, not only
 in colour (`tools/lcd-preview` renders them all, also in greyscale, from the firmware's own drawing code, and
 `test_lcd_render.c` fails if two scenes look alike without colour). Landscape 160x80 and portrait 80x160, each
-turned both ways (rotation 0..3). The font holds only the space, the digits, ':', '?' and A-Z (1248 bytes).
+turned both ways (rotation 0..3). The font holds the space, % - . / 0-9 : ? A-Z a-z (69 glyphs, 2208 bytes); a name with any other byte is not
+shown (a file shows a file icon and its extension instead, a network name shows nothing).
 
 ### 9.1 Who draws what
 
@@ -605,13 +609,30 @@ loss, idle timeout, restart); connected / wrong code from the BLE glue at the en
 in a disconnect and shows nothing); Wi-Fi failed from `netif.c`, once per run of failed joins; card read-only from
 the mount's write probe.
 
+Where the round-2 texts come from (no new polling of the card or the network; nothing walks the card from the LCD
+task):
+
+| Input | Source | Unknown shows |
+|---|---|---|
+| paired-app count | `alc_view()` (bond table, core lock), pushed by `applink.c` every `SCREEN_MS` | - (0 = the "hold 2 s" hint) |
+| file count | the refresh task's own count, `refresh_status()` (`n+` when the walk stopped early or a folder was not read) | no number |
+| free space | `sdcard_free_try()`: FatFs's known value, false at once when the SD lock is busy; tried every 10 s, last answer kept | no text |
+| Wi-Fi bars / name | `net_rssi()` every 2 s while online; `net_ssid()` (the saved name, never the password) | bars grey / no name |
+| received file, bytes | `alc_view()`: the receiving link's path (last part) and `xfer` have / size | no name / no byte line |
+| card size, format written | `card_prep_card_bytes()` (CSD, else the raw classification's size), `card_prep_profile_running()` | no line |
+
+Rounding: free space in decimal units rounded down ("12 GB" from 10 GB up, "9.9 GB" from 1 GB, else "N MB"), so it
+never promises more than there is; card size rounded to nearest ("256 GB", "4.0 GB"); bytes received rounded down
+and the size rounded up, in KB below 1 MB, "0.6 / 2.4 MB" below 10 MB, whole MB above (`lcd_scene.c`
+`ls_fmt_*`, pinned in `test_lcd_scene.c`).
+
 ### 9.2 Button (D7); the one place the timings are written: `button_policy.h`
 
 | Held | What the LCD shows | What happens |
 |---|---|---|
 | short press (released in [50 ms, 1 s)) | pairing window or code on the glass: the picture turns 90 degrees and the rotation is saved (NVS key `rot`). Otherwise the refresh arrow for 1 s | otherwise: forced refresh of the disk |
 | [1 s, 2 s) | blue ring filling | - |
-| 2 s | window picture (m:ss) | the 5-minute pairing window opens, once per press |
+| 2 s | pairing window picture (B) | the 5-minute pairing window opens, once per press |
 | [2 s, 8 s) | whatever the stick was showing | letting go does nothing |
 | [8 s, 15 s) | red ring filling, the seconds left (7 to 1) | letting go cancels |
 | [15 s, 20 s) | full red ring draining over the 5 s + the let-go icon (two chevrons over a dot) | **releasing here runs the factory reset** (erase, then `safe_restart`) |
@@ -627,31 +648,34 @@ let-go picture (section 10).
 | Scene | Picture | LED | Duration |
 |---|---|---|---|
 | Boot | logo placeholder (48x48 neutral mark) + three dots | yellow | until the system reports in (at least 0.8 s, at most 3 s) |
-| Idle | the ID in the stick's colour | green | until something happens |
-| Idle, app connected | the same + a small phone | green | same |
-| Pairing window | radio waves + m:ss left | blue, 1 s blink | the 5-minute window |
-| Code | lock + code 3+3 + a 60 s line | blue | up to 60 s |
+| Idle | "HoopLoop Stick" + status icons (phone outline = paired, filled = connected; Wi-Fi bars; card) on top, the ID large, below it the files and free space, or with no paired app the hint "hold 2s -> Bluetooth" | green | until something happens |
+| Idle, app connected | the same, the phone filled | green | same |
+| Pairing window (B) | Bluetooth rune + "HoopLoop Stick", the ID large, a line shrinking with the window seconds left | blue, 1 s blink | the 5-minute window |
+| Code | lock + "HoopLoop Stick <ID>" (portrait: the ID), code 3+3, a 60 s line | blue | up to 60 s |
 | Wrong code | lock + red cross | red, 2 blinks | 1.5 s, then back to the window |
 | Connected | phone + green check | green, 2 blinks | 1.5 s |
-| Receiving (disk away) | card + arrow + percent + bar | yellow | the whole reception |
+| Receiving (disk away) | blue arrow + the file name (or a file icon + its extension), percent, bytes so far / size, progress line | yellow | the whole reception |
 | Delete / move (disk away) | card + moving dots | yellow | while the operation runs |
-| Card preparing (format) | card + warning triangle + moving dots | yellow, slow blink | while it runs |
+| Card preparing (format) | card + the format written ("FAT32" / "FAT16") + moving dots | yellow, slow blink | while it runs |
 | Done | green check | green, 1 blink | 1.2 s; new work cuts it |
 | Failed / cut / cancelled | red cross in a ring | red, 2 blinks | 2 s; new work cuts it |
 | No card | card crossed out | red | until a card is back (shown after 3 s without one) |
-| Card unreadable / needs preparing | card + ? | yellow, 1 s blink | until fixed |
+| Card unreadable / needs preparing | card + ?, "exFAT/NTFS" when that is what the card holds, its size | yellow, 1 s blink | until fixed |
 | Card read-only | card + lock | yellow, 1 s blink | until the card is replaced (the mount's write probe failed, 5.9) |
-| Wi-Fi connecting / failed | waves filling / waves + cross | blue blink / red, 2 blinks | until joined / 2 s |
-| Identify | the ID on its colour, alternating every 0.5 s with the ID on black | the stick's colour, 2 Hz | 3 s (the core's timer) |
+| Wi-Fi connecting / failed | the network name + waves filling / waves + cross | blue blink / red, 2 blinks | until joined / 2 s |
+| Wi-Fi joined | the network name + bars, waves + green check | green, 2 pulses | 1.5 s (raised on connecting -> online) |
+| Identify | the ID in black on the accent blue, alternating every 0.5 s with the white ID on black | blue, 2 Hz | 3 s (the core's timer) |
 | Refresh | circular arrow | green off once, then on | 1 s |
-| Hold: pairing ring / red ring / let go | section 9.2 | blue / red blink / red | while held |
+| Hold: pairing ring (around the Bluetooth rune) / red ring / let go | section 9.2 | blue / red blink / red | while held |
 | Firmware error | warning triangle + a number | red, fast blink | until cleared (1 = USB start failed) |
 
 Priority, highest first (one scene at a time): firmware error; the button (hold scenes, the let-go prompt of
 `safe_restart`, the refresh notice); boot; identify; code; wrong code / connected notices; the disk away (receiving,
-delete / move, preparing); done / failed notices; pairing window; Wi-Fi connecting / failed; card problem; idle.
+delete / move, preparing); done / failed notices; pairing window; Wi-Fi connecting / failed / joined; card problem; idle.
 Identify covers the code for its own 3 s only; the code itself is shown only for the attempt the app started and is gone as soon as it has a result.
-Nothing shows the Wi-Fi name, an IP, a folder, a file name or a device name. The 4-character ID is public.
+Nothing shows an IP, a folder, a password or the name of a phone. The Wi-Fi network name and the received file name
+are shown only in ASCII the font holds. The 4-character ID is public. Portrait (80x160) draws the same scenes with
+the same parts stacked (two-line name and ID, the byte line split at "/").
 
 The LED has one owner and follows the table; the old blue flash when the machine reads the disk is gone (blue
 meant four things).
